@@ -1,6 +1,6 @@
 # Current component status
 
-Updated: 2026-11-13.
+Updated: 2026-11-15.
 
 Kernel **0.5.10** lets an embedding conversation select exact Notebook `cellIds` from
 native tool receipts, so sessions sharing one connection grant do not acquire each
@@ -177,7 +177,9 @@ ways to run it again over the code's corner, the language named on a cell only a
 both, and a new cell drawn as a cell with its code coloured as typed. A page may place the
 session's state and where it runs in a bar of its own (`toolbar`). Views only; the builder's
 reading in a real browser at three widths.
-Notebook 0.5.23 edits a cell where it stands and completes what is typed. `kernel.run` takes
+Notebook 0.5.23 edits a cell where it stands and completes what is typed. Its Overview work
+section accepts the host application's Notebook-name map, so a named Notebook is shown in the
+section heading and each session row instead of falling back to the generic label. `kernel.run` takes
 `replaces`: a new cell in the place of an ended one of its notebook and language, the earlier run
 kept in the record and shown under it. Pressing a cell's code makes it a box to type in; that box
 and the new cell are the page's editor when the page gives one (`codeBox`). `kernel.complete`

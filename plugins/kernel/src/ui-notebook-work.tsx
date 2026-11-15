@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Icon } from './ui-icons.js';
 import { askCell } from './ui-notebook-target.js';
+import { notebookName } from './ui-notebook-pick.js';
 import { call, agentNames, when, versionOf, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
+import type { NotebookNames } from './ui-notebook.js';
 
 // What was done in the project's live sessions, for the Overview: where each session with cells
 // runs and what it holds, and the newest cells by their purpose. Work done only in the Notebook,
@@ -28,7 +30,7 @@ export function useNotebookWork(client: UiClient, projectId: string, cursor: num
 
 const firstLine = (code: string) => code.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? 'A cell';
 
-export function NotebookWorkSection({ work, snapshot, onOpen }: { work: NotebookWork; snapshot: UiSnapshot; onOpen: (notebook?: string | null) => void }) {
+export function NotebookWorkSection({ work, snapshot, names, onOpen }: { work: NotebookWork; snapshot: UiSnapshot; names?: NotebookNames; onOpen: (notebook?: string | null) => void }) {
   const { read, problem, cells } = work;
   if (!cells && !problem) return null;
   const agents = agentNames(snapshot);
@@ -37,14 +39,19 @@ export function NotebookWorkSection({ work, snapshot, onOpen }: { work: Notebook
   const sessions = [...(read?.sessions ?? [])].filter(s => s.cells > 0)
     .sort((a, b) => Number(a.state === 'ended') - Number(b.state === 'ended') || b.startedAt.localeCompare(a.startedAt)).slice(0, notebookWorkLimits.sessions);
   const newest = [...(read?.cells ?? [])].reverse(), earlier = Math.max(0, cells - newest.length);
+  const labels = [...new Set([
+    ...sessions.map(session => notebookName(session.notebook, names)),
+    ...(read?.cells ?? []).map(cell => notebookName(cell.notebook, names)),
+  ])];
+  const heading = labels.length === 1 ? labels[0] : labels.length > 1 ? 'Notebooks' : 'Notebook';
   return <section className="project-section notebook-work" aria-labelledby="notebook-work-title">
-    <div className="section-heading"><h2 id="notebook-work-title">Notebook</h2><button className="text-button" onClick={() => onOpen()}>Open Notebook</button></div>
+    <div className="section-heading"><h2 id="notebook-work-title">{heading}</h2><button className="text-button" onClick={() => onOpen()}>Open Notebook</button></div>
     {problem && <p role="alert">{problem}</p>}
     {/* A live session runs on this machine unless a server runs it. An ended one may come with a
         copied project, such as the one Rho ships, so it names only the server it ran on. */}
     {sessions.length > 0 && <ul className="notebook-work-sessions">{sessions.map(s => <li key={s.sessionId}>
       <Icon name={s.place ? 'server' : 'code'} size={15} />
-      <span><strong>{versionOf(s)}</strong> {s.place ? 'on ' + s.place.label : s.state !== 'ended' ? 'on this machine' : ''}</span>
+      <span><strong>{notebookName(s.notebook, names)}</strong> · {versionOf(s)} {s.place ? 'on ' + s.place.label : s.state !== 'ended' ? 'on this machine' : ''}</span>
       <small>{s.state === 'ended' ? 'ended' : s.state} · {s.cells} {s.cells === 1 ? 'cell' : 'cells'}{s.state !== 'ended' ? ` · ${s.variables.length + s.variablesOmitted} ${s.variables.length + s.variablesOmitted === 1 ? 'value' : 'values'}` : ''}</small>
     </li>)}</ul>}
     {newest.length > 0 && <div className="activity-list">{newest.map(cell => <button className="activity-row" key={cell.cellId} onClick={() => { askCell(cell.cellId); onOpen(cell.notebook ?? null); }}>
