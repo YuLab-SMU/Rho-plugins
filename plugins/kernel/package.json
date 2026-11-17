@@ -16,6 +16,7 @@
   },
   "files": [
     "dist",
+    "skills",
     "runners",
     "README.md",
     "LICENSE"

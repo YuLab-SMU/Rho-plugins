@@ -49,3 +49,5 @@ export interface PluginDescriptor {
   operations: import('./common.js').OperationDeclaration[];
   skills: import('./common.js').SkillDeclaration[];
 }
+export { parseSkillFile } from './skill-file.js';
+export type { SkillFile } from './skill-file.js';

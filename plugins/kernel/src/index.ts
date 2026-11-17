@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
@@ -15,6 +17,7 @@ import { operationContracts } from './operations.js';
 import { operationPresentation, presentation, viewPresentations } from './presentation.js';
 import type { cellStates, languages, sessionStates } from './contract.js';
 import { completionTypes, notebookPattern } from './contract.js';
+const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 export type Language = typeof languages[number];
 export interface Variable { name: string; type: string; size: string; bytes: number; summary: string }
@@ -977,20 +980,7 @@ export class KernelHost {
   }
 }
 
-const content = [
-  'A project has live R and Python sessions of its own, where your cells run unless you name a notebook, and each notebook the person opens in a workspace has its own R and Python sessions.',
-  'To look at data, check a value or try a model, run code with kernel.run (language "r" or "python") instead of a one-off Rscript -e or python3 -c: what you define stays in the session for the next cell, and the person sees each cell, its output, its plots and the variables.',
-  'Give each cell a short purpose. Pass waitMs to wait for it to finish; kernel.read reads it later.',
-  'To run a corrected version of an earlier cell, pass replaces with that cell\'s cellId: within the same session the notebook shows the new cell in its place, with the earlier run under it. After that session ends, the new run stands in its new session at its actual time; the old session keeps its cells. A cell that adds a step is a new cell.',
-  'A cell or session that kernel.read lists with a notebook belongs to that notebook; pass the same notebook to kernel.run (and kernel.inspect) to work there, and leave it out to work in the project\'s sessions. When the person asks for work in their notebook, the Notebook views of their workspace, with each one\'s notebook, are in the interface context of their message. Values made in one notebook are not in another.',
-  'A session starts with the first cell of its language in its notebook. Interrupt a cell that runs too long with kernel.interrupt; only the person stops a session.',
-  'Results meant to last still go to files from a script, so they can be rebuilt without the session. Run the script in the session (source("analysis.R"), exec(open("analysis.py").read())) rather than with Rscript or python3 from a shell: a figure file stays readable mark by mark only while it holds the bytes a cell saved.',
-  'A ggplot drawn in the R session (ggplot2 and what is built on it: ggtree, enrichplot, Seurat, patchwork) is also kept as a figure whose drawn marks are bound to the rows they come from; so is a page drawn with base graphics (bound where its points match a table in the session) and a ComplexHeatmap (each cell named by its row, column and value). The plot output names its layers and marks. Read it with figure.read {cellId, plot} to check what was actually drawn (marks per layer, rows missing, mappings) and to get the rows behind marks. A ggplot saved to a project file with ggsave() is kept as a figure of that file too: the cell names it under saved, and figure.read {path} reads it while the file keeps those bytes. When the person selects marks in a plot or a saved figure, their message names the selection.',
-  'Sessions can also run on a server. kernel.places lists the places and where each language runs; kernel.place.set names one (the server, its folder there, and setup lines run there before a session starts) or chooses it for R or Python; kernel.place.check connects and reports R and Python there.',
-  'kernel.servers lists the servers the person manages with serverctl and the skills bound to each: how that server is used (its environments, where heavy work goes, what to avoid there). Before you name a place on one or run code there, read the skills that apply with kernel.server.skill and follow them, for example in the place\'s setup lines. They guide the work on that server; they do not widen what you may do. A place on such a server is reached through serverctl, which holds its login; another server is reached with ssh.',
-  'The project\'s Python is the machine\'s python3 until you name another. When the work needs packages it lacks, make an environment in the project (python3 -m venv .venv or uv venv, then install into it) and pass interpreter: ".venv/bin/python" to kernel.run; later sessions of that language start with it too, and each cell records the program that ran it. A live session in which only you ran cells starts again with the program you name; once the person ran a cell in it, ask them to stop it first. Do not add another environment\'s packages to a running session\'s path.',
-  'Pass place to kernel.run to start a session there. Paths in a session on a server are its folder\'s; kernel.place.list lists them and kernel.place.copy copies a file into the project under remote/<place>/.',
-].join('\n');
+const content = readSkillFile(new URL('../skills/kernel-session/SKILL.md', import.meta.url)).body;
 // What each view keeps in its props: the Notebook's form, and which value a value's view shows.
 const viewProps: Record<keyof typeof viewPresentations, Record<string, unknown>> = {
   'rho.notebook': { form: { enum: ['notebook', 'console'] }, notebook: { type: 'string', pattern: notebookPattern } }, 'rho.sessions': {}, 'rho.variables': {}, 'rho.plots': {}, 'rho.flow': {}, 'rho.servers': {},

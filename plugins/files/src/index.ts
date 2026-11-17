@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation } from './presentation.js';
 import { operationContracts } from './operations.js';
 import { verifyFile, snapshotFile, readRange } from './byte-store.js';
 import type { FilePaths } from './paths.js';
+const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 export { ProjectPaths, type FilePaths, type SourceFolder } from './paths.js';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
@@ -177,26 +180,7 @@ export async function verifyArtifacts(root: string, run: any, resources: Resourc
   return { ...facts, integrity: { ...facts.integrity, state: 'verified', files: declared.length, checkedAt: now(), manifestDigest: digest(JSON.stringify(manifest)) } };
 }
 
-const filesSkillContent = [
-  'Keep resource identity and provenance explicit: bytes, a version, and where they came from.',
-  'Use capability.list to discover resource.list, resource.read, resource.register and artifact.check.',
-  '',
-  '1. resource.register declares existing bytes with their kind and format, and requires',
-  '   expectedDigest of the current content. The returned {id, version} names those exact',
-  '   bytes; when the file changes, both change and old pages become stale on purpose.',
-  'Use resource.capture for immutable historical evidence: a project path or an exact Documents buffer version. A capture records observed bytes, not their producer or scientific validity.',
-  '2. resource.read is a bounded byte read with offset; resource.list reports retained',
-  '   resources with availability. Reads never start a runtime and never execute R.',
-  '3. artifact.check verifies the artifacts one run declared, against the completion',
-  '   inventory the producer wrote. Without a declared inventory there is nothing to',
-  '   check, and a missing inventory is not evidence of a missing artifact.',
-  '4. resource.list and artifact.check return registered references for declared run',
-  '   artifacts, including owner-state files. Bind those references directly to a view;',
-  '   resource.register remains limited to ordinary project files.',
-  '',
-  'Declare a table key and namespace at registration if a later comparison or plot needs',
-  'entity identity; an unkeyed table stays readable but has no identity to compare on.'
-].join('\n');
+const filesSkillContent = readSkillFile(new URL('../skills/files-workspace/SKILL.md', import.meta.url)).body;
 const filesSkill = {
   ...declaredSkill('files.workspace', filesSkillContent, '1.1'),
   intent: 'Register existing bytes with explicit identity, read them bounded, and verify produced artifacts.',

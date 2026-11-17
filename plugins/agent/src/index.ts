@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { layeredSchemas } from './layered-contract.js';
 import { mcpEntry } from './mcp-entry.js';
 import { skillPresentation, presentation, operationPresentation } from './presentation.js';
@@ -5,6 +7,7 @@ import { operationContracts } from './operations.js';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicJson, canonical, digest, now, objectSchema as obj, publicResource, readJson, requireThat, stateDirectory, text, type DocumentSnapshotSource, type ResourceStore, type TableReader, type ResourceRef } from '@rho-workspace/plugin-contracts';
+const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
 export { ClaudeCodeObserver } from './claude-native.js';
@@ -197,22 +200,7 @@ export class AgentContext {
     return responses;
   }
 }
-const agentSkillContent = [
-  'Prepare exact context and work through one registered native binding.',
-  'Use capability.list to discover context.create, context.read and the binding operations.',
-  '',
-  '1. context.create freezes an exact source snapshot: a document range at one version, a',
-  '   table selection at one resource version, or one run (its state, exit, the end of',
-  '   its stderr, its script and declared files). It prepares facts; it does not decide',
-  '   what they mean.',
-  '2. Fetch that context with context.read and use the tool result as your context. Reading',
-  '   is not understanding, and neither is task completion.',
-  '3. binding.open attaches one native session to one task and role. The attachment names',
-  '   the adapter registration and its transport capabilities; nothing else starts a',
-  '   native session.',
-  '4. Keep original identities. After a lost acknowledgement query the owner instead of',
-  '   opening a second binding under a new identity.'
-].join('\n');
+const agentSkillContent = readSkillFile(new URL('../skills/agent-workspace/SKILL.md', import.meta.url)).body;
 const agentSkill = {
   ...declaredSkill('agent.workspace', agentSkillContent, '1.2'),
   intent: 'Give a native session exact prepared context and keep its binding identity.',
@@ -225,23 +213,7 @@ const agentSkill = {
   ],
   verify: { command: 'npm run test:native', description: 'Registers a native adapter, opens a business binding, refuses a forged one, and records artifact-ready observations without a model call.' }
 };
-const feedbackSkillContent = [
-  'Answer feedback that arrived through the selected native hook, without rebasing it.',
-  'Use capability.list to discover feedback.read and feedback.status.',
-  '',
-  '1. When the hook supplies an original delivery reference, call feedback.read with that',
-  '   task, delivery, context and a stable fetchId. Fetch the whole object: if the reply says',
-  '   the size is too small, raise maxBytes rather than accepting a partial message.',
-  '2. feedback.status reports delivery, exact-target fetches and explicitly linked replies.',
-  '   A hook emission or a tool read is not understanding, model consumption or domain',
-  '   correctness.',
-  '3. relatedDocumentId is a pointer, not a snapshot: read that document CURRENT version',
-  '   before editing, preserve human changes, and use conditional edit and save.',
-  '4. Reply with annotation.reply, naming the exact original messageId as replyTo and a',
-  '   separate versioned reply draft.',
-  '5. Missing acknowledgements keep the outcome unknown. Do not invent a new delivery, a new',
-  '   native session, or a new changeId for the same reply.'
-].join('\n');
+const feedbackSkillContent = readSkillFile(new URL('../skills/agent-feedback/SKILL.md', import.meta.url)).body;
 const feedbackSkill = {
   ...declaredSkill('agent.feedback', feedbackSkillContent, '1.1'),
   intent: 'Read one original feedback delivery and answer it explicitly.',
@@ -260,23 +232,7 @@ const feedbackSkill = {
   ],
   verify: { command: 'npm run test:feedback', description: 'Drives the real feedback worker and hook entries without a model: original delivery, whole-object fetch and explicit reply.' }
 };
-const presentationSkillContent = [
-  'Enhance only what the assigned person is looking at, within the presentation role.',
-  'Use rho_index, rho_resolve and rho_call for workspace.observe and workspace.enhance only.',
-  '',
-  '1. Resolve the relevant instructions and whole exact contracts, including every schema',
-  '   dependency, before executing. Reuse only complete cached bodies; if context loses a',
-  '   body, omit its known reference and fetch it again.',
-  '2. Observe with workspace.observe, accumulating whole pages against the same snapshot.',
-  '   Use the assigned task, composition, presenter generation, retained binding witness and',
-  '   visible observation as the basis.',
-  '3. Enhance display only: emphasis, a title, and an optional plain note of at most 600',
-  '   characters. The application writes authorship and the basis; you do not.',
-  '4. Never read or write business feedback, shared documents or native trace through',
-  '   another capability.',
-  '5. Keep the original changeId after an unknown reply. A stale layout or assignment needs a',
-  '   fresh observation and an explicit new intent, never a silent rebase.'
-].join('\n');
+const presentationSkillContent = readSkillFile(new URL('../skills/agent-presentation/SKILL.md', import.meta.url)).body;
 const presentationSkill = {
   ...declaredSkill('agent.presentation', presentationSkillContent, '1.1'),
   intent: 'Enhance the visible layout for the assigned presenter, display only.',

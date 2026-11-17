@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation, viewPresentation } from './presentation.js';
 import { operationContracts } from './operations.js';
 import { objectSchema as obj, text, publicResource, requireThat, type ResourceRef, type TableReader, digest } from '@rho-workspace/plugin-contracts';
+const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
 export const chartLimits = { maxPoints: 20000 };
@@ -21,19 +24,7 @@ export function validateComponentBindings(id: string, props: Record<string, unkn
   const f = resources.data?.format as { key?: unknown; columns: { name: string; type: string }[] } | undefined;
   requireThat(f?.key && [props.x, props.y].every(name => f.columns.some(c => c.name === name && c.type === 'number')), 'condition', 'Scatter entries require an explicit entity key and two declared numeric columns.');
 }
-const chartsSkillContent = [
-  'Plot two declared numeric columns from one immutable table version.',
-  'Use capability.list to discover data.plot.',
-  '',
-  '1. Bind the exact {id, version} of a registered table. The plot reports the resource it',
-  '   read, so a chart never drifts from the bytes behind it.',
-  '2. Both coordinates must be declared numeric columns. The table must have an entity key',
-  '   and namespace, because each point carries its key.',
-  '3. A point budget downsamples with a deterministic stride; the reply says so and reports',
-  '   originalPoints, so a sparse chart is never mistaken for sparse data.',
-  '4. Plotting reads only. It runs no code and changes no resource; if the file changed, the',
-  '   version is stale instead of silently mixing two states.'
-].join('\n');
+const chartsSkillContent = readSkillFile(new URL('../skills/charts-workspace/SKILL.md', import.meta.url)).body;
 const chartsSkill = {
   ...declaredSkill('charts.workspace', chartsSkillContent, '1.1'),
   intent: 'Plot two numeric columns of one table version, bounded and reproducible.',

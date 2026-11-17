@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation, viewPresentation } from './presentation.js';
 import { operationContracts } from './operations.js';
 import { parse } from 'csv-parse/sync';
 import { atomicJson, canonical, confined, digest, publicResource, requireThat, stateDirectory, validateDeclarationEnvelope as validateEnvelope, type Declaration, type Resource, type ResourceRef, type ResourceStore } from '@rho-workspace/plugin-contracts';
 import type { TableFormat } from './contract.js';
+const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
 export type { TableFormat } from './contract.js';
@@ -120,23 +123,7 @@ export class Tables {
     return publicResource(await this.files.register(relative, { operationId: 'comparison:' + key, inputs: [left, right], transform: options, sources: [a.resource.provenance, b.resource.provenance] }, 'available', { total: rows.length, missingX: rows.filter(r => (r as any).x === null).length, missingY: rows.filter(r => (r as any).y === null).length, ...(options.fields ? { changed: rows.filter(r => (r as any).changed).length, added: keys.filter(k => !ar.has(k)).length, removed: keys.filter(k => !br.has(k)).length } : {}) }, { path: relative, kind: 'table', format }));
   }
 }
-const tablesSkillContent = [
-  'Read and compare typed tables through stable resource identities.',
-  'Use capability.list to discover data.page, data.compare and resource.register.',
-  '',
-  '1. Register the bytes first with resource.register and keep the returned {id, version}.',
-  '   A version names exact bytes: if the file changed, the version changes and the old',
-  '   pages become stale rather than silently mixing.',
-  '2. data.page takes offset and limit, an optional sort and an optional filter. It never',
-  '   addresses rows by position as identity: identity is the declared entity key, and an',
-  '   unkeyed table is readable but has none, so do not fabricate one.',
-  '3. data.compare joins two keyed tables and returns a new resource with provenance.',
-  '   The join is left, inner or full on declared key columns and namespaces.',
-  '4. Nulls stay nulls. A declared null value is not an empty string, and a comparison',
-  '   that finds no value on one side reports no value, not "absent from the file".',
-  '',
-  'Reads are bounded observations: they never execute R and never change a resource.'
-].join('\n');
+const tablesSkillContent = readSkillFile(new URL('../skills/tables-workspace/SKILL.md', import.meta.url)).body;
 const tablesSkill = {
   ...declaredSkill('tables.workspace', tablesSkillContent, '1.1'),
   intent: 'Page and compare a typed table without inventing identity from row order.',

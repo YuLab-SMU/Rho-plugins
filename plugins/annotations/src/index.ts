@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation } from './presentation.js';
 import path from 'node:path';
 import { atomicJson, canonical, digest, now, readJson, requireThat, stateDirectory, type DocumentSnapshotSource, type ResourceRef } from '@rho-workspace/plugin-contracts';
 import { inputs, outputs, feedbackComposerPropsSchema } from './contract.js';
+const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 export const annotationLimits = { maxThreads: 128, maxMessages: 256, maxAnnotationBytes: 32 * 1024 * 1024, maxReceipts: 256, maxDecisions: 256 };
 export interface AnnotationSources {
   documents?: DocumentSnapshotSource & { anchor(id: string, version: number, from: number, to: number): Promise<any>; read(id: string): Promise<{ version: number }> };
@@ -147,24 +150,7 @@ export class Annotations {
     await atomicJson(await this.file(), prepared.state); return prepared.report;
   }
 }
-const content = [
-  'Ask about a selected object and follow the answer without rebasing what was submitted.',
-  'Discover enabled operations with capability.list and skill.list.',
-  '',
-  '1. An annotation anchors to an exact version: a UTF-16 document range or a stable table',
-  '   entity key at that resource version. A submitted message and its source snapshot stay',
-  '   exactly as submitted; a later edit does not silently move them.',
-  '2. annotation.create submits; annotation.read and annotation.list observe; annotation.reply',
-  '   answers and must name replyTo explicitly. Threads advance conditionally. Include',
-  '   resources: [{id, version}] for outputs that your reply refers to; these are explicit',
-  '   author links, not proof of scientific correctness. Preserve the original anchor.',
-  '3. To hand chosen feedback to an agent, build it with context.create and read it back',
-  '   through the tool with context.read. Prepared, read and explicitly replied are three',
-  '   different facts: reading is not understanding and not completion.',
-  'Human decisions are separate version-bound facts. Agents read them with annotation.read; only the authenticated person records annotation.decide. A later result never inherits an earlier decision.',
-  '4. Keep the original changeId after a lost acknowledgement and query the receipt boundary;',
-  '   never resubmit the same feedback under a new identity.'
-].join('\n');
+const content = readSkillFile(new URL('../skills/annotations-workspace/SKILL.md', import.meta.url)).body;
 export const plugin = { entryVersion: '1.0', id: 'annotations', package: '@rho-workspace/plugin-annotations', version: '0.5.2', requires: ['documents'], capabilities: ['annotations'], presentation,
   components: [{ id: 'rho.feedback', version: '0.2.0', owner: 'rho-plugins.annotations', bindings: { draft: 'document' }, propsSchema: feedbackComposerPropsSchema, ui: './ui', presentation: { displayName: 'Feedback', description: 'Asks about selected objects and follows original delivery and linked replies.', readOnly: false, runsCode: false } }],
   operations: Object.entries(inputs).map(([method, inputSchema]) => ({ method, presentation: method === 'annotation.decide' ? { displayName: 'Record decision', description: 'Records the person’s decision about exact result versions.', readOnly: false, runsCode: false } : operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, inputSchema, outputSchema: outputs[method as keyof typeof outputs], requires: ['documents'], effect: method === 'annotation.create' || method === 'annotation.reply' || method === 'annotation.decide' ? 'metadata' as const : 'read' as const })),

@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation, viewPresentation } from './presentation.js';
 import { operationContracts } from './operations.js';
 import { objectSchema as obj, text, requireThat, publicResource, validateDeclarationEnvelope, type Declaration, type ResourceRef, type ResourceStore, digest } from '@rho-workspace/plugin-contracts';
+const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
 export function validateMediaDeclaration(d: Declaration) {
@@ -29,20 +32,7 @@ export class Media {
     return { ...region, resource: ref, mapping: 'original-media-coordinates' };
   }
 }
-const mediaSkillContent = [
-  'Describe and select a region of registered media without touching its bytes.',
-  'Use capability.list to discover media.describe and object.read.',
-  '',
-  '1. Register the media first and keep its exact {id, version}. Coordinates are declared',
-  '   in original media space: width and height come from the declaration, not from what a',
-  '   renderer happens to show.',
-  '2. media.describe reports the stored description of that version. Rendering is optional',
-  '   and never changes source bytes; a region selection maps back to original coordinates.',
-  '3. A region outside the declared bounds is refused rather than clamped, so a zoomed or',
-  '   cropped view cannot invent pixels that are not in the file.',
-  '4. If the file changed, the version is stale: register the new bytes instead of reusing',
-  '   coordinates that belonged to the old ones.'
-].join('\n');
+const mediaSkillContent = readSkillFile(new URL('../skills/media-workspace/SKILL.md', import.meta.url)).body;
 const mediaSkill = {
   ...declaredSkill('media.workspace', mediaSkillContent, '1.1'),
   intent: 'Describe media and select a region in original coordinates.',

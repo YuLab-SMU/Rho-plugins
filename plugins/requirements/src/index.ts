@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation } from './presentation.js';
 import { observeExecutable } from '@rho-workspace/plugin-contracts';
+const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 export async function observeNativeAvailability(rscript: string) {
   const observation = await observeExecutable(rscript);
@@ -59,20 +62,7 @@ export async function preparation(root: string, requirements: Requirement[], rsc
   return { code, args: [] as string[], source: { kind: 'dependency-preparation', requirements, library, before: check }, output: null };
 }
 
-const requirementsSkillContent = [
-  'Check that the packages an R script needs are usable, and prepare them explicitly.',
-  'Use capability.list to discover requirements.check and requirements.prepare.',
-  '',
-  '1. requirements.check probes the declared packages with bounded base R and reports what',
-  '   is present, absent or unknown. It installs nothing and starts no Host.',
-  '2. requirements.prepare returns an explicit native plan: the code, arguments and the',
-  '   library path it would use. It is a plan, not permission, and it never installs',
-  '   packages silently.',
-  '3. Base R needs no declaration. Declare only add-on packages, each with its source, and',
-  '   keep the declaration with the original request identity.',
-  '4. The project library path is fixed per project; a check that reports a package present',
-  '   is still not a promise that the run will succeed.'
-].join('\n');
+const requirementsSkillContent = readSkillFile(new URL('../skills/requirements-workspace/SKILL.md', import.meta.url)).body;
 const requirementsSkill = {
   ...declaredSkill('requirements.workspace', requirementsSkillContent, '1.1'),
   intent: 'Know whether an R script can run here before submitting it.',

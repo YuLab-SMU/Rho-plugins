@@ -29,7 +29,7 @@ for (const id of ['contracts', ...selected]) {
   const folder = id === 'contracts' ? 'packages/contracts' : 'plugins/' + id;
   const manifest = JSON.parse(await fs.readFile(path.join(root, folder, 'package.json'), 'utf8'));
   const result = JSON.parse(run(['pack', '--workspace', folder, '--ignore-scripts', '--json', '--pack-destination', destination]))[0];
-  if (result.files.some(f => !runners[id]?.includes(f.path) && (!/^(dist\/|package.json$|README.md$|LICENSE$)/.test(f.path) || /\.R$/.test(f.path)))) throw new Error('Unexpected packaged input: ' + id);
+  if (result.files.some(f => !runners[id]?.includes(f.path) && (!/^(dist\/|skills\/(?:[^/]+\/)*SKILL\.md$|package.json$|README.md$|LICENSE$|rho-ui.json$)/.test(f.path) || /\.R$/.test(f.path)))) throw new Error('Unexpected packaged input: ' + id);
   for (const file of result.files.filter(f => /^dist\/.*\.(js|json)$/.test(f.path) || runners[id]?.includes(f.path))) {
     const code = await fs.readFile(path.join(root, folder, file.path), 'utf8');
     if (/DESeq2|airway|apeglm|dexamethasone|real-r-analysis|agent-eval/i.test(code)) throw new Error('Project/evaluation code leaked into ' + id + ': ' + file.path);
