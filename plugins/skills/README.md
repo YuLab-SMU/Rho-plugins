@@ -7,7 +7,8 @@ in the project reads.
 A project skill is an ordinary `SKILL.md` in the project's `.claude/skills/<name>/` folder,
 with a name, a one-line description of when it applies, and its text. Claude Code loads
 skills from that folder by itself; other Agents read them with `skills.list` and
-`skills.read`. A skill's version is the digest of its file.
+`skills.read`. A response identifies it as `kind: project`, `mutable: true`, and names its
+`.claude/skills/<name>/SKILL.md` source. A skill's version is the digest of its file.
 
 `SkillsHost` writes a skill through `skills.change`: a new one, a new text for one, or its
 removal. Each change is made on the version the writer read (`expectedVersion`; a stale one

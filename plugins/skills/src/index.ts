@@ -20,7 +20,11 @@ export interface ChangeRecord {
 }
 export interface DiffLine { op: ' ' | '+' | '-' | '…'; text: string }
 export interface Diff { lines: DiffLine[]; cut: boolean }
-export interface Skill { name: string; description: string; body: string; version: string; bytes: number; modifiedAt: string }
+export interface ProjectSkillIdentity {
+  kind: 'project'; owner: 'project'; mutable: true; source: string;
+  access: { list: string[]; read: string[]; write: string[] };
+}
+export interface Skill extends ProjectSkillIdentity { name: string; description: string; body: string; version: string; bytes: number; modifiedAt: string }
 
 // The protected resources are the Agent's context and the project's state folder. A project
 // holds at most maxSkills skills and each SKILL.md at most maxSkillBytes, since every Agent here
@@ -33,6 +37,11 @@ export type SkillsLimits = typeof skillsLimits;
 export const skillsFolder = '.claude/skills';
 const namePattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const id = () => 'sc-' + randomBytes(8).toString('hex');
+const projectSkillIdentity = (name: string): ProjectSkillIdentity => ({
+  kind: 'project', owner: 'project', mutable: true,
+  source: `${skillsFolder}/${name}/SKILL.md`,
+  access: { list: ['skills.list'], read: ['skills.read'], write: ['skills.change', 'skills.undo'] },
+});
 
 // The frontmatter's name and description, as a skill file states them. A description may be one
 // line or a folded or literal block (description: > and indented lines).
@@ -119,7 +128,7 @@ export class SkillsHost {
   }
   private skill(name: string, now: { content: string; version: string; modifiedAt: string }): Skill {
     const parsed = parseSkill(now.content);
-    return { name, description: parsed.description ?? '', body: parsed.body, version: now.version, bytes: Buffer.byteLength(now.content), modifiedAt: now.modifiedAt };
+    return { ...projectSkillIdentity(name), name, description: parsed.description ?? '', body: parsed.body, version: now.version, bytes: Buffer.byteLength(now.content), modifiedAt: now.modifiedAt };
   }
   private summary = ({ request, ...change }: ChangeRecord) => change;
   private async withDiff(change: ChangeRecord) {
@@ -134,7 +143,7 @@ export class SkillsHost {
     try { folder = await confined(this.root, skillsFolder); } catch (e: any) { if (e.code !== 'ENOENT') throw e; }
     if (folder) for (const entry of await fs.readdir(folder, { withFileTypes: true })) if (entry.isDirectory() && namePattern.test(entry.name)) names.add(entry.name);
     const of = (name: string) => changes.filter(c => c.skill === name);
-    type Summary = { name: string; description: string; version: string | null; bytes: number; modifiedAt: string | null; changes: number; last: Omit<ChangeRecord, 'request'> | null; outside: boolean; problem: string | null };
+    type Summary = ProjectSkillIdentity & { name: string; description: string; version: string | null; bytes: number; modifiedAt: string | null; changes: number; last: Omit<ChangeRecord, 'request'> | null; outside: boolean; problem: string | null };
     const skills: Summary[] = [], removed: Summary[] = [];
     for (const name of [...names].sort()) {
       const mine = of(name), last = mine.at(-1) ?? null;
@@ -143,12 +152,12 @@ export class SkillsHost {
       if (!present && !problem) continue;
       const parsed = present ? parseSkill(present.content) : null;
       if (parsed && (parsed.name !== name || !parsed.description)) problem = parsed.name !== name ? `Its frontmatter names it ${parsed.name ?? 'nothing'}; Agents may not load it as ${name}.` : 'It has no description, so Agents cannot tell when it applies.';
-      skills.push({ name, description: parsed?.description ?? '', version: present?.version ?? null, bytes: present ? Buffer.byteLength(present.content) : 0, modifiedAt: present?.modifiedAt ?? null,
+      skills.push({ ...projectSkillIdentity(name), name, description: parsed?.description ?? '', version: present?.version ?? null, bytes: present ? Buffer.byteLength(present.content) : 0, modifiedAt: present?.modifiedAt ?? null,
         changes: mine.length, last: last && this.summary(last), outside: !!present && present.version !== (last?.after ?? null), problem });
     }
     for (const name of [...new Set(changes.map(c => c.skill))].filter(n => !skills.some(s => s.name === n)).sort()) {
       const mine = of(name), last = mine.at(-1)!;
-      removed.push({ name, description: parseSkill((await this.kept(mine.findLast(c => c.after)?.after ?? null)) ?? '').description ?? '', version: null, bytes: 0, modifiedAt: null, changes: mine.length, last: this.summary(last), outside: false, problem: null });
+      removed.push({ ...projectSkillIdentity(name), name, description: parseSkill((await this.kept(mine.findLast(c => c.after)?.after ?? null)) ?? '').description ?? '', version: null, bytes: 0, modifiedAt: null, changes: mine.length, last: this.summary(last), outside: false, problem: null });
     }
     return { folder: skillsFolder, skills, removed, limits: { maxSkills: limits.maxSkills, maxSkillBytes: limits.maxSkillBytes } };
   }

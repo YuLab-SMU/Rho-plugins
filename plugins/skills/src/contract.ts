@@ -11,6 +11,14 @@ export const changeRef = { type: 'string', pattern: '^sc-[a-f0-9]{16}$' };
 const time = { type: 'string', minLength: 1 };
 const count = { type: 'integer', minimum: 0 };
 const maybe = (schema: Record<string, unknown>) => ({ anyOf: [schema, { type: 'null' }] });
+const access = obj({
+  list: { type: 'array', items: text, maxItems: 2 },
+  read: { type: 'array', items: text, maxItems: 2 },
+  write: { type: 'array', items: text, maxItems: 2 },
+}, ['list', 'read', 'write']);
+const projectSkillIdentity = {
+  kind: { const: 'project' }, owner: { const: 'project' }, mutable: { const: true }, source: text, access,
+};
 
 // What a change came from: a Notebook cell, a conversation, a file in the project, an annotation,
 // a place on a server, or a short note. A reference is kept as given; it grants nothing.
@@ -32,12 +40,12 @@ export const diffLineSchema = obj({ op: { enum: [' ', '+', '-', '…'] }, text: 
 export const diffSchema = obj({ lines: { type: 'array', items: diffLineSchema }, cut: { type: 'boolean' } });
 export const changeSchema = obj({ ...changeSummarySchema.properties, diff: diffSchema });
 export const skillSummarySchema = obj({
-  name: skillName, description: { type: 'string' }, version: maybe(version), bytes: count, modifiedAt: maybe(time),
+  ...projectSkillIdentity, name: skillName, description: { type: 'string' }, version: maybe(version), bytes: count, modifiedAt: maybe(time),
   // Changes kept for it, its newest change, and whether the file differs from the newest version Rho recorded.
   changes: count, last: maybe(changeSummarySchema), outside: { type: 'boolean' },
   problem: maybe({ type: 'string' }),
 });
-export const skillSchema = obj({ name: skillName, description: { type: 'string' }, body: { type: 'string' }, version, bytes: count, modifiedAt: time });
+export const skillSchema = obj({ ...projectSkillIdentity, name: skillName, description: { type: 'string' }, body: { type: 'string' }, version, bytes: count, modifiedAt: time });
 export const limitsSchema = obj({ maxSkills: count, maxSkillBytes: count });
 export const outsideSchema = obj({ since: maybe(version), added: count, removed: count, diff: diffSchema });
 export { text, version };

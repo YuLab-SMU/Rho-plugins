@@ -41,6 +41,10 @@ test('a project skill is written as Agents load it, with each change\'s author, 
   assert.equal(read.outside, null);
   const listed = (await host.list()).skills[0];
   assert.deepEqual([listed.name, listed.changes, listed.last.id, listed.outside, listed.problem], ['coculture-fits', 2, second.change.id, false, null]);
+  assert.deepEqual({ kind: listed.kind, owner: listed.owner, mutable: listed.mutable, source: listed.source, access: listed.access }, {
+    kind: 'project', owner: 'project', mutable: true, source: '.claude/skills/coculture-fits/SKILL.md',
+    access: { list: ['skills.list'], read: ['skills.read'], write: ['skills.change', 'skills.undo'] },
+  });
 });
 
 test('a change made outside Rho is seen, kept before the next change, and not undone from here', async t => {
@@ -117,6 +121,7 @@ test('skills written by hand are listed with what Agents would make of them', as
   const { skills } = await host.list();
   assert.deepEqual(skills.map(s => [s.name, s.description, s.changes, s.outside, !!s.problem]), [['lab-manual', 'Operating manual for the lab cluster. Use whenever running compute there.', 0, true, false], ['misnamed', 'x', 0, true, true]]);
   assert.equal((await host.read('lab-manual')).outside.since, null);
+  assert.equal((await host.read('lab-manual')).skill.kind, 'project');
   assert.deepEqual(plugin.operations.map(o => o.method), ['skills.list', 'skills.read', 'skills.change', 'skills.undo']);
   assert.ok(plugin.skills[0].content.includes('never results'));
 });
