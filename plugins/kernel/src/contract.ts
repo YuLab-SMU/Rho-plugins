@@ -53,13 +53,20 @@ export const placesSchema = obj({ places: { type: 'array', items: placeSchema },
 // The servers the person manages with serverctl, as its registry has them, and the skills bound
 // to each: what working on that server takes, written for whoever works there. status is
 // serverctl's (ready, missing, invalid, name_mismatch); problem says why one is not ready.
-export const serverSkillSchema = obj({ name: text, description: { type: 'string' }, path: text, status: text, problem: maybe({ type: 'string' }) });
+// A server Skill can change under its server owner, so Rho observes it as mutable and exposes
+// the server alias as owner. The list and read routes stay explicit instead of looking like an
+// application or project Skill.
+const serverSkillIdentity = {
+  kind: { const: 'server' }, owner: text, mutable: { const: true }, source: text,
+  access: obj({ list: { type: 'array', items: text, maxItems: 1 }, read: { type: 'array', items: text, maxItems: 1 } }, ['list', 'read']),
+};
+export const serverSkillSchema = obj({ ...serverSkillIdentity, name: text, description: { type: 'string' }, path: text, status: text, problem: maybe({ type: 'string' }) });
 export const serversSchema = obj({
   tool: obj({ program: text, ok: { type: 'boolean' }, problem: maybe({ type: 'string' }) }),
   servers: { type: 'array', items: obj({ server, system: maybe({ type: 'string' }), tags: { type: 'array', items: { type: 'string' } }, skills: { type: 'array', items: serverSkillSchema } }) },
   readAt: time,
 });
-export const serverSkillTextSchema = obj({ server, name: text, description: { type: 'string' }, path: text, text: { type: 'string' }, bytes: { type: 'integer', minimum: 0 }, readAt: time });
+export const serverSkillTextSchema = obj({ ...serverSkillIdentity, server, name: text, description: { type: 'string' }, path: text, text: { type: 'string' }, bytes: { type: 'integer', minimum: 0 }, readAt: time });
 export const remoteEntrySchema = obj({ name: text, kind: { enum: ['folder', 'file', 'link', 'other'] }, bytes: { type: 'number', minimum: 0 }, modifiedAt: maybe(time) });
 // The session's place as it was named when the session started, with the folder it ran in.
 const sessionPlaceSchema = obj({ placeId, label: text, destination, folder: text });

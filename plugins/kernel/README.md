@@ -192,8 +192,11 @@ what to avoid there are written in the skills serverctl binds to it, not here.
 server's name, system and tags, and the skills bound to it with serverctl's status for
 each; a server's address and account stay with serverctl. `serverSkill(server, name)`
 (`kernel.server.skill`) reads one skill's `SKILL.md` (up to 256 KiB) where serverctl
-resolves it. serverctl resolves a server's skills together and fails when one is
-missing or invalid; then none of them is read, as serverctl intends. The Agent's
+resolves it. Every listed skill and every read result carries `kind: server`, the
+server alias as `owner`, `mutable: true`, its resolved `source` and `path`, and
+`access` routes naming `kernel.servers` and `kernel.server.skill`. serverctl resolves
+a server's skills together and fails when one is missing or invalid; then none of
+them is read, as serverctl intends. The Agent's
 instructions say to read a server's skills before naming a place or running code
 there, and to follow them, for example in the place's setup lines; they guide work on
 that server and grant nothing.

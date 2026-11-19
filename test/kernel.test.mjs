@@ -890,10 +890,11 @@ test('a server managed with serverctl is reached through it, and the skills boun
   const servers = await host.servers();
   assert.deepEqual(servers.tool, { program: serverctl, ok: true, problem: null });
   assert.deepEqual(servers.servers, [
-    { server: 'Lab', system: 'Debian GNU/Linux 12', tags: ['cluster'], skills: [{ name: 'lab-r', description: 'How R is used on Lab.', path: skill, status: 'ready', problem: null }] },
+    { server: 'Lab', system: 'Debian GNU/Linux 12', tags: ['cluster'], skills: [{ kind: 'server', owner: 'Lab', mutable: true, source: skill, access: { list: ['kernel.servers'], read: ['kernel.server.skill'] }, name: 'lab-r', description: 'How R is used on Lab.', path: skill, status: 'ready', problem: null }] },
     { server: 'Other', system: null, tags: [], skills: [] }]);
   assert.doesNotMatch(JSON.stringify(servers), /10\.1\.2\.3|example\.org|"me"/, 'a server\'s address and account stay with serverctl');
   const read = await host.serverSkill('lab', 'LAB-R');
+  assert.deepEqual({ kind: read.kind, owner: read.owner, mutable: read.mutable, source: read.source, access: read.access, path: read.path }, { kind: 'server', owner: 'Lab', mutable: true, source: skill, access: { list: ['kernel.servers'], read: ['kernel.server.skill'] }, path: skill });
   assert.equal(read.server, 'Lab');
   assert.match(read.text, /export LAB_R=ready/);
   await assert.rejects(host.serverSkill('Lab', 'gpu'), { kind: 'not_found' });

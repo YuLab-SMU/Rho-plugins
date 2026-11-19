@@ -10,12 +10,20 @@ import { runProgram, said, type Place, type Remote, type RunLimits, type Transpo
 // such a server is reached through `serverctl exec`, never with ssh beside it: ssh alone has
 // neither the login nor the settings. The registry is read as serverctl reports it, with no
 // connection made; a server's address and account stay with serverctl.
-export interface ServerSkill { name: string; description: string; path: string; status: string; problem: string | null }
+export interface ServerSkill {
+  kind: 'server'; owner: string; mutable: true; source: string;
+  access: { list: string[]; read: string[] };
+  name: string; description: string; path: string; status: string; problem: string | null;
+}
 export interface Server { server: string; system: string | null; tags: string[]; skills: ServerSkill[] }
 export interface Servers { tool: { program: string; ok: boolean; problem: string | null }; servers: Server[]; readAt: string }
 
 const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 const record = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+const serverSkillIdentity = (server: string, source: string) => ({
+  kind: 'server' as const, owner: server, mutable: true as const, source,
+  access: { list: ['kernel.servers'], read: ['kernel.server.skill'] },
+});
 
 export class Serverctl implements Transport {
   // reuseS: how long serverctl keeps a server's shared connection open after its last use.
@@ -52,6 +60,7 @@ export class Serverctl implements Transport {
       servers: hosts.value.map(record).filter(h => typeof h.alias === 'string').map(h => ({
         server: h.alias as string, system: typeof record(h.facts).os === 'string' ? record(h.facts).os as string : null, tags: strings(h.tags),
         skills: bound.filter(s => Array.isArray(s.servers) && s.servers.some(x => record(x).alias === h.alias)).map(s => ({
+          ...serverSkillIdentity(String(h.alias), String(s.path)),
           name: String(s.name), description: typeof s.description === 'string' ? s.description : '', path: String(s.path), status: String(s.status),
           problem: s.status === 'ready' ? null : typeof s.status_message === 'string' ? s.status_message : `serverctl reports it ${String(s.status)}.`,
         })),
@@ -86,6 +95,6 @@ export class Serverctl implements Transport {
     const st = await fs.stat(file).catch(() => null);
     requireThat(st && st.isFile(), 'not_found', `${file} is not there now.`);
     requireThat(st.size <= this.options.skillBytes, 'limit', `${skill.name} is ${st.size} bytes; skills larger than ${this.options.skillBytes} bytes are not read here. Read ${file} itself.`, { limit: 'serverSkillBytes', maximum: this.options.skillBytes });
-    return { server: host.alias as string, name: String(skill.name), description: typeof skill.description === 'string' ? skill.description : '', path: file, text: await fs.readFile(file, 'utf8'), bytes: st.size, readAt: now() };
+    return { ...serverSkillIdentity(host.alias as string, file), server: host.alias as string, name: String(skill.name), description: typeof skill.description === 'string' ? skill.description : '', path: file, text: await fs.readFile(file, 'utf8'), bytes: st.size, readAt: now() };
   }
 }
