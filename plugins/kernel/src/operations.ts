@@ -1,5 +1,5 @@
 import { objectSchema as obj, timelineContract } from '@rho-workspace/plugin-contracts';
-import { cellId, cellSchema, changeId, notebookId, completeStates, completionSchema, copySchema, inspectStates, language, objectSchema, placeCheckSchema, placeId, placeInput, placeRef, placesSchema, remoteEntrySchema, server, serverSkillTextSchema, serversSchema, sessionId, sessionSchema, sortInput } from './contract.js';
+import { cellId, cellSchema, changeId, checkpointSchema, notebookId, completeStates, completionSchema, copySchema, inspectStates, language, objectSchema, placeCheckSchema, placeId, placeInput, placeRef, placesSchema, remoteEntrySchema, server, serverSkillTextSchema, serversSchema, sessionId, sessionSchema, sortInput } from './contract.js';
 
 // Owner business contracts. Application project/authentication fields are separate.
 export const operationContracts = {
@@ -11,13 +11,13 @@ export const operationContracts = {
   // a notebook shows the new cell in its place within the same session. In a new session it
   // stands at its actual time. The earlier cell always stays in the record.
   'kernel.run': {
-    inputSchema: obj({ language, code: { type: 'string', minLength: 1, maxLength: 65536 }, purpose: { type: 'string', maxLength: 200 }, notebook: notebookId, replaces: cellId, changeId, waitMs: { type: 'integer', minimum: 0, maximum: 600000 }, place: placeRef, interpreter: { type: 'string', minLength: 1, maxLength: 1024 } }, ['language', 'code', 'changeId']),
+    inputSchema: obj({ language, code: { type: 'string', minLength: 1, maxLength: 65536 }, purpose: { type: 'string', maxLength: 200 }, notebook: notebookId, replaces: cellId, changeId, waitMs: { type: 'integer', minimum: 0, maximum: 600000 }, place: placeRef, interpreter: { type: 'string', minLength: 1, maxLength: 1024 }, restore: { type: 'boolean' } }, ['language', 'code', 'changeId']),
     outputSchema: obj({ cell: cellSchema, session: sessionSchema }),
     requires: [] as string[], effect: 'native' as const,
   },
   'kernel.read': {
     inputSchema: obj({ limit: { type: 'integer', minimum: 1, maximum: 500 }, cellId }, []),
-    outputSchema: obj({ sessions: { type: 'array', items: sessionSchema }, cells: { type: 'array', items: cellSchema }, omitted: { type: 'integer', minimum: 0 } }),
+    outputSchema: obj({ sessions: { type: 'array', items: sessionSchema }, cells: { type: 'array', items: cellSchema }, omitted: { type: 'integer', minimum: 0 }, checkpoints: { type: 'array', items: checkpointSchema } }, ['sessions', 'cells', 'omitted']),
     requires: [] as string[], effect: 'read' as const,
   },
   // Who ran each cell and when, for a timeline: the newest first, without code or output.
@@ -56,15 +56,23 @@ export const operationContracts = {
     requires: [] as string[], effect: 'native' as const,
   },
   // Starts a notebook's session of the language without a cell (the project's notebook when none
-  // is named); a live one is returned as it is.
+  // is named); a live one is returned as it is. restore (default true when an active checkpoint
+  // exists) loads the saved checkpoint; false starts a clean session.
   'kernel.start': {
-    inputSchema: obj({ language, notebook: notebookId, place: placeRef }, ['language']),
+    inputSchema: obj({ language, notebook: notebookId, place: placeRef, restore: { type: 'boolean' } }, ['language']),
     outputSchema: obj({ session: sessionSchema }),
     requires: [] as string[], effect: 'native' as const,
   },
   'kernel.stop': {
-    inputSchema: obj({ sessionId }),
+    inputSchema: obj({ sessionId, save: { type: 'boolean' } }, ['sessionId']),
     outputSchema: obj({ session: sessionSchema }),
+    requires: [] as string[], effect: 'native' as const,
+  },
+  // Saves an explicit checkpoint of an idle local session's variables (or discards the saved
+  // checkpoint for that notebook and language when discard is true).
+  'kernel.checkpoint': {
+    inputSchema: obj({ language, notebook: notebookId, purpose: { type: 'string', maxLength: 200 }, changeId, discard: { type: 'boolean' } }, ['language']),
+    outputSchema: obj({ checkpoint: { anyOf: [checkpointSchema, { type: 'null' }] } }),
     requires: [] as string[], effect: 'native' as const,
   },
   'kernel.places': {

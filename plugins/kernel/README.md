@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.23 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.24 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with serverctl, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -209,9 +209,28 @@ time on the server and SHA-256 digest; a copy that was changed here since it was
 is not replaced, and a file that changed while it was copied is refused. A place a
 session runs in is not removed.
 
-Variables live only in their process. When Rho closes, its sessions end with it: the
-next start records each as ended (`rho-closed`), a cell that was running as
-`unknown` and a waiting one as `not-run`, and runs nothing again.
+With `keepSessions: true`, a local session runs under a resident wrapper
+(`runners/supervisor.mjs`, authenticated by a random token on a mode-`0600` Unix socket
+or Windows pipe recorded in `.rho/plugins/kernel/leases/`): `close()` detaches from it
+so its R or Python process, memory and any running cell survive a restart of Rho and
+reattach on the next `KernelHost`, while `close({ detach: false, save: true })` or a
+removed lease file ends it cleanly (or after `idleDetachMs`, 7 days, while detached).
+Stopping an idle local session (`stop` with default `save: true`), or calling
+`checkpoint` (`kernel.checkpoint`, idempotent per caller and `changeId`), writes a
+notebook-scoped checkpoint under `.rho/plugins/kernel/checkpoints/`: R saves
+serializable values smallest-first into an `.RData` snapshot (with attached packages
+and `data.table` self-reference repair on load) and skips values holding external
+pointers/connections (`external-handle`) or exceeding `checkpointAutoBytes` (512 MiB;
+`checkpointAutoObjectBytes` 256 MiB per value, `checkpointAutoTimeoutMs` 10 s) or
+`checkpointManualBytes` (4 GiB; `checkpointManualObjectBytes` 2 GiB,
+`checkpointManualTimeoutMs` 60 s); Python pickles each value to its own `.pkl` file
+(`dill` fallback when installed) with top-level module aliases and skips open files,
+generators, locks or unpicklable objects (`external-handle` / `unserializable`).
+`read()` lists active `checkpoints` without starting a process; the next `start()` or
+`run()` restores the saved checkpoint into the new session (`restoredFrom` records
+restored and skipped counts) unless `restore: false` asks for a clean start or
+`checkpoint({ discard: true })` deletes the saved checkpoint. Sessions on remote
+servers are not yet checkpointed or detached across Rho restarts.
 
 Limits (`kernelLimits`, each configurable): one session per language, at most 16
 cells waiting in each, cells of at most 64 KiB of code, the first 256 KiB of each

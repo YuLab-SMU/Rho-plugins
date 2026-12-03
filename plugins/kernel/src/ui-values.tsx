@@ -28,9 +28,14 @@ export function useLiveValues(client: UiClient | null, projectId: string | undef
     last.current = Date.now();
     call(client, 'kernel.read', { projectId, limit: 1 }).then(read => {
       if (!current) return;
-      const newest = new Map<string, Session>(), key = (s: Session) => (s.notebook ?? '') + '|' + s.language;
+      const newest = new Map<string, Session>(), key = (s: { notebook?: string; language: ValueLanguage }) => (s.notebook ?? '') + '|' + s.language;
       for (const s of read.sessions) if (!newest.has(key(s)) || s.startedAt > newest.get(key(s))!.startedAt) newest.set(key(s), s);
-      setState({ sessions: [...newest.values()].filter(s => s.state !== 'ended').sort((a, b) => Number(!!a.notebook) - Number(!!b.notebook) || (a.notebook ?? '').localeCompare(b.notebook ?? '') || Number(a.language !== 'r') - Number(b.language !== 'r')), read: true, problem: '' });
+      const active = [...newest.values()].filter(s => s.state !== 'ended');
+      const liveKeys = new Set(active.map(key));
+      const saved: LiveSession[] = (read.checkpoints ?? [])
+        .filter(c => c.autoRestore && !liveKeys.has(key(c)) && (c.variables.length > 0 || c.variablesOmitted > 0))
+        .map(c => ({ language: c.language, version: newest.get(key(c))?.version ?? null, state: 'ended' as const, variables: c.variables, variablesOmitted: c.variablesOmitted, ...(c.notebook ? { notebook: c.notebook } : {}) }));
+      setState({ sessions: [...active, ...saved].sort((a, b) => Number(!!a.notebook) - Number(!!b.notebook) || (a.notebook ?? '').localeCompare(b.notebook ?? '') || Number(a.language !== 'r') - Number(b.language !== 'r')), read: true, problem: '' });
     }, error => { if (current) setState(s => ({ ...s, read: true, problem: error instanceof Error ? error.message : 'The live sessions could not be read.' })); });
     return () => { current = false; };
   }, [client, projectId, due, enabled]);

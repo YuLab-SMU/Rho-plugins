@@ -697,6 +697,129 @@ def complete_line(msg):
     except Exception as error:
         reply({'state': 'failed', 'problem': f'{type(error).__name__}: {error}'})
 
+def bytes_label(n):
+    return f'{n / 1024 ** 3:.1f} GB' if n >= 1024 ** 3 else f'{n / 1024 ** 2:.1f} MB'
+
+# Saving and restoring the session's values across stops and restarts. Each value is pickled to its
+# own file, smallest first, so one unpicklable handle or huge array never keeps the rest from being
+# saved. Top-level module aliases (such as np or pd) are recorded alongside them so code run after a
+# restore finds its imports in place.
+def external_handle(value):
+    if isinstance(value, (io.IOBase, types.GeneratorType, types.CoroutineType, types.AsyncGeneratorType)): return True
+    mod = getattr(type(value), '__module__', '') or ''
+    name = type(value).__name__
+    if mod.startswith(('sqlite3', ' psycopg', 'pymysql', 'socket', 'threading', '_thread', 'subprocess')) and any(w in name.lower() for w in ('conn', 'cursor', 'socket', 'lock', 'popen', 'thread')):
+        return True
+    return False
+
+def save_checkpoint(msg):
+    import pickle, shutil
+    reply = lambda answer: emit({'id': msg['id'], 'kind': 'checkpointed', **answer})
+    try:
+        folder = msg['dir']
+        vars_dir = os.path.join(folder, 'vars')
+        tmp_dir = folder + '.tmp'
+        if os.path.exists(tmp_dir): shutil.rmtree(tmp_dir, ignore_errors=True)
+        os.makedirs(os.path.join(tmp_dir, 'vars'), exist_ok=True)
+        max_bytes = int(msg.get('maxBytes') or 512 * 1024 * 1024)
+        max_obj = int(msg.get('maxObjectBytes') or max_bytes)
+        most = int(msg.get('maxVariables') or 200)
+        dill = None
+        try: import dill as _dill; dill = _dill
+        except Exception: pass
+        candidates = []
+        for name in listed():
+            val = namespace[name]
+            candidates.append((bytes_of(val), name, val))
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        entries, kept, skipped, total = [], [], [], 0
+        for idx, (est, name, val) in enumerate(candidates):
+            info = {'name': name, 'type': type(val).__name__, 'size': size_of(val), 'bytes': est, 'summary': summary_of(val)}
+            if external_handle(val):
+                skipped.append({**info, 'reason': 'external-handle', 'problem': 'Holds an open file, generator, lock or connection that cannot move to a new process.'})
+                continue
+            if est > max_obj or total + est > max_bytes:
+                skipped.append({**info, 'reason': 'exceeds-budget', 'problem': f'Takes {bytes_label(est)}, past the checkpoint limit ({bytes_label(min(max_obj, max_bytes))}).'})
+                continue
+            file_name = f'{idx}.pkl'
+            target = os.path.join(tmp_dir, 'vars', file_name)
+            used_serializer = 'pickle'
+            try:
+                with open(target, 'wb') as f: pickle.dump(val, f, protocol=pickle.HIGHEST_PROTOCOL)
+            except Exception as first_err:
+                if os.path.exists(target):
+                    try: os.remove(target)
+                    except OSError: pass
+                if dill is not None:
+                    try:
+                        with open(target, 'wb') as f: dill.dump(val, f)
+                        used_serializer = 'dill'
+                    except Exception:
+                        if os.path.exists(target):
+                            try: os.remove(target)
+                            except OSError: pass
+                        skipped.append({**info, 'reason': 'unserializable', 'problem': clip(f'{type(first_err).__name__}: {first_err}', 200)})
+                        continue
+                else:
+                    skipped.append({**info, 'reason': 'unserializable', 'problem': clip(f'{type(first_err).__name__}: {first_err}', 200)})
+                    continue
+            actual = os.path.getsize(target)
+            if actual > max_obj or total + actual > max_bytes:
+                try: os.remove(target)
+                except OSError: pass
+                skipped.append({**info, 'reason': 'exceeds-budget', 'problem': f'Serializes to {bytes_label(actual)}, past the checkpoint limit ({bytes_label(min(max_obj, max_bytes))}).'})
+                continue
+            total += actual
+            entries.append({'name': name, 'file': file_name, 'bytes': actual, 'serializer': used_serializer})
+            kept.append({**info, 'bytes': est or actual})
+        kept.sort(key=lambda item: item['name'])
+        modules = [[k, v.__name__] for k, v in namespace.items() if not k.startswith('_') and isinstance(v, types.ModuleType) and getattr(v, '__name__', None)]
+        with open(os.path.join(tmp_dir, 'meta.json'), 'w', encoding='utf-8') as f:
+            json.dump({'entries': entries, 'modules': modules}, f, ensure_ascii=False)
+        if os.path.exists(folder): shutil.rmtree(folder, ignore_errors=True)
+        os.replace(tmp_dir, folder)
+        reply({'ok': True, 'bytes': total, 'packages': [m[1] for m in modules], 'variables': kept[:most], 'variablesOmitted': max(0, len(kept) - most), 'skipped': skipped[:most]})
+    except KeyboardInterrupt:
+        reply({'ok': False, 'problem': 'Saving the checkpoint was interrupted.'})
+    except Exception as error:
+        reply({'ok': False, 'problem': f'{type(error).__name__}: {error}'})
+
+def restore_checkpoint(msg):
+    import importlib, pickle
+    reply = lambda answer: emit({'id': msg['id'], 'kind': 'restored', **answer})
+    try:
+        folder = msg['dir']
+        meta_path = os.path.join(folder, 'meta.json')
+        most = int(msg.get('maxVariables') or 200)
+        if not os.path.isfile(meta_path):
+            return reply({'ok': True, 'variables': variables(most), 'missingPackages': []})
+        with open(meta_path, encoding='utf-8') as f: meta = json.load(f)
+        dill = None
+        try: import dill as _dill; dill = _dill
+        except Exception: pass
+        missing, failed = [], []
+        quiet_out, quiet_err = io.StringIO(), io.StringIO()
+        sys.stdout, sys.stderr = quiet_out, quiet_err
+        try:
+            for alias, mod_name in meta.get('modules') or []:
+                try: namespace[alias] = importlib.import_module(mod_name)
+                except Exception: missing.append(mod_name)
+            for entry in meta.get('entries') or []:
+                pkl = os.path.join(folder, 'vars', entry['file'])
+                if not os.path.isfile(pkl): continue
+                try:
+                    with open(pkl, 'rb') as f:
+                        namespace[entry['name']] = dill.load(f) if entry.get('serializer') == 'dill' and dill is not None else pickle.load(f)
+                except Exception as err:
+                    failed.append({'name': entry['name'], 'problem': clip(f'{type(err).__name__}: {err}', 200)})
+        finally:
+            sys.stdout, sys.stderr = real_out, real_err
+        reply({'ok': True, 'variables': variables(most), 'missingPackages': missing, 'failed': failed})
+    except KeyboardInterrupt:
+        reply({'ok': False, 'problem': 'Restoring the checkpoint was interrupted.'})
+    except Exception as error:
+        reply({'ok': False, 'problem': f'{type(error).__name__}: {error}'})
+
 emit({'kind': 'ready', 'version': 'Python ' + sys.version.split()[0], 'executable': sys.executable, 'pid': os.getpid(), 'host': platform.node(), 'folder': os.getcwd(), 'variables': variables(200)})
 while True:
     try:
@@ -709,5 +832,7 @@ while True:
         if msg.get('op') == 'run': run(msg)
         if msg.get('op') == 'complete': complete_line(msg)
         if msg.get('op') == 'inspect': inspect_value(msg)
+        if msg.get('op') == 'checkpoint': save_checkpoint(msg)
+        if msg.get('op') == 'restore': restore_checkpoint(msg)
     except KeyboardInterrupt:
         continue

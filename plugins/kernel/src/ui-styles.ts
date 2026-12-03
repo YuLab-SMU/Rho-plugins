@@ -247,7 +247,17 @@ button.nb-cell-link:hover { background: var(--color-hover); text-decoration: und
 .nb-session-chip.idle .nb-dot, .nb-env-state.idle .nb-dot, .nb-proc.idle .nb-dot { background: var(--color-verified); }
 .nb-session-chip.busy .nb-dot, .nb-env-state.busy .nb-dot, .nb-proc.busy .nb-proc-state .nb-dot { background: var(--color-accent); animation: pulse 1.6s ease-out infinite; }
 .nb-session-chip.starting .nb-dot, .nb-env-state.starting .nb-dot, .nb-proc.starting .nb-dot { background: var(--color-amber); }
+.nb-session-chip.saved .nb-dot, .nb-env-state.saved .nb-dot, .nb-proc.saved .nb-dot, .nb-pane-state .nb-dot.saved { background: var(--color-amber); }
 .nb-session-chip.off .nb-dot, .nb-proc.off .nb-dot { background: none; border: 1.5px solid var(--color-control-border); }
+.nb-env-saved-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; padding: 7px 10px; border: 1px solid var(--color-hairline); border-radius: 8px; background: var(--color-well); font-size: 12px; color: var(--color-ink); }
+.nb-env-saved-bar > span { flex: 1 1 12rem; min-width: 0; }
+.nb-env-saved-bar small { color: var(--color-meta); }
+.nb-env-saved-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.nb-env-saved-actions button { min-height: 26px; padding: 2px 10px; font-size: 12px; }
+.nb-env-total-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+.nb-env-total-row .text-button { min-height: 0; padding: 1px 4px; font-size: 11.5px; color: var(--color-accent-strong); }
+.nb-env-row.skipped td { color: var(--color-meta); }
+.nb-env-row.skipped .nb-env-open { color: var(--color-muted); text-decoration: line-through; }
 .nbc-bar-state { font-weight: 500 !important; }
 
 /* The values of a session as an environment pane: a table of them by kind, each unfolding in place. */

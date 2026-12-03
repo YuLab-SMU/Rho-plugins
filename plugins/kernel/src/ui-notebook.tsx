@@ -18,6 +18,7 @@ export { versionOf };
 type Read = KernelOutputs['kernel.read'];
 export type Cell = Read['cells'][number];
 export type Session = Read['sessions'][number];
+export type Checkpoint = NonNullable<Read['checkpoints']>[number];
 // An output as the views read it: printed text, or a plot with its size.
 type Output = { kind: Cell['outputs'][number]['kind']; text?: string; plot?: number; width?: number; height?: number; figure?: unknown; figureProblem?: string };
 type Language = Cell['language'];
@@ -214,20 +215,42 @@ function CellLinks({ cells, language, onCell }: { cells: LineageCell[]; language
   const shown = cells.slice(0, relationLimits.cells);
   return <>{shown.map((c, i) => <span key={c.cellId} className="nb-cell-links"><CellLink cell={c} language={language} onCell={onCell} what="read it" />{i < shown.length - 1 && ','}</span>)}{cells.length > shown.length && <span>and {cells.length - shown.length} more</span>}</>;
 }
-// What each session's cells read from each other, by session.
-export function useRelations(cells: Cell[]) {
+// The cells that produced a session's current values, following any checkpoint chain it restored.
+export function sessionChainCells(cells: readonly Cell[], sessions: readonly Session[] | undefined, sessionId: string | undefined): Cell[] {
+  if (!sessionId) return [];
+  const byId = new Map((sessions ?? []).map(s => [s.sessionId, s]));
+  const chain: Array<{ sessionId: string; untilCellId: string | null }> = [{ sessionId, untilCellId: null }];
+  const seen = new Set<string>([sessionId]);
+  let cur = byId.get(sessionId);
+  while (cur?.restoredFrom?.sessionId && !seen.has(cur.restoredFrom.sessionId)) {
+    seen.add(cur.restoredFrom.sessionId);
+    chain.unshift({ sessionId: cur.restoredFrom.sessionId, untilCellId: cur.restoredFrom.afterCellId ?? null });
+    cur = byId.get(cur.restoredFrom.sessionId);
+  }
+  const out: Cell[] = [];
+  for (const step of chain) {
+    const own = cells.filter(c => c.sessionId === step.sessionId);
+    const cut = step.untilCellId ? own.findIndex(c => c.cellId === step.untilCellId) : -1;
+    out.push(...(cut >= 0 ? own.slice(0, cut + 1) : own));
+  }
+  return out;
+}
+
+// What each session's cells read from each other, by session (including values restored from an earlier session's checkpoint).
+export function useRelations(cells: Cell[], sessions?: readonly Session[]) {
   return useMemo(() => {
-    const bySession = new Map<string, Cell[]>();
-    for (const c of cells) bySession.set(c.sessionId, [...bySession.get(c.sessionId) ?? [], c]);
+    const sessionIds = new Set<string>([...cells.map(c => c.sessionId), ...(sessions ?? []).map(s => s.sessionId)]);
     const out = new Map<string, CellRelations>(), all: CellRelations = { reads: new Map(), readers: new Map(), maker: new Map() };
-    for (const [id, list] of bySession) {
+    for (const id of sessionIds) {
+      const list = sessionChainCells(cells, sessions, id);
+      if (!list.length) continue;
       const r = cellRelations(list.map(c => ({ ...c, plots: 0 })));
       out.set(id, r);
-      for (const [k, v] of r.reads) all.reads.set(k, v);
+      for (const [k, v] of r.reads) if (cells.some(c => c.cellId === k && c.sessionId === id)) all.reads.set(k, v);
       for (const [k, v] of r.readers) all.readers.set(k, v);
     }
     return { bySession: out, all };
-  }, [cells]);
+  }, [cells, sessions]);
 }
 
 // One cell, as a notebook draws it: its place in the order run in the gutter, the code, how it ended
@@ -320,23 +343,28 @@ function CellView({ cell, earlier = [], author, who, client, projectId, now, onR
 }
 
 // Where a session started and where it ended, among the cells.
-function Mark({ session, edge, who }: { session: Session; edge: 'start' | 'end'; who: (by: string) => Author }) {
+function Mark({ session, edge, who, checkpoint }: { session: Session; edge: 'start' | 'end'; who: (by: string) => Author; checkpoint?: Checkpoint }) {
   const name = languageName[session.language];
   if (edge === 'start') {
     const by = who(session.startedBy).name;
-    return <li className="nb-mark"><span>{session.version ? versionOf(session) : name + ' session'} started{session.place ? ' ' + whereOf(session) : ''} · by {by === 'You' ? 'you' : by} at {at(session.startedAt)}</span></li>;
+    const restored = session.restoredFrom ? ` · restored ${session.restoredFrom.count} ${session.restoredFrom.count === 1 ? 'value' : 'values'}${session.restoredFrom.skippedCount ? ` (${session.restoredFrom.skippedCount} skipped)` : ''}` : '';
+    return <li className="nb-mark"><span>{session.version ? versionOf(session) : name + ' session'} started{session.place ? ' ' + whereOf(session) : ''}{restored} · by {by === 'You' ? 'you' : by} at {at(session.startedAt)}</span></li>;
   }
   return <li className={'nb-mark ended' + (session.ending === 'stopped' ? '' : ' problem')}>
-    <span>{name} session ended at {at(session.endedAt!)} · {endedHow(session, who)}.</span>
+    <span>{name} session ended at {at(session.endedAt!)} · {endedHow(session, who, checkpoint)}.</span>
     {session.problem && session.ending !== 'stopped' && session.ending !== 'rho-closed' && <small>{session.ending === 'disconnected' ? `Its process there${session.pid ? ` (${session.pid})` : ''} was not seen to end.` : session.problem}</small>}
   </li>;
 }
 
 // How a session ended, as its marks say it.
-export function endedHow(session: Session, who: (by: string) => Author) {
+export function endedHow(session: Session, who: (by: string) => Author, checkpoint?: Checkpoint) {
   if (session.ending === 'disconnected') return `the connection to ${session.place?.label ?? 'its server'} was lost. Its values are out of reach`;
   const how = session.ending === 'stopped' ? `stopped by ${session.stop ? (who(session.stop.by).name === 'You' ? 'you' : who(session.stop.by).name) : 'request'}`
     : session.ending === 'rho-closed' ? 'Rho closed' : session.ending === 'not-started' ? 'it did not start' : 'its process ended';
+  if (checkpoint && checkpoint.sessionId === session.sessionId && checkpoint.autoRestore && (checkpoint.variables.length + checkpoint.variablesOmitted) > 0) {
+    const total = checkpoint.variables.length + checkpoint.variablesOmitted;
+    return `${how}. ${total} ${total === 1 ? 'value' : 'values'} saved in checkpoint`;
+  }
   return how + '. Values defined before this are gone';
 }
 
@@ -401,8 +429,8 @@ function RailPlot({ client, projectId, cell, output, onShow }: { client: UiClien
 // The person's own cell: the language it runs in and its code. A failed request keeps its
 // identity, so pressing Run again for the same code never runs it twice.
 // An example from what the session holds, so the hint names a value that is there.
-function example(language: Language, session: Session | undefined) {
-  const live = session && session.state !== 'ended' ? session.variables : [];
+function example(language: Language, session: Session | undefined, checkpoint?: Checkpoint) {
+  const live = session && session.state !== 'ended' ? session.variables : checkpoint?.variables ?? [];
   const table = live.filter(v => /^(data\.frame|tbl_df|data\.table|DataFrame)$/.test(v.type)).sort((a, b) => b.bytes - a.bytes)[0];
   if (language === 'r') return table ? `summary(${table.name})` : live.length ? 'ls()' : 'x <- 1:10';
   return table ? `${table.name}.describe()` : live.length ? 'dir()' : 'x = list(range(10))';
@@ -419,10 +447,11 @@ function LanguageChip({ language, onLanguage, own }: { language: Language; onLan
 }
 
 // The state of the session a cell goes to, which opens the Sessions view where it is managed.
-function SessionChip({ language, session, onSessions }: { language: Language; session: Session | undefined; onSessions: () => void }) {
+function SessionChip({ language, session, checkpoint, onSessions }: { language: Language; session: Session | undefined; checkpoint?: Checkpoint; onSessions: () => void }) {
   const live = session && session.state !== 'ended' ? session : undefined;
-  const state = !live ? 'not started' : live.state === 'busy' ? 'running' : live.state;
-  return <button type="button" className={'nb-session-chip ' + (live?.state ?? 'off')} title={`The ${languageName[language]} session: ${state}. Show the sessions`} onClick={onSessions}>
+  const savedCount = !live && checkpoint ? checkpoint.variables.length + checkpoint.variablesOmitted : 0;
+  const state = live ? (live.state === 'busy' ? 'running' : live.state) : savedCount ? `${savedCount} saved` : 'not started';
+  return <button type="button" className={'nb-session-chip ' + (live?.state ?? (savedCount ? 'saved' : 'off'))} title={`The ${languageName[language]} session: ${savedCount ? `${savedCount} values saved in checkpoint (restores on next cell)` : state}. Show the sessions`} onClick={onSessions}>
     <span className="nb-dot" aria-hidden="true" />{live?.version ? versionOf(live) : languageName[language]} · {state}
   </button>;
 }
@@ -690,6 +719,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   // In a conversation's record, where a cell of another notebook was run.
   const elsewhere = (cell: Cell) => notebook || !cell.notebook ? undefined : notebooks?.[cell.notebook] ?? 'Another notebook';
   const latest = useMemo(() => latestSessions(read, notebook ?? null), [read, notebook]);
+  const checkpoints = useMemo(() => latestCheckpoints(read, notebook ?? null), [read, notebook]);
   // The other views follow the notebook the person shows, presses or runs a cell in.
   const mark = () => { if (!scope) showNotebook(notebook ?? null); };
   useEffect(() => { if (!scope) firstNotebook(notebook ?? null); }, [notebook, scope]);
@@ -817,7 +847,8 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
     const got = await call(client, 'kernel.complete', { projectId, language: lang, line, ...(of ? { notebook: of } : {}) }).catch(() => null);
     if (got?.state === 'shown') return got.items.length ? { from: got.from, items: got.items } : null;
     const word = line.match(/[A-Za-z_.][\w.]*$/)?.[0] ?? '';
-    const names = word ? (latestSessions(read, of ?? null)[lang]?.variables ?? []).filter(v => v.name.startsWith(word) && v.name !== word) : [];
+    const fallbackVars = latestSessions(read, of ?? null)[lang]?.variables?.length ? latestSessions(read, of ?? null)[lang]!.variables : latestCheckpoints(read, of ?? null)[lang]?.variables ?? [];
+    const names = word ? fallbackVars.filter(v => v.name.startsWith(word) && v.name !== word) : [];
     return names.length ? { from: line.length - word.length, items: names.map(v => ({ label: v.name, type: 'variable' })) } : null;
   };
   const completeCell = (cell: Cell) => completeIn(cell.language, cell.notebook);
@@ -833,7 +864,8 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   }
   async function stop(session: Session) {
     const name = languageName[session.language];
-    if (!window.confirm(`Stop the ${name} session${session.place ? ' on ' + session.place.label : ''}? The values defined in it are gone; the next ${name} cell starts a new session.`)) return;
+    const saves = !session.place && session.state === 'idle' && (session.variables.length + session.variablesOmitted) > 0;
+    if (!window.confirm(saves ? `Stop the ${name} session? Serializable values within the checkpoint limit will be saved and restored on the next ${name} cell.` : `Stop the ${name} session${session.place ? ' on ' + session.place.label : ''}? The values defined in it are gone; the next ${name} cell starts a new session.`)) return;
     setAsking('stop:' + session.sessionId); setAskProblem('');
     try { await call(client, 'kernel.stop', { projectId, sessionId: session.sessionId }); void again(); }
     catch (error) { setAskProblem(failure(error)); }
@@ -848,7 +880,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
     element.scrollIntoView({ block: 'start', behavior: 'smooth' });
     element.classList.remove('flash'); void element.offsetWidth; element.classList.add('flash');
   };
-  const relations = useRelations(cells);
+  const relations = useRelations(cells, read?.sessions);
   // A cell says its language only in a notebook that holds cells of both.
   const mixed = useMemo(() => new Set(cells.map(c => c.language)).size > 1, [cells]);
   // A value named here opens as a value of this notebook's session.
@@ -862,11 +894,11 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   // What runs the next cell, said once: the session's state, which opens the Sessions view, and
   // where it runs. The page's bar holds them when it has one; else they sit under the new cell.
   // A narrow view's bar keeps the session's state alone; where it runs stays with the new cell.
-  const sessionChip = linked && <SessionChip language={shownLanguage} session={latest[shownLanguage]} onSessions={linked.sessions} />;
+  const sessionChip = linked && <SessionChip language={shownLanguage} session={latest[shownLanguage]} checkpoint={checkpoints[shownLanguage]} onSessions={linked.sessions} />;
   const barred = composing && form === 'notebook' && toolbar ? toolbar(<div className="nb-kernel" role="group" aria-label="The session the next cell runs in">{sessionChip}{!narrow && placeChip}</div>) : null;
   const kernel = toolbar ? narrow ? placeChip : undefined : <>{sessionChip}{placeChip}</>;
   const composer = (small: boolean) => composing && <Composer own={!!notebook} small={small} language={shownLanguage} setLanguage={setLanguage} draft={draft} setDraft={text => { setDraft(text); if (!text) setNote(''); }} busy={busy} problem={runProblem} note={note} onRun={() => void run(draft, shownLanguage)}
-    running={latest[shownLanguage]?.state === 'busy'} onInterrupt={() => void interrupt(shownLanguage)} input={newCell} placeholder={example(shownLanguage, latest[shownLanguage])} kernel={kernel} complete={completeIn(shownLanguage, notebook)} />;
+    running={latest[shownLanguage]?.state === 'busy'} onInterrupt={() => void interrupt(shownLanguage)} input={newCell} placeholder={example(shownLanguage, latest[shownLanguage], checkpoints[shownLanguage])} kernel={kernel} complete={completeIn(shownLanguage, notebook)} />;
   const nothing = scope?.at != null ? 'No cells by then.' : notebook ? 'Nothing has run in this notebook yet. It has R and Python sessions of its own, which its first cell of each language starts; values of the other notebooks are not here.' : scope ? 'No cells in this conversation yet. What you run here runs in the sessions you share with the Agent.' : 'Nothing has run in the live sessions yet. What you run here runs in the sessions you share with the Agent.';
   // In a narrow view the cells take the whole view; the sessions and their values fold above them.
   const live = languages.filter(l => latest[l] && latest[l]!.state !== 'ended' && (!scope || cells.some(c => c.sessionId === latest[l]!.sessionId)));
@@ -913,7 +945,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
         : !cells.length ? <p className="nb-empty-line">{nothing}</p>
         : <ol className="nb-cells" ref={list}>{rows.map(row => 'cell' in row
           ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} onPlot={linked && current.has(row.cell.sessionId) ? linked.plot : undefined} plotNumber={plotNumber} mixed={mixed} />
-          : <Mark key={row.key} session={row.session} edge={row.edge} who={who} />)}</ol>}
+          : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</ol>}
       {read && read.omitted > 0 && linked && <p className="nb-note">{read.omitted} earlier {read.omitted === 1 ? 'cell is' : 'cells are'} kept but not shown.</p>}
       {askProblem && <p className="inline-error" role="alert">{askProblem}</p>}
       {composer(!narrow ? false : true)}
@@ -930,7 +962,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
         </div>
         : <ol className="nb-cells" ref={list}>{rows.map(row => 'cell' in row
           ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} mixed={mixed} />
-          : <Mark key={row.key} session={row.session} edge={row.edge} who={who} />)}</ol>}
+          : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</ol>}
       {read && read.omitted > 0 && <p className="nb-note">{read.omitted} earlier {read.omitted === 1 ? 'cell is' : 'cells are'} kept but not shown.</p>}
       {composer(false)}
     </div>
@@ -953,6 +985,17 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
 export function latestSessions(read: Read | null, notebook: string | null = null) {
   const out: Partial<Record<Language, Session>> = {};
   for (const s of read?.sessions ?? []) if ((s.notebook ?? null) === notebook && (!out[s.language] || s.startedAt > out[s.language]!.startedAt)) out[s.language] = s;
+  return out;
+}
+
+// Active saved checkpoints of one notebook (null: the project's own), by language.
+export function latestCheckpoints(read: Read | null, notebook: string | null = null) {
+  const out: Partial<Record<Language, Checkpoint>> = {};
+  for (const c of read?.checkpoints ?? []) {
+    if ((c.notebook ?? null) === notebook && c.autoRestore && (c.variables.length > 0 || c.variablesOmitted > 0 || c.skipped.length > 0)) {
+      if (!out[c.language] || c.createdAt > out[c.language]!.createdAt) out[c.language] = c;
+    }
+  }
   return out;
 }
 
@@ -988,7 +1031,7 @@ function Plots({ client, snapshot, onCell, notebooks }: { client: UiClient; snap
   useEffect(() => { strip.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [shown?.key]);
   if (off || (problem && !read)) return <div className="nb-pane"><p className="nb-empty-line">{problem}</p></div>;
   if (!read) return <div className="nb-pane"><p className="nb-empty-line">Reading the live sessions…</p></div>;
-  const pick = <NotebookPick sessions={read.sessions} shown={notebook} names={notebooks} />;
+  const pick = <NotebookPick sessions={read.sessions} checkpoints={read.checkpoints} shown={notebook} names={notebooks} />;
   if (!shown) return <div className="nb-pane">{pick && <header className="nb-plots-head">{pick}</header>}<p className="nb-empty-line">No plots in the live sessions{notebook ? ' of this notebook' : ''} yet. What R and Python draw shows here, the newest first.</p></div>;
   // A cell is named by its purpose, else by its code's first line.
   const label = (cell: Cell) => cell.purpose ?? (cell.code.split('\n').find(line => line.trim())?.trim() || `${languageName[cell.language]} cell ${cell.number}`);

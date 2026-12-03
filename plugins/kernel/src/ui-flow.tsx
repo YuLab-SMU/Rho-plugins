@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { scriptFlow, scriptFlowLimits } from './script-flow.js';
 import { graphPath, graphRows, scriptGraph, sessionGraph, type GraphNode, type Making, type ValueGraph } from './value-graph.js';
 import { Icon } from './ui-icons.js';
-import { at, Code, languageName, languages, latestSessions, useAuthors, useKernel, usePlot, versionOf, type Cell, type NotebookNames, type Session } from './ui-notebook.js';
+import { at, Code, languageName, languages, latestCheckpoints, latestSessions, sessionChainCells, useAuthors, useKernel, usePlot, versionOf, type Cell, type NotebookNames, type Session } from './ui-notebook.js';
 import { useShownNotebook } from './ui-notebook-target.js';
 import { NotebookPick } from './ui-notebook-pick.js';
 import { whereOf } from './ui-servers.js';
@@ -232,15 +232,22 @@ function FlowBody({ client, snapshot, onObject: open, onPath, onRemote, notebook
   const notebook = useShownNotebook();
   const onObject = open && ((language: Language, name: string) => open(language, name, notebook ?? undefined));
   const latest = useMemo(() => latestSessions(read, notebook), [read, notebook]);
+  const checkpoints = useMemo(() => latestCheckpoints(read, notebook), [read, notebook]);
   const live = languages.filter(l => latest[l] && latest[l]!.state !== 'ended');
+  const savedLangs = languages.filter(l => !live.includes(l) && !!checkpoints[l]);
+  const available = languages.filter(l => live.includes(l) || savedLangs.includes(l));
   const recent = read?.cells.filter(c => (c.notebook ?? null) === notebook).at(-1)?.language;
   const [chosen, setChosen] = useState<Language | null>(null);
   useEffect(() => setChosen(null), [recent]);
-  const shown = chosen && live.includes(chosen) ? chosen : recent && live.includes(recent) ? recent : live.at(-1) ?? null;
-  const session = shown ? latest[shown] : undefined;
-  const cells = useMemo(() => (read?.cells ?? []).filter(c => c.sessionId === session?.sessionId), [read, session?.sessionId]);
-  const graph = useMemo(() => session ? sessionGraph(cells.map(c => ({ ...c, plots: c.outputs.filter(o => o.kind === 'plot').length })), session.variables, session.language) : null, [cells, session]);
-  const facts = useMemo(() => new Map(session?.variables.map(v => [v.name, v]) ?? []), [session?.variables]);
+  const shown = chosen && available.includes(chosen) ? chosen : recent && available.includes(recent) ? recent : live.at(-1) ?? savedLangs.at(-1) ?? null;
+  const session = shown && live.includes(shown) ? latest[shown] : undefined;
+  const checkpoint = shown && !session ? checkpoints[shown] : undefined;
+  const targetSessionId = session?.sessionId ?? checkpoint?.sessionId;
+  const targetVars = session?.variables ?? checkpoint?.variables ?? [];
+  const targetOmitted = session ? session.variablesOmitted : checkpoint?.variablesOmitted ?? 0;
+  const cells = useMemo(() => sessionChainCells(read?.cells ?? [], read?.sessions, targetSessionId), [read?.cells, read?.sessions, targetSessionId]);
+  const graph = useMemo(() => shown && (session || checkpoint) ? sessionGraph(cells.map(c => ({ ...c, plots: c.outputs.filter(o => o.kind === 'plot').length })), targetVars, shown) : null, [cells, session, checkpoint, shown, targetVars]);
+  const facts = useMemo(() => new Map(targetVars.map(v => [v.name, v])), [targetVars]);
   const byCell = useMemo(() => new Map(cells.map(c => [c.cellId, c])), [cells]);
   const who = useAuthors(snapshot);
   const id = useId();
@@ -261,19 +268,19 @@ function FlowBody({ client, snapshot, onObject: open, onPath, onRemote, notebook
   const unknown = cells.some(c => c.state !== 'queued' && c.state !== 'running' && c.used === undefined);
   return <div className="nb-pane flow-pane" aria-labelledby={id}>
     <header className="flow-head">
-      <NotebookPick sessions={read.sessions} shown={notebook} names={notebooks} />
-      <h2 id={id} className="nb-pane-state">{session ? <><span className={'nb-dot ' + session.state} aria-hidden="true" />{[versionOf(session), whereOf(session), session.state === 'busy' ? 'running a cell' : session.state === 'starting' ? 'starting' : 'idle'].filter(Boolean).join(' · ')}</> : 'Data flow'}</h2>
-      {live.length > 1 && <div className="nb-tabs" role="group" aria-label="Session">{live.map(l => <button key={l} aria-pressed={l === shown} onClick={() => setChosen(l)}>{languageName[l]}</button>)}</div>}
+      <NotebookPick sessions={read.sessions} checkpoints={read.checkpoints} shown={notebook} names={notebooks} />
+      <h2 id={id} className="nb-pane-state">{session ? <><span className={'nb-dot ' + session.state} aria-hidden="true" />{[versionOf(session), whereOf(session), session.state === 'busy' ? 'running a cell' : session.state === 'starting' ? 'starting' : 'idle'].filter(Boolean).join(' · ')}</> : checkpoint && shown ? <><span className="nb-dot saved" aria-hidden="true" />{languageName[shown]} · saved checkpoint</> : 'Data flow'}</h2>
+      {available.length > 1 && <div className="nb-tabs" role="group" aria-label="Session">{available.map(l => <button key={l} aria-pressed={l === shown} onClick={() => setChosen(l)}>{languageName[l]}</button>)}</div>}
     </header>
-    {!session || !graph ? <p className="nb-empty-line">No live session. Once a cell runs in R or Python, this shows how each of its values came about: the files and values it comes from, and what comes of it.</p>
-      : !graph.nodes.size ? <p className="nb-empty-line">Nothing made in {languageName[session.language]} yet.</p>
+    {(!session && !checkpoint) || !graph || !shown ? <p className="nb-empty-line">No live session. Once a cell runs in R or Python, this shows how each of its values came about: the files and values it comes from, and what comes of it.</p>
+      : !graph.nodes.size ? <p className="nb-empty-line">Nothing made in {languageName[shown]} yet.</p>
       : <>
           <p className="flow-lede">From the files the session read, at the top, to what it wrote and plotted, at the bottom.</p>
-          <Lineage key={session.sessionId} graph={graph} language={session.language} facts={facts} pinned onObject={onObject && (name => onObject(session.language, name))}
-            onPath={session.place ? (onRemote && (file => onRemote(session.place!.placeId, file))) : onPath} folders={!!session.place} onGo={toCell} canGo={inNotebook} more={more} />
+          <Lineage key={targetSessionId ?? shown} graph={graph} language={shown} facts={facts} pinned onObject={session && onObject ? (name => onObject(shown, name)) : undefined}
+            onPath={session?.place ? (onRemote && (file => onRemote(session.place!.placeId, file))) : onPath} folders={!!session?.place} onGo={toCell} canGo={inNotebook} more={more} />
           {unknown && <p className="nb-note">Cells run before Rho kept what each cell read show what they made, without what it came from.</p>}
           {graph.omitted.values + graph.omitted.plots + graph.omitted.files > 0 && <p className="nb-note">Not drawn: {[graph.omitted.values && `${graph.omitted.values} older ${graph.omitted.values === 1 ? 'value' : 'values'}`, graph.omitted.plots && `${graph.omitted.plots} older ${graph.omitted.plots === 1 ? 'plot' : 'plots'}`, graph.omitted.files && `${graph.omitted.files} older written ${graph.omitted.files === 1 ? 'file' : 'files'}`].filter(Boolean).join(', ')}.</p>}
-          {session.variablesOmitted > 0 && <p className="nb-note">{session.variablesOmitted} more {session.variablesOmitted === 1 ? 'value' : 'values'} in the session are not listed.</p>}
+          {targetOmitted > 0 && <p className="nb-note">{targetOmitted} more {targetOmitted === 1 ? 'value' : 'values'} in the session are not listed.</p>}
         </>}
   </div>;
 }

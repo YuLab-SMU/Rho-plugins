@@ -10,6 +10,7 @@ export const cellId = { type: 'string', pattern: '^k-[a-f0-9]{16}$' };
 export const notebookPattern = '^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$';
 export const notebookId = { type: 'string', pattern: notebookPattern };
 export const sessionId = { type: 'string', pattern: '^s-[a-f0-9]{16}$' };
+export const checkpointId = { type: 'string', pattern: '^ckpt-[a-f0-9]{16}$' };
 export const language = { enum: [...languages] };
 const time = { type: 'string', minLength: 1 };
 const maybe = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
@@ -18,6 +19,11 @@ export const askedSchema = obj({ by: text, at: time });
 export const sessionStates = ['starting', 'idle', 'busy', 'ended'] as const;
 export const cellStates = ['queued', 'running', 'done', 'error', 'interrupted', 'not-run', 'unknown'] as const;
 export const variableSchema = obj({ name: text, type: { type: 'string' }, size: { type: 'string' }, bytes: { type: 'number', minimum: 0 }, summary: { type: 'string' } });
+export const skippedReasons = ['exceeds-budget', 'external-handle', 'unserializable'] as const;
+export const skippedVariableSchema = obj({
+  name: text, type: { type: 'string' }, size: { type: 'string' }, bytes: { type: 'number', minimum: 0 }, summary: { type: 'string' },
+  reason: { enum: [...skippedReasons] }, problem: { type: 'string' },
+});
 
 export const placeIdPattern = '^(?!local$)[a-z][a-z0-9-]{0,31}$';
 // An ssh destination as ssh takes it: a Host from the person's config, user@host or
@@ -71,6 +77,21 @@ export const remoteEntrySchema = obj({ name: text, kind: { enum: ['folder', 'fil
 // The session's place as it was named when the session started, with the folder it ran in.
 const sessionPlaceSchema = obj({ placeId, label: text, destination, folder: text });
 
+export const restoredFromSchema = obj({
+  checkpointId, sessionId, afterCellId: maybe(cellId), afterCellNumber: { type: 'integer', minimum: 0 },
+  restoredAt: time, count: { type: 'integer', minimum: 0 }, skippedCount: { type: 'integer', minimum: 0 },
+  missingPackages: { type: 'array', items: { type: 'string' } },
+}, ['checkpointId', 'sessionId', 'afterCellId', 'afterCellNumber', 'restoredAt', 'count', 'skippedCount']);
+
+export const checkpointSchema = obj({
+  checkpointId, sessionId, language, notebook: notebookId, place: maybe(sessionPlaceSchema),
+  createdAt: time, by: text, purpose: maybe({ type: 'string' }), changeId: maybe(changeId),
+  autoRestore: { type: 'boolean' }, afterCellId: maybe(cellId), afterCellNumber: { type: 'integer', minimum: 0 },
+  bytes: { type: 'number', minimum: 0 }, packages: { type: 'array', items: { type: 'string' } },
+  variables: { type: 'array', items: variableSchema }, variablesOmitted: { type: 'integer', minimum: 0 },
+  skipped: { type: 'array', items: skippedVariableSchema },
+}, ['checkpointId', 'sessionId', 'language', 'place', 'createdAt', 'by', 'purpose', 'changeId', 'autoRestore', 'afterCellId', 'afterCellNumber', 'bytes', 'packages', 'variables', 'variablesOmitted', 'skipped']);
+
 export const sessionSchema = obj({
   sessionId, language, state: { enum: [...sessionStates] }, version: maybe({ type: 'string' }), pid: maybe({ type: 'integer' }),
   startedAt: time, startedBy: text, endedAt: maybe(time),
@@ -87,6 +108,9 @@ export const sessionSchema = obj({
   program: maybe({ type: 'string' }),
   // The notebook whose session it is; none for the project's own notebook.
   notebook: notebookId,
+  // The checkpoint saved from this session, and the checkpoint this session restored on start.
+  checkpointId: maybe(checkpointId),
+  restoredFrom: maybe(restoredFromSchema),
 }, ['sessionId', 'language', 'state', 'version', 'pid', 'startedAt', 'startedBy', 'endedAt', 'ending', 'stop', 'problem', 'variables', 'variablesOmitted', 'variablesAt', 'cells']);
 // A described plot names what it drew: its describer, layers, marks and how many are bound to rows.
 export const figureSummarySchema = obj({ describer: text, kind: { type: 'string' }, title: { type: 'string' }, layers: { type: 'integer', minimum: 0 }, marks: { type: 'integer', minimum: 0 }, bound: { type: 'integer', minimum: 0 }, geoms: { type: 'array', items: { type: 'string' } } }, ['describer', 'layers', 'marks', 'bound', 'geoms']);

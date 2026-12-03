@@ -28,6 +28,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, onUse }
   const [reading, setReading] = useState<Reading | null>(null);
   const [kept, setKept] = useState<{ key: string; reading: Reading } | null>(null);
   const [problem, setProblem] = useState('');
+  const [restoring, setRestoring] = useState(false);
   const [again, setAgain] = useState(0);
   const at = JSON.stringify(path), key = JSON.stringify([at, offset, sort]);
   // A view the shell keeps hidden behind another tab has no width, and reads nothing.
@@ -60,6 +61,12 @@ export function ObjectView({ client, snapshot, language, name, notebook, onUse }
     : reading.state === 'missing' ? `${reading.problem ?? name + ' is not in the session.'}${object ? ` This is it as it was after cell ${shown!.afterCell}.` : ''}`
     : reading.state === 'ended' ? `The ${session} session ended while the value was read.`
     : reading.problem ?? 'The value could not be read.';
+  const restore = async () => {
+    setRestoring(true); setProblem('');
+    try { await call(client, 'kernel.start', { projectId, language, ...(notebook ? { notebook } : {}), restore: true }); setAgain(n => n + 1); }
+    catch (error) { setProblem(error instanceof Error ? error.message : 'The session could not be restored.'); }
+    finally { setRestoring(false); }
+  };
   const trail = object?.trail ?? [];
   return <div className={'ov' + (note && object && reading?.state !== 'shown' ? ' stale' : '')} ref={root}>
     <header className="ov-head">
@@ -73,6 +80,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, onUse }
         {onUse && (reading?.state === 'shown' || reading?.state === 'busy') && <button className="secondary" onClick={() => onUse(object.expression)}>Use in Notebook</button>}</div>}
     </header>
     {(note || problem) && <p className={'ov-note' + (!problem && (reading?.state === 'busy' || reading?.state === 'shown') ? '' : ' problem')} role="status">{problem || note}
+      {reading?.state === 'none' && <button className="secondary" disabled={restoring} onClick={() => void restore()}>{restoring ? 'Restoring…' : `Restore ${session} session`}</button>}
       {(problem || ['timeout', 'failed', 'ended'].includes(reading?.state ?? '')) && <button className="text-button" onClick={() => setAgain(n => n + 1)}>Read again</button>}</p>}
     {!object ? (!reading && !problem ? <p className="ov-empty">Reading {name}…</p> : null) : <Body object={object} sort={sort} onSort={column => { setSort(s => s?.column !== column ? { column, descending: false } : !s.descending ? { column, descending: true } : null); setOffset(0); }} onPage={setOffset} onPart={index => go([...path, index])} />}
   </div>;

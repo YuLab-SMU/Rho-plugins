@@ -424,14 +424,19 @@ test('a session starts without a cell, a live one is kept, and one that is stopp
   assert.equal((await host.start({ language: 'python' }, 'browser:local')).session.sessionId, first.session.sessionId, 'a live session is returned as it is');
   const cell = await host.run({ language: 'python', code: 'x = 1', changeId: 'a', by: 'agent:a', waitMs: 30000 });
   assert.equal(cell.cell.sessionId, first.session.sessionId, 'the next cell runs in the session started');
-  // Restarting: stop, then start, which waits for the old session to end.
+  // Stopping an idle local session saves its checkpoint; starting restores it unless restore: false asks for a clean session.
   await host.stop(first.session.sessionId, 'browser:local');
   const again = await host.start({ language: 'python' }, 'browser:local');
   assert.notEqual(again.session.sessionId, first.session.sessionId);
   assert.equal((await host.read()).sessions.find(s => s.sessionId === first.session.sessionId).state, 'ended');
-  const fresh = await host.run({ language: 'python', code: "'x' in globals()", changeId: 'b', by: 'agent:a', waitMs: 30000 });
-  assert.equal(fresh.cell.sessionId, again.session.sessionId);
-  assert.equal(text(fresh.cell), 'False\n', 'the values went with the old session');
+  const restored = await host.run({ language: 'python', code: "'x' in globals() and x == 1", changeId: 'b', by: 'agent:a', waitMs: 30000 });
+  assert.equal(restored.cell.sessionId, again.session.sessionId);
+  assert.equal(text(restored.cell), 'True\n', 'an idle stop restores its saved values by default');
+  await host.stop(again.session.sessionId, 'browser:local');
+  const clean = await host.start({ language: 'python', restore: false }, 'browser:local');
+  const fresh = await host.run({ language: 'python', code: "'x' in globals()", changeId: 'c', by: 'agent:a', waitMs: 30000 });
+  assert.equal(fresh.cell.sessionId, clean.session.sessionId);
+  assert.equal(text(fresh.cell), 'False\n', 'restore: false starts a clean session');
   await host.close();
 });
 
@@ -747,6 +752,7 @@ else if (args[0] === 'skill' && args[1] === 'resolve') {
 const stand = { skip: process.platform === 'win32' && 'remote places run on macOS and Linux only' };
 async function server() {
   const home = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'rho-server-')));
+  await fs.writeFile(path.join(home, '.bash_profile'), `export PATH=${JSON.stringify(process.env.PATH ?? '')}\n`);
   const ssh = path.join(home, 'ssh'), serverctl = path.join(home, 'serverctl');
   await fs.writeFile(ssh, fakeSsh, { mode: 0o755 });
   await fs.writeFile(serverctl, fakeServerctl, { mode: 0o755 });
@@ -934,4 +940,109 @@ test('a server managed with serverctl is reached through it, and the skills boun
   assert.deepEqual([(await host.places()).places[0].via, (await host.places()).places[0].destination], ['serverctl', 'Lab'], 'a place changed on its server stays with serverctl while serverctl cannot be asked');
   const missing = new KernelHost(await project(), { rscript, serverctl: path.join(home, 'no-serverctl') });
   assert.match((await missing.servers()).tool.problem, /no-serverctl was not found/);
+});
+
+test('checkpoints save serializable R and Python values per notebook, record skipped handles and oversized objects, and restore cleanly', async t => {
+  const root = await project();
+  const host = new KernelHost(root, {
+    rscript,
+    limits: {
+      checkpointAutoBytes: 40000,
+      checkpointAutoObjectBytes: 20000,
+      checkpointManualBytes: 40000,
+      checkpointManualObjectBytes: 20000
+    }
+  });
+  t.after(() => host.close());
+
+  // R: keep a table and function, skip an oversized vector and an open connection.
+  await host.run({
+    language: 'r',
+    code: 'library(stats)\nsmall_df <- data.frame(gene = c("A", "B"), count = c(10, 25))\ndouble_it <- function(v) v * 2\nhuge_vec <- rnorm(5000)\ncon_handle <- file(tempfile(), open = "w+")',
+    purpose: 'Prepare R objects of mixed eligibility',
+    changeId: 'r-prep',
+    by: 'agent:a',
+    waitMs: 30000
+  });
+  const explicit = await host.checkpoint({ language: 'r', purpose: 'Stage 1', changeId: 'cp-1' }, 'agent:a');
+  assert.ok(explicit.checkpoint, 'explicit checkpoint saved');
+  assert.equal((await host.checkpoint({ language: 'r', purpose: 'Stage 1', changeId: 'cp-1' }, 'agent:a')).checkpoint.checkpointId, explicit.checkpoint.checkpointId, 'idempotent by caller and changeId');
+  assert.deepEqual(explicit.checkpoint.variables.map(v => v.name).sort(), ['double_it', 'small_df']);
+  assert.equal(explicit.checkpoint.skipped.find(s => s.name === 'huge_vec')?.reason, 'exceeds-budget');
+  assert.equal(explicit.checkpoint.skipped.find(s => s.name === 'con_handle')?.reason, 'external-handle');
+
+  // Notebook isolation: a second notebook keeps its own checkpoint without touching the project notebook.
+  await host.run({ language: 'python', notebook: 'nb-other', code: 'import json as js_alias\nonly_other = {"k": 7}\ngen = (i for i in range(3))\nhuge_bytes = b"x" * 30000', changeId: 'py-other', by: 'browser:local', waitMs: 30000 });
+  const pySession = (await host.read()).sessions.find(s => s.language === 'python' && s.notebook === 'nb-other');
+  await host.stop(pySession.sessionId, 'browser:local');
+  const rSession = (await host.read()).sessions.find(s => s.language === 'r' && !s.notebook);
+  await host.stop(rSession.sessionId, 'browser:local');
+
+  for (let i = 0; i < 100; i++) {
+    const cur = await host.read();
+    if (cur.sessions.every(s => s.state === 'ended')) break;
+    await new Promise(r => setTimeout(r, 30));
+  }
+  const cold = await host.read();
+  assert.equal(cold.checkpoints.filter(c => c.autoRestore).length, 2, 'one active checkpoint per scope');
+  assert.equal(cold.sessions.filter(s => s.state !== 'ended').length, 0, 'reading checkpoints starts no session');
+
+  // Restoring R brings back small_df and double_it and records what was skipped.
+  const rNext = await host.run({ language: 'r', code: 'double_it(small_df$count[2])', changeId: 'r-use', by: 'agent:a', waitMs: 30000 });
+  assert.match(text(rNext.cell), /\[1\] 50/);
+  assert.equal(rNext.session.restoredFrom?.count, 2);
+  assert.equal(rNext.session.restoredFrom?.skippedCount, 2);
+
+  // Restoring Python in nb-other restores both the value and the module alias; project notebook Python stays clean.
+  const pyMain = await host.run({ language: 'python', code: "'only_other' in globals()", changeId: 'py-main', by: 'agent:a', waitMs: 30000 });
+  assert.equal(text(pyMain.cell), 'False\n', 'another notebook\'s checkpoint does not leak into the project notebook');
+  const pyRestored = await host.run({ language: 'python', notebook: 'nb-other', code: 'js_alias.dumps(only_other)', changeId: 'py-use', by: 'browser:local', waitMs: 30000 });
+  assert.equal(text(pyRestored.cell), '\'{"k": 7}\'\n');
+  assert.equal(pyRestored.session.restoredFrom?.count, 1);
+  assert.equal(pyRestored.session.restoredFrom?.skippedCount, 2);
+  const pyCkpt = (await host.read()).checkpoints.find(c => c.language === 'python' && c.notebook === 'nb-other');
+  assert.equal(pyCkpt.skipped.find(s => s.name === 'gen')?.reason, 'external-handle');
+  assert.equal(pyCkpt.skipped.find(s => s.name === 'huge_bytes')?.reason, 'exceeds-budget');
+
+  // Discarding removes the saved checkpoint so the next session starts clean.
+  await host.stop(pyRestored.session.sessionId, 'browser:local');
+  for (let i = 0; i < 100 && (await host.read()).sessions.find(s => s.sessionId === pyRestored.session.sessionId).state !== 'ended'; i++) await new Promise(r => setTimeout(r, 30));
+  const discarded = await host.checkpoint({ language: 'python', notebook: 'nb-other', discard: true }, 'browser:local');
+  assert.equal(discarded.checkpoint, null);
+  const pyClean = await host.run({ language: 'python', notebook: 'nb-other', code: "'only_other' in globals()", changeId: 'py-clean', by: 'browser:local', waitMs: 30000 });
+  assert.equal(text(pyClean.cell), 'False\n');
+});
+
+test('with keepSessions, local supervised sessions survive host close and reattach with values and running cells intact', async () => {
+  const root = await project();
+  const first = new KernelHost(root, { rscript, keepSessions: true });
+  const r1 = await first.run({ language: 'r', code: 'kept_r <- 123', changeId: 'k-r1', by: 'browser:local', waitMs: 30000 });
+  const pyFlight = await first.run({ language: 'python', code: 'import time\nkept_py = 77\ntime.sleep(0.8)\nprint("finished-detached", kept_py)', changeId: 'k-py1', by: 'agent:a' });
+  const rPid = r1.session.pid;
+  assert.ok(rPid > 0);
+  await new Promise(r => setTimeout(r, 150));
+  await first.close();
+
+  const second = new KernelHost(root, { rscript, keepSessions: true });
+  try {
+    const donePy = await settled(second, pyFlight.cell.cellId, 15000);
+    assert.equal(donePy.state, 'done', 'a cell running while the host closed finishes and delivers its buffered events');
+    assert.match(text(donePy), /finished-detached 77/);
+    const sessions = (await second.read()).sessions;
+    assert.equal(sessions.find(s => s.language === 'r').pid, rPid, 'same R process reattached');
+    assert.equal(sessions.find(s => s.language === 'r').state, 'idle');
+    const r2 = await second.run({ language: 'r', code: 'kept_r + 7', changeId: 'k-r2', by: 'agent:a', waitMs: 30000 });
+    assert.equal(r2.session.sessionId, r1.session.sessionId);
+    assert.match(text(r2.cell), /\[1\] 130/);
+  } finally {
+    await second.close({ detach: false, save: true });
+  }
+  const cold = new KernelHost(root, { rscript });
+  try {
+    const state = await cold.read();
+    assert.ok(state.sessions.every(s => s.state === 'ended'));
+    assert.equal(state.checkpoints.filter(c => c.autoRestore).length, 2, 'stopSessions saved both idle sessions before exiting');
+  } finally {
+    await cold.close();
+  }
 });

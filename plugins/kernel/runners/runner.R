@@ -671,6 +671,97 @@ complete <- function(msg) {
      error = function(e) reply(list(state = "failed", problem = conditionMessage(e))))
 }
 
+# Saving and restoring the session's values across stops and restarts. Connections and external
+# pointers cannot cross into a new R process (save() turns externalptr into a nil pointer), except
+# data.table's own .internal.selfref, which setalloccol() rebuilds. Values are ordered smallest
+# first so one huge matrix never crowds out the smaller tables, fits and parameters beside it.
+base_packages <- c("base", "methods", "datasets", "utils", "grDevices", "graphics", "stats")
+has_external_handle <- function(x, depth = 0L) {
+  if (depth > 6L) return(FALSE)
+  if (typeof(x) == "externalptr" || inherits(x, "connection")) return(TRUE)
+  at <- attributes(x)
+  if (!is.null(at)) {
+    for (an in setdiff(names(at), c(".internal.selfref", "class", "names", "row.names", "dim", "dimnames", "levels", "srcref"))) {
+      if (has_external_handle(at[[an]], depth + 1L)) return(TRUE)
+    }
+  }
+  if (isS4(x)) {
+    for (sn in methods::slotNames(x)) {
+      sv <- tryCatch(methods::slot(x, sn), error = function(e) NULL)
+      if (!is.null(sv) && has_external_handle(sv, depth + 1L)) return(TRUE)
+    }
+  } else if (is.list(x)) {
+    for (el in utils::head(x, 64L)) if (has_external_handle(el, depth + 1L)) return(TRUE)
+  }
+  FALSE
+}
+item_of <- function(n) {
+  x <- primed(get(n, envir = globalenv(), inherits = FALSE))
+  d <- dim(x)
+  list(name = n, type = class(x)[1],
+       size = if (!is.null(d)) paste(d, collapse = " × ") else if (is.function(x) || is.environment(x)) "" else as.character(length(x)),
+       bytes = as.numeric(utils::object.size(x)), summary = describe(x))
+}
+save_checkpoint <- function(msg) {
+  reply <- function(x) emit(c(list(id = msg$id, kind = "checkpointed"), x))
+  tryCatch({
+    dir.create(msg$dir, recursive = TRUE, showWarnings = FALSE)
+    all_names <- ls(globalenv())
+    max_bytes <- as.numeric(msg$maxBytes %||% (512 * 1024^2))
+    max_obj <- as.numeric(msg$maxObjectBytes %||% max_bytes)
+    most <- as.integer(msg$maxVariables %||% 200L)
+    infos <- lapply(all_names, item_of)
+    order_idx <- order(vapply(infos, function(v) v$bytes, 0))
+    kept_names <- character(); kept_items <- list(); skipped <- list(); used <- 0
+    for (idx in order_idx) {
+      info <- infos[[idx]]; n <- info$name; x <- get(n, envir = globalenv(), inherits = FALSE)
+      if (tryCatch(has_external_handle(x), error = function(e) FALSE)) {
+        skipped[[length(skipped) + 1L]] <- c(info, list(reason = "external-handle", problem = "Holds an external connection or pointer that cannot move to a new process."))
+      } else if (info$bytes > max_obj || used + info$bytes > max_bytes) {
+        skipped[[length(skipped) + 1L]] <- c(info, list(reason = "exceeds-budget", problem = sprintf("Takes %s, past the checkpoint limit (%s).", bytes_text(info$bytes), bytes_text(min(max_obj, max_bytes)))))
+      } else {
+        kept_names <- c(kept_names, n); kept_items[[length(kept_items) + 1L]] <- info; used <- used + info$bytes
+      }
+    }
+    if (length(kept_items) > 1L) kept_items <- kept_items[order(vapply(kept_items, function(v) v$name, ""))]
+    target <- file.path(msg$dir, "env.RData"); tmp <- paste0(target, ".tmp")
+    disk_bytes <- 0
+    if (length(kept_names)) {
+      save(list = kept_names, file = tmp, envir = globalenv(), compress = used <= 8 * 1024^2)
+      if (!suppressWarnings(file.rename(tmp, target))) stop("Could not move checkpoint file into place.")
+      disk_bytes <- as.numeric(file.info(target)$size)
+    } else if (file.exists(target)) unlink(target)
+    pkgs <- setdiff(rev(.packages()), base_packages)
+    reply(list(ok = TRUE, bytes = disk_bytes, packages = strings(pkgs),
+      variables = utils::head(kept_items, most), variablesOmitted = max(0L, length(kept_items) - most),
+      skipped = utils::head(skipped, most)))
+  }, interrupt = function(e) reply(list(ok = FALSE, problem = "Saving the checkpoint was interrupted.")),
+     error = function(e) reply(list(ok = FALSE, problem = conditionMessage(e))))
+}
+restore_checkpoint <- function(msg) {
+  reply <- function(x) emit(c(list(id = msg$id, kind = "restored"), x))
+  tryCatch({
+    missing_pkgs <- character()
+    for (pkg in as.character(unlist(msg$packages))) {
+      if (!nzchar(pkg)) next
+      ok <- tryCatch({ invisible(utils::capture.output(suppressPackageStartupMessages(suppressWarnings(library(pkg, character.only = TRUE, quietly = TRUE))))); TRUE }, error = function(e) FALSE)
+      if (!ok) missing_pkgs <- c(missing_pkgs, pkg)
+    }
+    target <- file.path(msg$dir, "env.RData")
+    if (file.exists(target)) {
+      loaded <- load(target, envir = globalenv())
+      if ("data.table" %in% loadedNamespaces()) {
+        for (nm in loaded) {
+          obj <- get0(nm, envir = globalenv(), inherits = FALSE)
+          if (inherits(obj, "data.table")) tryCatch(assign(nm, data.table::setalloccol(obj), envir = globalenv()), error = function(e) NULL)
+        }
+      }
+    }
+    reply(list(ok = TRUE, variables = variables(as.integer(msg$maxVariables %||% 200L)), missingPackages = strings(missing_pkgs)))
+  }, interrupt = function(e) reply(list(ok = FALSE, problem = "Restoring the checkpoint was interrupted.")),
+     error = function(e) reply(list(ok = FALSE, problem = conditionMessage(e))))
+}
+
 emit(list(kind = "ready", version = R.version.string, executable = file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript"), pid = Sys.getpid(), host = Sys.info()[["nodename"]], folder = getwd(), variables = variables(200)))
 repeat {
   line <- tryCatch(readLines(input, n = 1), interrupt = function(e) NA)
@@ -680,5 +771,7 @@ repeat {
   if (identical(msg$op, "run")) tryCatch(run(msg), interrupt = function(e) say(list(id = msg$id, kind = "done", ok = FALSE, interrupted = TRUE, variables = variables(msg$maxVariables))))
   if (identical(msg$op, "complete")) complete(msg)
   if (identical(msg$op, "inspect")) tryCatch(inspect(msg), interrupt = function(e) emit(list(id = msg$id, kind = "inspected", state = "timeout", problem = "Reading the value took too long and was stopped.")))
+  if (identical(msg$op, "checkpoint")) save_checkpoint(msg)
+  if (identical(msg$op, "restore")) restore_checkpoint(msg)
 }
 })
