@@ -400,3 +400,193 @@ export async function readNativeSession(root: string, input: { session: string; 
 export function nativeSession(root: string, producer: NativeProducer, sessionId: string, sources: NativeSessionSources = {}) {
   return find(root, { ...nativeSources(), ...sources }).found.find(f => f.producer === producer && f.sessionId === sessionId)?.summary ?? null;
 }
+
+// ——— Shift-left secret redaction, path confinement & byte-offset incremental tailing ———
+const secretPatterns: RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi,
+  /\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{16,})\b/g,
+  /\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|https?):\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi,
+  /\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*\s*[:=]\s*["']?)([A-Za-z0-9._~+/=-]{16,})(["']?)/gi
+];
+
+export function redactSecrets(text: string): string {
+  if (!text) return text;
+  let out = text;
+  out = out.replace(secretPatterns[0]!, '[REDACTED_PRIVATE_KEY]');
+  out = out.replace(secretPatterns[1]!, 'Bearer [REDACTED]');
+  out = out.replace(secretPatterns[2]!, '[REDACTED_KEY]');
+  out = out.replace(secretPatterns[3]!, '$1[REDACTED]$3');
+  out = out.replace(secretPatterns[4]!, '$1[REDACTED]$3');
+  return out;
+}
+
+export interface AllowedRoots { root: string; sources?: ReadonlyArray<{ id: string; root: string }> | null }
+export function confineProjectPath(candidate: string, scope: AllowedRoots): string | null {
+  const raw = candidate.trim();
+  if (!raw || raw.length > 2048) return null;
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+  const checkInside = (absOrRel: string, baseRoot: string, prefix = ''): string | null => {
+    const base = norm(realpath(baseRoot));
+    const resolved = path.isAbsolute(absOrRel) || /^[A-Za-z]:[\\/]/.test(absOrRel)
+      ? norm(path.resolve(absOrRel))
+      : norm(path.resolve(base, absOrRel));
+    const sameCase = process.platform === 'win32'
+      ? resolved.toLowerCase().startsWith((base + '/').toLowerCase())
+      : resolved.startsWith(base + '/');
+    if (!sameCase) return null;
+    const rel = resolved.slice(base.length + 1);
+    if (!rel || rel.split('/').some(part => part === '..' || part === '.rho' || part === '.git' || part === '')) return null;
+    return prefix ? `${prefix}/${rel}` : rel;
+  };
+  if (raw.startsWith('@')) {
+    const slash = raw.indexOf('/');
+    if (slash <= 1) return null;
+    const id = raw.slice(1, slash), sub = raw.slice(slash + 1);
+    const src = (scope.sources ?? []).find(s => s.id === id);
+    return src ? checkInside(sub, src.root, '@' + src.id) : null;
+  }
+  const inMain = checkInside(raw, scope.root);
+  if (inMain !== null) return inMain;
+  for (const src of scope.sources ?? []) {
+    const inSrc = checkInside(raw, src.root, '@' + src.id);
+    if (inSrc !== null) return inSrc;
+  }
+  return null;
+}
+
+export function sanitizeExternalTurn(turn: ExternalTurn, scope: AllowedRoots): ExternalTurn {
+  return {
+    ...turn,
+    prompt: redactSecrets(turn.prompt),
+    reply: redactSecrets(turn.reply),
+    messages: turn.messages.map(m => ({ at: m.at, text: redactSecrets(m.text) })),
+    tools: turn.tools.map(t => ({
+      ...t,
+      detail: redactSecrets(t.detail),
+      output: redactSecrets(t.output),
+      paths: t.paths.map(p => confineProjectPath(p, scope)).filter((p): p is string => p !== null)
+    })),
+    results: turn.results
+      .map(r => { const p = confineProjectPath(r.path, scope); return p ? { ...r, path: p } : null; })
+      .filter((r): r is NonNullable<typeof r> => r !== null)
+  };
+}
+
+export interface NativeSessionFileEntry {
+  producer: NativeProducer;
+  sessionId: string;
+  file: string;
+  inode: number;
+  size: number;
+  mtimeMs: number;
+  summary: NativeSessionSummary;
+}
+
+/** Lists discovered native session files for `root` together with their file path, inode and byte size for cursor tracking. */
+export function listNativeSessionFiles(root: string, sources: NativeSessionSources = {}): { entries: NativeSessionFileEntry[]; omitted: number } {
+  const { found, omitted } = find(root, { ...nativeSources(), ...sources });
+  const entries: NativeSessionFileEntry[] = [];
+  for (const f of found) {
+    try {
+      const st = fs.statSync(f.file);
+      entries.push({ producer: f.producer, sessionId: f.sessionId, file: f.file, inode: Number(st.ino || 0), size: st.size, mtimeMs: st.mtimeMs, summary: f.summary });
+    } catch { /* vanished between scan and stat */ }
+  }
+  return { entries, omitted };
+}
+
+export interface IncrementalNativeReadInput {
+  file: string;
+  producer: NativeProducer;
+  scope: AllowedRoots;
+  inode?: number | null;
+  /** Safe byte offset marking the start of the last unfinished turn (or EOF when all prior turns finished). */
+  byteOffset?: number;
+  maxBytes?: number;
+}
+
+export interface IncrementalNativeReadResult {
+  unchanged: boolean;
+  reset: boolean;
+  inode: number;
+  /** New safe byte offset to persist: points to EOF if the last turn completed/stopped, else to the byte start of the last turn so later tool results join their prompt. */
+  safeByteOffset: number;
+  eofByteOffset: number;
+  turns: ExternalTurn[];
+  truncated: boolean;
+}
+
+/**
+ * Byte-offset tail-seeking reader for external Claude Code & Codex JSONL transcripts.
+ * Never re-parses completed prefix bytes when `inode` matches and the file only grew.
+ */
+export async function readNativeSessionIncremental(input: IncrementalNativeReadInput): Promise<IncrementalNativeReadResult> {
+  const fd = fs.openSync(input.file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const stat = fs.fstatSync(fd);
+    const inode = Number(stat.ino || 0), size = stat.size, max = input.maxBytes ?? nativeSessionLimits.maxReadBytes;
+    const sameFile = input.inode !== undefined && input.inode !== null && input.inode === inode && (input.byteOffset ?? 0) <= size;
+    if (sameFile && (input.byteOffset ?? 0) === size) {
+      return { unchanged: true, reset: false, inode, safeByteOffset: size, eofByteOffset: size, turns: [], truncated: false };
+    }
+    const floorOffset = Math.max(0, size - max);
+    const startOffset = sameFile ? Math.max(floorOffset, input.byteOffset ?? 0) : floorOffset;
+    const truncated = !sameFile && floorOffset > 0;
+    const reset = !sameFile;
+
+    const now = Date.now();
+    const reader = input.producer === 'claude-code' ? claudeReader(stat.mtimeMs, now) : codexReader(stat.mtimeMs, now);
+    const stream = fs.createReadStream('', { fd, start: startOffset, autoClose: false });
+
+    let cursor = startOffset;
+    let partialSkip = !sameFile && startOffset > 0;
+    let lastTurnBoundaryOffset = startOffset;
+    let leftover: Buffer = Buffer.alloc(0);
+
+    const inspectTurnBoundary = (line: string, lineStartOffset: number) => {
+      const r = parse(line);
+      if (!r) return;
+      if (input.producer === 'claude-code') {
+        if (!r.isSidechain && claudePrompt(r) !== null) lastTurnBoundaryOffset = lineStartOffset;
+      } else {
+        const p = r?.payload;
+        if (r.type === 'event_msg' && p?.type === 'item_completed' && p.item?.type === 'UserMessage') {
+          const content = Array.isArray(p.item.content) ? p.item.content.map((c: any) => typeof c?.text === 'string' ? c.text : '').join('\n') : typeof p.item.content === 'string' ? p.item.content : '';
+          if (codexRequest(content)) lastTurnBoundaryOffset = lineStartOffset;
+        } else if (r.type === 'event_msg' && p?.type === 'user_message' && typeof p.message === 'string' && codexRequest(p.message)) {
+          lastTurnBoundaryOffset = lineStartOffset;
+        }
+      }
+    };
+
+    for await (const chunk of stream as AsyncIterable<Buffer>) {
+      const buf = leftover.length ? Buffer.concat([leftover, chunk]) : chunk;
+      let lineStart = 0;
+      for (let i = 0; i < buf.length; i++) {
+        if (buf[i] === 0x0a) {
+          const lineBytes = buf.subarray(lineStart, i);
+          const lineOffset = cursor;
+          cursor += (i - lineStart) + 1;
+          lineStart = i + 1;
+          if (partialSkip) { partialSkip = false; lastTurnBoundaryOffset = cursor; continue; }
+          const text = (lineBytes.length && lineBytes[lineBytes.length - 1] === 0x0d ? lineBytes.subarray(0, lineBytes.length - 1) : lineBytes).toString('utf8');
+          if (text) {
+            inspectTurnBoundary(text, lineOffset);
+            reader.push(text);
+          }
+        }
+      }
+      leftover = buf.subarray(lineStart);
+    }
+    // Note: if leftover has an incomplete trailing line without '\n' (concurrent writer mid-flush),
+    // we deliberately leave `cursor` before `leftover` so the complete line is read on the next tick!
+    const rawTurns = reader.finish().map(t => sanitizeExternalTurn(t, input.scope));
+    const lastTurn = rawTurns.at(-1);
+    const settled = !leftover.length && (!lastTurn || lastTurn.state === 'completed' || lastTurn.state === 'stopped' || lastTurn.state === 'failed');
+    const safeByteOffset = settled ? cursor : lastTurnBoundaryOffset;
+    return { unchanged: false, reset, inode, safeByteOffset, eofByteOffset: cursor, turns: rawTurns, truncated };
+  } finally {
+    try { fs.closeSync(fd); } catch {}
+  }
+}

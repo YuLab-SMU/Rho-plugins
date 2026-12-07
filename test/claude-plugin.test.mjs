@@ -27,4 +27,7 @@ test('a Claude Code plugin directory holds the manifest, the skills and the reso
   await assert.rejects(writeClaudePlugin(parent, plugin({ skills: [{ name: 'two', description: 'line\nbreak', content: '' }] })), e => e.kind === 'invalid');
   await assert.rejects(writeClaudePlugin(parent, plugin({ hooks: [{ event: 'PreToolUse', matcher: 'Edit', command: { file: 'node', args: [] } }] })), e => e.kind === 'invalid');
   await assert.rejects(writeClaudePlugin(parent, plugin(), { maxSkills: 0, maxHooks: 16, maxSkillBytes: 65536 }), e => e.kind === 'limit');
+  const withStart = await writeClaudePlugin(parent, plugin({ hooks: [{ event: 'SessionStart', command: { file: '/usr/local/bin/rho', args: ['graph', 'digest'] }, timeoutSeconds: 5 }] }));
+  const startHooks = JSON.parse(await fs.readFile(path.join(withStart, 'hooks/hooks.json'), 'utf8'));
+  assert.deepEqual(startHooks, { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: "'/usr/local/bin/rho' 'graph' 'digest'", timeout: 5 }] }] } });
 });

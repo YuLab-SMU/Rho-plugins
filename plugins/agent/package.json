@@ -21,6 +21,7 @@
     ".": "./dist/index.js",
     "./operations": "./dist/operations.js",
     "./mcp": "./dist/mcp.js",
+    "./mcp-entry": "./dist/mcp-entry.js",
     "./contract": "./dist/contract.js",
     "./native": "./dist/native.js",
     "./claude-native": "./dist/claude-native.js",

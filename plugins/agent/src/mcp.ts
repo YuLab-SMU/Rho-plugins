@@ -3,14 +3,14 @@ import * as fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { retainAgentIntent } from './agent-intents.js';
-import { mcpTools as tools } from './mcp-entry.js';
+import { mcpTools as baseTools, buildRhoGraphReadTool, mcpToolsForConnection, normalizeGraphReadInput } from './mcp-entry.js';
 import { LayeredMcp } from './layered.js';
 import { ResultPages, resultLimits } from './result-pages.js';
 import { Ajv } from 'ajv';
 import { Fault, atomicJson, canonical, digest, readJson, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ListToolsRequestSchema, CallToolRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 
 const descriptor = process.env.RHO_AGENT_CONNECTION;
 if (!descriptor) throw new Error('Set RHO_AGENT_CONNECTION to a private connection file.');
@@ -28,10 +28,7 @@ requireThat(Object.values(limits).every(n => Number.isSafeInteger(n) && n > 0) &
 const transportMs = Number(process.env.RHO_TRANSPORT_MS ?? 30000);
 requireThat(Number.isSafeInteger(transportMs) && transportMs > 0, 'invalid', 'Invalid transport allowance.');
 const allowance = (input: Record<string, unknown>) => transportMs + (Number.isSafeInteger(input.waitMs) && (input.waitMs as number) > 0 ? Math.min(input.waitMs as number, 600000) : 0);
-// node:http rather than fetch: fetch stops waiting for a response's headers after 300 s whatever
-// the signal allows, and the service answers a waited cell only when the cell ends (P3, run 2).
-// The client that started this server, as it named itself in MCP initialize, so the person's
-// screen can show whose window the connection is. A name and version only, each bounded.
+
 function clientHeader(): Record<string, string> {
   let info: { name?: string; version?: string } | undefined;
   try { info = server.getClientVersion(); } catch { return {}; }
@@ -43,8 +40,6 @@ async function invoke(method: string, input: Record<string, unknown> = {}, contr
   const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
     const request = http.request(new URL('/api/v2/' + method, endpoint), { method: 'POST', signal: AbortSignal.timeout(allowance(input)),
       headers: { authorization: 'Bearer ' + c.token, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...clientHeader(), ...(contractRef ? { 'x-rho-contract-ref': contractRef } : {}) } }, resolve);
-    // A refused connection is the one failure whose outcome is known: nothing reached the
-    // service, so nothing ran. It is usually Rho not running, and the person can start it.
     request.once('error', error => reject((error as NodeJS.ErrnoException).code === 'ECONNREFUSED'
       ? new Fault('unavailable', `Rho is not running at ${c.url}, so this call did not reach it and nothing ran. Ask the person to start Rho, then call again.`, { url: c.url, delivered: false })
       : error));
@@ -63,16 +58,10 @@ async function invoke(method: string, input: Record<string, unknown> = {}, contr
 }
 const connection = { ...c, profile: c.profile ?? 'layered-business' };
 const cacheEntries = Number(process.env.RHO_KNOWLEDGE_CACHE_ENTRIES ?? 128), cacheBytes = Number(process.env.RHO_KNOWLEDGE_CACHE_BYTES ?? 4194304);
-// A conversation runs one MCP server per message, so knowledge resolved in an earlier message
-// is kept beside the connection and restored when the next message starts its own server. Only
-// the complete immutable bodies this cache actually retained are kept, one file per reference,
-// bounded by the same entry and byte budgets the cache itself uses. The service still re-checks
-// the current contract reference on every call, so a kept body never widens what may execute.
+
 async function knowledgeStore(descriptor: string, who: { projectId: string; externalSessionId: string }) {
   const owner = await fs.realpath(path.dirname(descriptor));
   const directory = await stateDirectory(owner, 'mcp-knowledge-' + digest(canonical([who.projectId, who.externalSessionId])));
-  // References reach the cache only after their digest is verified, so this is a name the
-  // filesystem can hold; keeping it checked stops any other shape from becoming a path.
   const file = (ref: string) => { requireThat(/^[a-f0-9]{64}$/.test(ref), 'condition', 'A retained body is named by its own content digest.'); return path.join(directory, ref + '.json'); };
   const kept = async () => {
     const names = (await fs.readdir(directory)).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
@@ -80,8 +69,6 @@ async function knowledgeStore(descriptor: string, who: { projectId: string; exte
   };
   let writes = Promise.resolve();
   return {
-    // Newest first: the bodies this conversation used last are the ones it is most likely to
-    // reach for next, and the budgets are the cache's own.
     async load() {
       const objects: any[] = []; let bytes = 0;
       for (const entry of (await kept()).sort((a, b) => b.at - a.at).slice(0, cacheEntries)) {
@@ -96,7 +83,6 @@ async function knowledgeStore(descriptor: string, who: { projectId: string; exte
         const bytes = Buffer.byteLength(JSON.stringify(object));
         if (bytes > cacheBytes) return;
         await atomicJson(file(object.ref), object);
-        // Oldest files go first, so the kept bodies stay inside the same budgets as the cache.
         const sized = await kept(); let total = sized.reduce((sum, x) => sum + x.size, 0), count = sized.length;
         for (const old of sized.sort((a, b) => a.at - b.at)) {
           if (count <= cacheEntries && total <= cacheBytes) break;
@@ -114,24 +100,101 @@ async function knowledgeStore(descriptor: string, who: { projectId: string; exte
 }
 const knowledge = await knowledgeStore(descriptor, c);
 const layer = new LayeredMcp(connection, { invoke, retain: (method, input) => retainAgentIntent(descriptor, c, method, input, Number(process.env.RHO_MAX_AGENT_INTENTS ?? 256)), remember: object => knowledge.remember(object), forget: ref => knowledge.forget(ref) }, cacheEntries, cacheBytes);
-// Restored before the first tool call, so a resumed message works from what it already resolved.
 layer.seed(await knowledge.load());
 const results = new ResultPages(path.dirname(descriptor), digest(c.projectId + ':' + c.externalSessionId + ':' + c.token), async operation => {
   const index = await layer.index({ search: operation });
   requireThat(index.ok && index.value.entries.some((e: any) => e.id === operation), 'scope', 'The operation that produced this result is no longer available to this connection.');
 }, limits);
-const ajv = new Ajv({ strict: false });
-const validators = Object.fromEntries(tools.map(t => [t.name, ajv.compile(t.inputSchema)]));
-const server = new Server({ name: 'rho-project', version: '0.4.0' }, { capabilities: { tools: {} } });
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+
+const wireMode = (): 'standard' | 'strict' => {
+  const envMode = process.env.RHO_WIRE_SCHEMA ?? process.env.RHO_MCP_WIRE_SCHEMA;
+  if (envMode === 'strict') return 'strict';
+  if (envMode === 'standard') return 'standard';
+  let name = '';
+  try { name = (server.getClientVersion()?.name ?? '').toLowerCase(); } catch {}
+  return /openai|codex-strict/.test(name) ? 'strict' : 'standard';
+};
+
+const ajv = new Ajv({ strict: false, allowUnionTypes: true, validateFormats: false });
+const baseValidators = Object.fromEntries(baseTools.map(t => [t.name, ajv.compile(t.inputSchema)]));
+const graphStandardValidator = ajv.compile(buildRhoGraphReadTool('standard').inputSchema);
+
+const graphSkillContent = `---
+name: rho-work-graph
+description: Orient on project work lines, multi-client history, claim staleness and artifact provenance via graph.read.
+---
+
+# Rho Layered Work Graph
+
+1. On entering an existing project, resuming across sessions, or diagnosing a failure/discrepancy, call \`rho_graph_read\` with \`{}\` (or \`rho_call\` on \`graph.read\`) FIRST before scanning directories or grepping transcripts.
+2. Check \`claims\` in \`overview\`: if \`staleFiles\` is non-empty (\`later\` is \`"kept"\` or \`"written"\`), \`changedByStep\` names the exact step that updated the artifact after the claim was written. Call \`rho_graph_read({ claimId })\` to inspect \`boundAtClaim\` vs \`latestCaptured\` before quoting numbers from \`project-notes.md\`.
+3. Drill down progressively: expand \`line\` -> \`talk\` -> \`ask\` -> \`activity\` -> \`step\` via \`{ nodeId }\` only along relevant or \`failed > 0\` branches; use \`{ path }\` or \`{ claimId }\` for upstream lineage (\`support\`) and \`{ query }\` for bilingual/code search.
+4. Keep epistemic bases distinct: \`observed\` means seen at runtime or during a command window (not causal proof for concurrent disk writes), \`named\` means static command/AST mention, \`reported\` means explicit tool receipt, and \`declared\` means unchecked notes text.
+5. Never mint a replacement execution identity for an \`unknown\` or unacknowledged run; inspect existing records and exact \`{ id, version }\` snapshots first.
+`;
+const graphSkillDigest = 'sha256:' + digest(graphSkillContent);
+const hasGraphGrant = () => connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('graph.read');
+
+const server = new Server(
+  { name: 'rho-project', version: '0.5.0' },
+  { capabilities: { tools: {}, ...(hasGraphGrant() ? { experimental: { 'io.modelcontextprotocol/skills': { version: '2026-09' } } } : {}) } }
+);
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcpToolsForConnection(connection, wireMode()) }));
+
+// SEP-2640: io.modelcontextprotocol/skills (skills/list & skills/get)
+server.fallbackRequestHandler = async (request: any) => {
+  if (request.method === 'skills/list') {
+    if (!hasGraphGrant()) return { skills: [] };
+    return {
+      skills: [{
+        uri: 'skill://rho/layered-work-graph/SKILL.md',
+        id: 'rho.work-graph',
+        name: 'rho-work-graph',
+        description: 'Orient on project work lines, multi-client history, claim staleness and artifact provenance via graph.read.',
+        digest: graphSkillDigest,
+        allowedTools: ['rho_graph_read', 'rho_call'],
+        ttlMs: 300000
+      }]
+    };
+  }
+  if (request.method === 'skills/get') {
+    const target = request.params?.uri ?? request.params?.id;
+    requireThat(hasGraphGrant() && (target === 'skill://rho/layered-work-graph/SKILL.md' || target === 'rho.work-graph' || target === 'rho-work-graph'), 'not_found', 'Requested MCP Skill is not available on this connection.');
+    return {
+      uri: 'skill://rho/layered-work-graph/SKILL.md',
+      id: 'rho.work-graph',
+      name: 'rho-work-graph',
+      mimeType: 'text/markdown',
+      digest: graphSkillDigest,
+      allowedTools: ['rho_graph_read', 'rho_call'],
+      ttlMs: 300000,
+      content: graphSkillContent
+    };
+  }
+  throw new McpError(ErrorCode.MethodNotFound, `Method not found: ${request.method}`);
+};
+
 server.setRequestHandler(CallToolRequestSchema, async request => {
   try {
-    const input = request.params.arguments ?? {}, validate = validators[request.params.name];
-    requireThat(validate && validate(input), 'invalid', 'Use the selected discovery, call or result-page schema.');
-    const result = request.params.name === 'rho_index' ? await layer.index(input)
-      : request.params.name === 'rho_resolve' ? await layer.resolve(input)
-      : request.params.name === 'rho_read' ? { apiVersion: '2.0', ok: true, value: await results.read(input as any) }
-      : await results.deliver(String(input.operation), () => layer.call(input), input.maxBytes as number | undefined);
+    const rawInput = (request.params.arguments ?? {}) as Record<string, unknown>;
+    if (request.params.name === 'rho_graph_read') {
+      requireThat(hasGraphGrant(), 'scope', 'Selected connection does not authorize graph.read.');
+      const normalized = normalizeGraphReadInput(rawInput);
+      requireThat(!Object.hasOwn(normalized, 'projectId') && graphStandardValidator(normalized), 'invalid', 'Input does not match the graph.read contract.');
+      const result = await results.deliver('graph.read', () => invoke('graph.read', normalized), 262144);
+      const topology = result.ok && typeof result.value?.topology === 'string' ? result.value.topology + '\n\n' : '';
+      return {
+        content: [{ type: 'text', text: topology + JSON.stringify(result) }],
+        ...(result.ok && result.value && typeof result.value === 'object' ? { structuredContent: result.value } : {}),
+        isError: !result.ok
+      };
+    }
+    const validate = baseValidators[request.params.name];
+    requireThat(validate && validate(rawInput), 'invalid', 'Use the selected discovery, call or result-page schema.');
+    const result = request.params.name === 'rho_index' ? await layer.index(rawInput)
+      : request.params.name === 'rho_resolve' ? await layer.resolve(rawInput)
+      : request.params.name === 'rho_read' ? { apiVersion: '2.0', ok: true, value: await results.read(rawInput as any) }
+      : await results.deliver(String(rawInput.operation), () => layer.call(rawInput), rawInput.maxBytes as number | undefined);
     return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: !result.ok };
   } catch (e) {
     const error = e instanceof Fault ? { kind: e.kind, message: e.message, details: e.details } : { kind: 'unknown', message: 'Delivery outcome unknown. Observe the original write identity; do not mint a replacement.' };
