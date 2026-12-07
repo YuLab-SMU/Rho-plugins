@@ -138,7 +138,8 @@ export const cellSchema = obj({
   // The session's values the code read (names it mentions that the session held before it), and
   // the project files and folders (ending in /) its strings name, as read or written. Cells
   // recorded before have neither.
-  used: { type: 'array', items: text }, files: { type: 'array', items: obj({ path: text, how: { enum: ['read', 'wrote'] } }) },
+  used: { type: 'array', items: text }, files: { type: 'array', items: obj({ path: text, how: { enum: ['read', 'wrote'] } }, ['path', 'how']) },
+  observedFiles: { type: 'array', items: obj({ path: text, how: { enum: ['read', 'wrote'] } }, ['path', 'how']) },
   // The program and version that ran it. Cells recorded before have neither.
   program: maybe({ type: 'string' }), version: maybe({ type: 'string' }),
   // Plots the code saved to project files, each kept as a figure of the file's bytes.

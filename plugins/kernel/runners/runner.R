@@ -23,8 +23,10 @@ answers <- if (nzchar(pipe_name)) file(pipe_name, open = "wb") else
     error = function(e) pipe("trap '' INT; exec cat >&3", open = "w"))
 emit <- function(x) { writeLines(jsonlite::toJSON(x, auto_unbox = TRUE, null = "null", digits = NA, force = TRUE), answers); flush(answers) }
 marks <- 0L
+.rho_in_say <- FALSE
 # An answer about the running cell, after a mark that follows everything printed before it.
 say <- function(x) {
+  .rho_in_say <<- TRUE; on.exit(.rho_in_say <<- FALSE, add = TRUE)
   marks <<- marks + 1L
   cat("\036RHO:", marks, "\036", sep = ""); flush(stdout())
   x$seq <- marks; emit(x)
@@ -122,6 +124,89 @@ stamp <- function(file) { i <- file.info(file, extra_cols = FALSE); if (is.na(i$
 # Each named file the cell left in place is one it read; one it made or changed is one it wrote.
 # A folder ends in /: one whose entries changed was written to. A folder that holds another named
 # path is left to that path.
+.rho_in_cell <- FALSE
+.rho_runtime_io <- list()
+.rho_note_io <- function(target, how = "read") tryCatch({
+  if (!.rho_in_cell || own_devices || length(.rho_runtime_io) >= 256L) return(invisible())
+  if (!is.character(target) || !length(target)) return(invisible())
+  for (item in target[seq_len(min(length(target), 16L))]) {
+    if (is.na(item) || !nzchar(item) || nchar(item) >= 512L || grepl("[\r\n\t]|^[A-Za-z][A-Za-z0-9+.-]*://", item)) next
+    .rho_runtime_io[[length(.rho_runtime_io) + 1L]] <<- list(path = item, how = how)
+  }
+  invisible()
+}, error = function(e) invisible())
+
+.rho_make_tracer <- function(args, how = "read", mode_arg = NULL) {
+  fn <- function(env) tryCatch({
+    if (!.rho_in_cell || .rho_in_say || own_devices || length(.rho_runtime_io) >= 256L) return(invisible())
+    target <- NULL
+    for (nm in args) {
+      val <- tryCatch(get0(nm, envir = env, inherits = FALSE), error = function(e) NULL)
+      if (is.character(val) && length(val) && any(nzchar(val))) { target <- val; break }
+    }
+    if (is.null(target)) return(invisible())
+    actual_how <- how
+    if (!is.null(mode_arg)) {
+      m <- tryCatch(get0(mode_arg, envir = env, inherits = FALSE), error = function(e) NULL)
+      actual_how <- if (is.character(m) && length(m) == 1L && grepl("[wax+]", m)) "wrote" else "read"
+    }
+    .rho_note_io(target, actual_how)
+    invisible()
+  }, error = function(e) invisible())
+  substitute(F(environment()), list(F = fn))
+}
+
+.rho_trace_fn <- function(ns, fn, expr) tryCatch({
+  if (!exists(fn, envir = ns, inherits = FALSE)) return(invisible())
+  invisible(utils::capture.output(suppressMessages(
+    trace(what = fn, tracer = expr, where = ns, print = FALSE)
+  )))
+}, error = function(e) invisible())
+
+.rho_hook_base_io <- function() {
+  b <- asNamespace("base"); u <- asNamespace("utils")
+  conn_tr <- .rho_make_tracer("description", "read", "open")
+  read_file_tr <- .rho_make_tracer("file", "read")
+  wrote_file_tr <- .rho_make_tracer("file", "wrote")
+  for (fn in c("file", "gzfile", "bzfile", "xzfile")) .rho_trace_fn(b, fn, conn_tr)
+  for (fn in c("readRDS", "load", "source")) .rho_trace_fn(b, fn, read_file_tr)
+  for (fn in c("saveRDS", "save", "cat")) .rho_trace_fn(b, fn, wrote_file_tr)
+  .rho_trace_fn(b, "readLines", .rho_make_tracer("con", "read"))
+  .rho_trace_fn(b, "writeLines", .rho_make_tracer("con", "wrote"))
+  for (fn in c("read.table", "read.csv", "read.csv2", "read.delim", "read.delim2")) .rho_trace_fn(u, fn, read_file_tr)
+  for (fn in c("write.table", "write.csv", "write.csv2")) .rho_trace_fn(u, fn, wrote_file_tr)
+}
+.rho_hook_pkg_io <- function(pkg) tryCatch({
+  ns <- asNamespace(pkg)
+  if (identical(pkg, "data.table")) {
+    .rho_trace_fn(ns, "fread", .rho_make_tracer(c("file", "input"), "read"))
+    .rho_trace_fn(ns, "fwrite", .rho_make_tracer("file", "wrote"))
+  } else if (identical(pkg, "readr")) {
+    r_tr <- .rho_make_tracer("file", "read"); w_tr <- .rho_make_tracer("file", "wrote")
+    for (fn in c("read_csv", "read_csv2", "read_tsv", "read_delim", "read_fwf", "read_table", "read_lines", "read_file", "read_rds")) .rho_trace_fn(ns, fn, r_tr)
+    for (fn in c("write_csv", "write_csv2", "write_tsv", "write_delim", "write_lines", "write_file", "write_rds", "write_excel_csv")) .rho_trace_fn(ns, fn, w_tr)
+  } else if (identical(pkg, "vroom")) {
+    for (fn in c("vroom", "vroom_lines")) .rho_trace_fn(ns, fn, .rho_make_tracer("file", "read"))
+    .rho_trace_fn(ns, "vroom_write", .rho_make_tracer("file", "wrote"))
+  } else if (identical(pkg, "arrow")) {
+    for (fn in c("read_parquet", "read_feather", "read_ipc_stream", "read_csv_arrow", "read_json_arrow")) .rho_trace_fn(ns, fn, .rho_make_tracer("file", "read"))
+    .rho_trace_fn(ns, "open_dataset", .rho_make_tracer("sources", "read"))
+    for (fn in c("write_parquet", "write_feather", "write_ipc_stream", "write_csv_arrow")) .rho_trace_fn(ns, fn, .rho_make_tracer("sink", "wrote"))
+    .rho_trace_fn(ns, "write_dataset", .rho_make_tracer("path", "wrote"))
+  } else if (identical(pkg, "readxl")) {
+    for (fn in c("read_excel", "read_xls", "read_xlsx")) .rho_trace_fn(ns, fn, .rho_make_tracer("path", "read"))
+  } else if (identical(pkg, "qs")) {
+    .rho_trace_fn(ns, "qread", .rho_make_tracer("file", "read"))
+    .rho_trace_fn(ns, "qsave", .rho_make_tracer("file", "wrote"))
+  }
+}, error = function(e) invisible())
+
+.rho_hook_base_io()
+for (.rho_pkg in c("data.table", "readr", "vroom", "arrow", "readxl", "qs")) {
+  if (.rho_pkg %in% loadedNamespaces()) .rho_hook_pkg_io(.rho_pkg)
+  setHook(packageEvent(.rho_pkg, "onLoad"), local({ p <- .rho_pkg; function(...) .rho_hook_pkg_io(p) }))
+}
+
 touched <- function(before) {
   out <- list()
   for (p in names(before)) {
@@ -129,7 +214,42 @@ touched <- function(before) {
     if (is.null(now)) next
     folder <- now[1] == -1
     if (folder && any(startsWith(setdiff(names(before), p), paste0(p, "/")))) next
-    out[[length(out) + 1]] <- list(path = if (folder) paste0(p, "/") else p, how = if (is.null(was) || !identical(was, now)) "wrote" else "read")
+    out[[length(out) + 1L]] <- list(path = if (folder) paste0(p, "/") else p, how = if (!is.null(was) && identical(was, now)) "read" else "wrote")
+  }
+  out
+}
+
+observed_touched <- function(before, runtime_io = list(), plot_folder = NULL) {
+  root <- normalizePath(getwd(), winslash = "/", mustWork = FALSE)
+  pfold <- if (!is.null(plot_folder) && file.exists(plot_folder)) normalizePath(plot_folder, winslash = "/", mustWork = FALSE) else NULL
+  rt_map <- list()
+  for (ev in runtime_io) {
+    full_cand <- absolute(ev$path)
+    if (!file.exists(full_cand)) next
+    full <- normalizePath(full_cand, winslash = "/", mustWork = FALSE)
+    if (!startsWith(full, paste0(root, "/"))) next
+    if (!is.null(pfold) && (identical(full, pfold) || startsWith(full, paste0(pfold, "/")))) next
+    rel <- substring(full, nchar(root) + 2L)
+    parts <- strsplit(rel, "/", fixed = TRUE)[[1]]
+    if (any(parts %in% c(".rho", ".git", ".."))) next
+    if (isTRUE(file.info(full, extra_cols = FALSE)$isdir)) rel <- paste0(sub("/+$", "", rel), "/")
+    prev <- rt_map[[rel]]
+    if (!identical(prev, "wrote")) rt_map[[rel]] <- ev$how
+  }
+  for (p in names(before)) {
+    now <- stamp(file.path(getwd(), p)); was <- before[[p]]
+    if (is.null(now)) next
+    folder <- now[1] == -1
+    if (folder && any(startsWith(setdiff(names(before), p), paste0(p, "/")))) next
+    key <- if (folder) paste0(p, "/") else p
+    if (is.null(was) || !identical(was, now)) rt_map[[key]] <- "wrote"
+  }
+  all_keys <- names(rt_map)
+  out <- list()
+  for (key in all_keys) {
+    if (length(out) >= 32L) break
+    if (endsWith(key, "/") && any(all_keys != key & startsWith(all_keys, key))) next
+    out[[length(out) + 1L]] <- list(path = key, how = rt_map[[key]])
   }
   out
 }
@@ -275,6 +395,7 @@ run <- function(msg) {
   box <- keep_fork(msg); on.exit(drop_fork(box), add = TRUE)
   id <- msg$id; plots <<- list(); saving <<- list(); closed <<- list(); own_devices <<- FALSE; ok <- TRUE; interrupted <- FALSE
   known <- ls(globalenv()); seen <- lineage_of(msg$code); files <- project_paths(seen$strings)
+  .rho_runtime_io <<- list(); .rho_in_cell <<- TRUE
   recording()
   tryCatch({
     exprs <- tryCatch(parse(text = msg$code, keep.source = FALSE), error = function(e) {
@@ -292,7 +413,8 @@ run <- function(msg) {
       for (key in names(drawing)) file_snapshot(as.integer(key))
       if (!went) break
     }
-  }, interrupt = function(e) { interrupted <<- TRUE; ok <<- FALSE; cat("\n") })
+  }, interrupt = function(e) { interrupted <<- TRUE; ok <<- FALSE; cat("\n") }, finally = { .rho_in_cell <<- FALSE })
+  rt_snapshot <- .rho_runtime_io; .rho_runtime_io <<- list()
   # A session on a server draws in its own temporary folder and sends each plot with its answer.
   # The devices drawn on from here are the runner's own.
   own_devices <<- TRUE
@@ -350,7 +472,8 @@ run <- function(msg) {
   }
   own_devices <<- FALSE
   say(list(id = id, kind = "done", ok = ok, interrupted = interrupted, variables = variables(msg$maxVariables),
-    used = I(intersect(seen$mentioned, known)), assigned = I(seen$assigned), files = touched(files)))
+    used = I(intersect(seen$mentioned, known)), assigned = I(seen$assigned), files = touched(files),
+    observedFiles = observed_touched(files, rt_snapshot, msg$plots)))
 }
 
 # Looking at a value without changing it: what kind of thing it is and its facts, a page of its

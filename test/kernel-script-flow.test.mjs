@@ -105,3 +105,27 @@ test('strings name files only when they look like one; limits are counted', () =
   assert.deepEqual([cut.steps.length, cut.cut], [3, 2]);
   assert.equal(scriptFlow(many, 'r', { bytes: 10, steps: 3 }).tooLong, true);
 });
+
+test('folder variables folded through file.path, paste0 and Path division resolve read and written project paths', () => {
+  const rFolded = `DATA_DIR <- "data/raw"
+OUT_DIR <- file.path("results", "qc")
+counts <- read.csv(file.path(DATA_DIR, "counts.csv"))
+write.csv(counts, paste0(OUT_DIR, "/clean.csv"))
+`;
+  assert.deepEqual(shape(scriptFlow(rFolded, 'r')), [
+    '1-2 DATA_DIR,OUT_DIR <= ',
+    '3-3 counts <= DATA_DIR@1 | data/raw/counts.csv',
+    '4-4 results/qc/clean.csv <= counts@3 OUT_DIR@1',
+  ]);
+  const pyFolded = `from pathlib import Path
+RAW = Path("data") / "raw"
+OUT = Path("results")
+df = pd.read_csv(RAW / "air.csv")
+df.to_parquet(OUT / "air.parquet")
+`;
+  assert.deepEqual(shape(scriptFlow(pyFolded, 'python')), [
+    '2-3 RAW,OUT <= ',
+    '4-4 df <= RAW@2 | data/raw/air.csv',
+    '5-5 results/air.parquet <= df@4 OUT@2',
+  ]);
+});

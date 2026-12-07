@@ -142,10 +142,107 @@ def watch_savefig(module):
     savefig._rho = True
     Figure.savefig = savefig
 
-# matplotlib.figure is watched as it is first imported, whichever cell imports it.
-class WatchFigures:
+# Runtime I/O observation during a cell: sys.addaudithook records CPython file opens in memory
+# without calling any audited or logging function, while WatchRuntimeModules wraps native C/Rust
+# tabular libraries (polars, pyarrow, duckdb, h5py) alongside matplotlib.figure.
+_rho_cell_active = False
+_rho_runtime_io = []
+
+def _rho_note_io(target, how):
+    if not _rho_cell_active or target is None or len(_rho_runtime_io) >= 512: return
+    if isinstance(target, (list, tuple, set)):
+        for item in target: _rho_note_io(item, how)
+        return
+    if hasattr(target, '__fspath__'):
+        try: target = target.__fspath__()
+        except Exception: return
+    if isinstance(target, bytes):
+        try: target = target.decode('utf-8', 'ignore')
+        except Exception: return
+    if isinstance(target, str) and target and target != ':memory:' and len(target) < 512:
+        _rho_runtime_io.append((target, how))
+
+def _rho_audit_hook(event, args):
+    if not _rho_cell_active or len(_rho_runtime_io) >= 512: return
+    if event == 'open' and len(args) >= 2:
+        p, mode = args[0], args[1]
+        if isinstance(p, int): return
+        raw = p.__fspath__() if hasattr(p, '__fspath__') else p
+        if isinstance(raw, bytes): raw = raw.decode('utf-8', 'ignore')
+        if isinstance(raw, str) and raw and len(raw) < 512:
+            m = str(mode or 'r')
+            how = 'wrote' if ('w' in m or 'a' in m or 'x' in m or '+' in m) else 'read'
+            _rho_runtime_io.append((raw, how))
+    elif event in ('os.rename', 'os.replace') and len(args) >= 2:
+        for idx, how in ((0, 'read'), (1, 'wrote')):
+            p = args[idx]
+            raw = p.__fspath__() if hasattr(p, '__fspath__') else p
+            if isinstance(raw, bytes): raw = raw.decode('utf-8', 'ignore')
+            if isinstance(raw, str) and raw and len(raw) < 512:
+                _rho_runtime_io.append((raw, how))
+
+try: sys.addaudithook(_rho_audit_hook)
+except Exception: pass
+
+def _rho_wrap_fn(owner, attr, arg_index, kw_names, how_fn):
+    fn = getattr(owner, attr, None)
+    if fn is None or not callable(fn) or getattr(fn, '_rho_io', False): return
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        try:
+            target = args[arg_index] if len(args) > arg_index else None
+            if target is None:
+                for k in kw_names:
+                    if k in kwargs:
+                        target = kwargs[k]; break
+            if target is not None: _rho_note_io(target, how_fn(args, kwargs))
+        except Exception: pass
+        return fn(*args, **kwargs)
+    wrapped._rho_io = True
+    try: setattr(owner, attr, wrapped)
+    except Exception: pass
+
+def _rho_watch_io_module(name, module):
+    if name == 'polars':
+        for fn in ('read_csv', 'scan_csv', 'read_parquet', 'scan_parquet', 'read_ipc', 'scan_ipc', 'read_ndjson', 'scan_ndjson', 'read_json', 'read_excel', 'read_avro'):
+            _rho_wrap_fn(module, fn, 0, ('source', 'file'), lambda a, kw: 'read')
+        df_cls = getattr(module, 'DataFrame', None)
+        if df_cls is not None:
+            for fn in ('write_csv', 'write_parquet', 'write_ipc', 'write_ndjson', 'write_json', 'write_excel'):
+                _rho_wrap_fn(df_cls, fn, 1, ('file', 'workbook'), lambda a, kw: 'wrote')
+        lf_cls = getattr(module, 'LazyFrame', None)
+        if lf_cls is not None:
+            for fn in ('sink_parquet', 'sink_csv', 'sink_ipc', 'sink_ndjson'):
+                _rho_wrap_fn(lf_cls, fn, 1, ('path',), lambda a, kw: 'wrote')
+    elif name == 'pyarrow.parquet':
+        for fn in ('read_table', 'read_pandas', 'ParquetFile'):
+            _rho_wrap_fn(module, fn, 0, ('source',), lambda a, kw: 'read')
+        _rho_wrap_fn(module, 'write_table', 1, ('where',), lambda a, kw: 'wrote')
+        _rho_wrap_fn(module, 'write_to_dataset', 1, ('root_path',), lambda a, kw: 'wrote')
+    elif name == 'pyarrow.feather':
+        for fn in ('read_feather', 'read_table'):
+            _rho_wrap_fn(module, fn, 0, ('source',), lambda a, kw: 'read')
+        _rho_wrap_fn(module, 'write_feather', 1, ('dest',), lambda a, kw: 'wrote')
+    elif name == 'pyarrow.csv':
+        for fn in ('read_csv', 'open_csv'):
+            _rho_wrap_fn(module, fn, 0, ('input_file',), lambda a, kw: 'read')
+        _rho_wrap_fn(module, 'write_csv', 1, ('output_file',), lambda a, kw: 'wrote')
+    elif name == 'duckdb':
+        _rho_wrap_fn(module, 'connect', 0, ('database',), lambda a, kw: 'read')
+        for fn in ('read_csv', 'read_parquet', 'read_json'):
+            _rho_wrap_fn(module, fn, 0, ('path_or_buffer', 'name', 'file_globs'), lambda a, kw: 'read')
+    elif name == 'h5py':
+        file_cls = getattr(module, 'File', None)
+        if file_cls is not None:
+            _rho_wrap_fn(file_cls, '__init__', 1, ('name',), lambda a, kw: 'wrote' if any(c in str(a[2] if len(a) > 2 else kw.get('mode', 'r')) for c in ('w', 'a', 'x', '+')) else 'read')
+
+_RHO_WATCHED_MODULES = {'matplotlib.figure', 'polars', 'pyarrow.parquet', 'pyarrow.feather', 'pyarrow.csv', 'duckdb', 'h5py'}
+
+# matplotlib.figure and native tabular libraries are watched as they are first imported.
+class WatchRuntimeModules:
     def find_spec(self, name, path=None, target=None):
-        if name != 'matplotlib.figure': return None
+        if name not in _RHO_WATCHED_MODULES: return None
+        if name == 'matplotlib.figure' and not extensions: return None
         for finder in sys.meta_path:
             if finder is self or not hasattr(finder, 'find_spec'): continue
             spec = finder.find_spec(name, path, target)
@@ -153,16 +250,22 @@ class WatchFigures:
             loader = spec.loader
             if loader is not None and hasattr(loader, 'exec_module'):
                 run = loader.exec_module
-                def exec_module(module, run=run):
+                def exec_module(module, run=run, mod_name=name):
                     run(module)
-                    try: watch_savefig(module)
+                    try:
+                        if mod_name == 'matplotlib.figure' and extensions: watch_savefig(module)
+                        else: _rho_watch_io_module(mod_name, module)
                     except Exception: pass
                 loader.exec_module = exec_module
             return spec
         return None
-if extensions:
-    if 'matplotlib.figure' in sys.modules: watch_savefig(sys.modules['matplotlib.figure'])
-    else: sys.meta_path.insert(0, WatchFigures())
+for _mod_name in list(_RHO_WATCHED_MODULES):
+    if _mod_name in sys.modules:
+        try:
+            if _mod_name == 'matplotlib.figure' and extensions: watch_savefig(sys.modules[_mod_name])
+            elif _mod_name != 'matplotlib.figure': _rho_watch_io_module(_mod_name, sys.modules[_mod_name])
+        except Exception: pass
+sys.meta_path.insert(0, WatchRuntimeModules())
 
 def emit_saved(cell):
     root, k = os.path.realpath(os.getcwd()), 0
@@ -297,7 +400,40 @@ def touched(before):
         out.append({'path': path + ('/' if folder else ''), 'how': 'read' if was == now else 'wrote'})
     return out
 
+def observed_touched(before, runtime_events, plots_folder=None):
+    root = os.path.realpath(os.getcwd())
+    pfold = os.path.realpath(plots_folder) if plots_folder and os.path.exists(plots_folder) else None
+    rt_map = {}
+    for raw, how in runtime_events:
+        try:
+            cand = os.path.expanduser(raw) if raw.startswith(('/', '~')) else os.path.join(root, raw)
+            if not os.path.exists(cand): continue
+            full = os.path.realpath(cand)
+            if not full.startswith(root + os.sep): continue
+            if pfold and (full == pfold or full.startswith(pfold + os.sep)): continue
+            rel = full[len(root) + 1:].replace(os.sep, '/')
+            parts = rel.split('/')
+            if any(part in ('.rho', '.git', '__pycache__', '..') for part in parts) or rel.endswith('.pyc'): continue
+            if os.path.isdir(full): rel = rel.rstrip('/') + '/'
+            if rt_map.get(rel) != 'wrote': rt_map[rel] = how
+        except OSError: continue
+    for path, was in before.items():
+        now = stamp(os.path.join(os.getcwd(), path))
+        if now is None: continue
+        folder = now[0] == 'folder'
+        if folder and any(other != path and other.startswith(path + '/') for other in before): continue
+        key = path + ('/' if folder else '')
+        if was != now: rt_map[key] = 'wrote'
+    all_keys = list(rt_map.keys())
+    out = []
+    for key in all_keys:
+        if len(out) >= 32: break
+        if key.endswith('/') and any(other != key and other.startswith(key) for other in all_keys): continue
+        out.append({'path': key, 'how': rt_map[key]})
+    return out
+
 def run(msg):
+    global _rho_cell_active
     cell, ok, interrupted = msg['id'], True, False
     known = set(listed())
     mentioned, assigned, strings = lineage_of(msg['code'])
@@ -309,6 +445,8 @@ def run(msg):
     sys.stdout, sys.stderr = Stream(cell, 'stdout'), Stream(cell, 'stderr')
     if extensions and not msg.get('inline') and msg.get('plots'): saving.update(cell=cell, folder=msg['plots'], files={}, most=msg['maxPlots'])
     cell_names[:] = list(assigned) + sorted(n for n in mentioned if n not in assigned)
+    _rho_runtime_io.clear()
+    _rho_cell_active = True
     try:
         tree = ast.parse(msg['code'], name, 'exec')
         last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
@@ -325,7 +463,10 @@ def run(msg):
         text = ''.join(traceback.format_list(frames)) + ''.join(traceback.format_exception_only(type(error), error))
         emit({'id': cell, 'kind': 'error', 'text': 'Traceback (most recent call last):\n' + text if frames else text})
     finally:
+        _rho_cell_active = False
         sys.stdout, sys.stderr = real_out, real_err
+    rt_snapshot = list(_rho_runtime_io)
+    _rho_runtime_io.clear()
     # The cell's own pictures are not files it saved.
     saving['cell'] = None
     try: save_figures(cell, msg['plots'], msg['maxPlots'], msg.get('inline', False))
@@ -335,7 +476,8 @@ def run(msg):
         except Exception: pass
     saving.update(cell=None, folder=None, files={}, most=0)
     emit({'id': cell, 'kind': 'done', 'ok': ok, 'interrupted': interrupted, 'variables': variables(msg['maxVariables']),
-          'used': sorted(mentioned & known), 'assigned': assigned, 'files': touched(files)})
+          'used': sorted(mentioned & known), 'assigned': assigned, 'files': touched(files),
+          'observedFiles': observed_touched(files, rt_snapshot, msg.get('plots'))})
 
 # Looking at a value without changing it: what kind of thing it is and its facts, a page of its
 # rows, elements or parts, and the code that reaches each part. Nothing is printed and nothing is

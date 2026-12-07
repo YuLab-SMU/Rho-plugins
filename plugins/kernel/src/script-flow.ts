@@ -365,21 +365,105 @@ function analyze(toks: Token[], language: Language, lineIndent: number[], paths:
   };
   const files: Made['files'] = [];
   const name = (path: string, h: 'read' | 'wrote' | null) => { if (h && !files.some(f => f.path === path && f.how === h)) files.push({ path, how: h }); };
-  for (let k = 0; k < toks.length; k++) {
-    const t = toks[k]!;
-    if (t.kind === 'string' && !t.f && inner[k] !== '[' && !(language === 'python' && inner[k] === '{' && toks[nextOf(k)]?.text === ':') && looksLikePath(t.text.replace(/^\.\//, ''))) name(t.text.replace(/^\.\//, ''), how(k));
-    else if (isName(k) && paths.has(t.text) && !targets.has(k)) name(paths.get(t.text)!, how(k));
-  }
-  // A value that is a path: name <- "x/y.csv", or file.path("x", "y.csv").
+  // A value that is a path or folder prefix: name <- "data/raw", file.path(DATA_DIR, "y.csv"), or Path(DIR) / "y.csv".
   const own = new Map<string, string>();
+  const evalPathTokens = (slice: Token[]): string | null => {
+    if (!slice.length) return null;
+    if (slice.length === 1 && slice[0]!.kind === 'string') return slice[0]!.text;
+    if (slice.length === 1 && slice[0]!.kind === 'name') return own.get(slice[0]!.text) ?? paths.get(slice[0]!.text) ?? null;
+    if (slice[0]!.kind === 'name' && builds.has(slice[0]!.text) && slice[1]?.text === '(' && slice.at(-1)?.text === ')') {
+      const innerToks = slice.slice(2, -1);
+      const args: Token[][] = [];
+      let cur: Token[] = [], d = 0;
+      for (const tk of innerToks) {
+        if (tk.kind === 'open') d++;
+        else if (tk.kind === 'close') d--;
+        if (d === 0 && tk.text === ',') { args.push(cur); cur = []; continue; }
+        if (d === 0 && tk.text === '=') { cur = []; continue; }
+        cur.push(tk);
+      }
+      if (cur.length) args.push(cur);
+      if (!args.length) return null;
+      const parts = args.map(evalPathTokens);
+      return parts.every((p): p is string => typeof p === 'string' && p.length > 0)
+        ? parts.map((p, idx) => idx === 0 ? p.replace(/\/+$/, '') : p.replace(/^\/+|\/+$/g, '')).join('/')
+        : null;
+    }
+    // Python pathlib `/` chaining: Path(DIR) / "sub" / "x.csv" or RAW / "x.csv"
+    if (language === 'python' && slice.some(tk => tk.kind === 'op' && tk.text === '/')) {
+      const segs: Token[][] = [];
+      let cur: Token[] = [], d = 0;
+      for (const tk of slice) {
+        if (tk.kind === 'open') d++;
+        else if (tk.kind === 'close') d--;
+        if (d === 0 && tk.kind === 'op' && tk.text === '/') { segs.push(cur); cur = []; continue; }
+        cur.push(tk);
+      }
+      if (cur.length) segs.push(cur);
+      if (segs.length >= 2) {
+        const parts = segs.map(evalPathTokens);
+        if (parts.every((p): p is string => typeof p === 'string' && p.length > 0)) {
+          return parts.map((p, idx) => idx === 0 ? p.replace(/\/+$/, '') : p.replace(/^\/+|\/+$/g, '')).join('/');
+        }
+      }
+    }
+    return null;
+  };
+  const safePathSegment = (s: string) => s.length > 0 && s.length < 512 && !/[\n\r\t]|:\/\//.test(s) && /^[\p{L}\p{N}_@~.\/\\: +-]+$/u.test(s);
   for (const a of top) {
     if (!a.bare) continue;
     const value: Token[] = [];
     for (let j = nextOf(nextOf(a.at)); j <= a.end && j < toks.length; j++) if (toks[j]!.kind !== 'newline') value.push(toks[j]!);
-    const strings = value.filter(v => v.kind === 'string');
-    const joined = value.length === 1 && strings.length === 1 ? strings[0]!.text
-      : value[0]?.kind === 'name' && builds.has(value[0].text) && value[1]?.text === '(' && strings.length && value.every(v => v.kind === 'string' || [',', '(', ')'].includes(v.text) || v === value[0]) ? strings.map(s => s.text.replace(/\/$/, '')).join('/') : null;
-    if (joined && looksLikePath(joined)) own.set(a.name, joined);
+    const joined = evalPathTokens(value);
+    if (joined && safePathSegment(joined)) own.set(a.name, joined);
+  }
+  // Resolve inline path-builder calls (file.path, paste0, os.path.join, Path(...)) and Python `/`
+  // path joins first, marking covered token spans so sub-parts do not also emit fragment paths.
+  const covered = new Set<number>();
+  const markSpan = (from: number, to: number) => { for (let j = from; j <= to; j++) covered.add(j); };
+  const termEnd = (idx: number): number => {
+    if (!toks[idx]) return idx;
+    if (toks[idx]!.kind === 'name' && toks[nextOf(idx)]?.text === '(' && match[nextOf(idx)]! > idx) return match[nextOf(idx)]!;
+    if (toks[idx]!.kind === 'open' && match[idx]! > idx) return match[idx]!;
+    return idx;
+  };
+  for (let k = 0; k < toks.length; k++) {
+    if (covered.has(k)) continue;
+    const t = toks[k]!;
+    if (language === 'python' && ((t.kind === 'name' && !targets.has(k)) || t.kind === 'string')) {
+      let endIdx = termEnd(k);
+      if (toks[nextOf(endIdx)]?.kind === 'op' && toks[nextOf(endIdx)]!.text === '/') {
+        while (toks[nextOf(endIdx)]?.kind === 'op' && toks[nextOf(endIdx)]!.text === '/') {
+          const rhs = nextOf(nextOf(endIdx));
+          if (rhs >= toks.length) break;
+          endIdx = termEnd(rhs);
+        }
+        const expr = toks.slice(k, endIdx + 1).filter(tk => tk.kind !== 'newline');
+        const folded = evalPathTokens(expr);
+        if (folded) {
+          markSpan(k, endIdx);
+          const clean = folded.replace(/^\.\//, '');
+          if (looksLikePath(clean)) name(clean, how(k));
+          continue;
+        }
+      }
+    }
+    if (t.kind === 'name' && builds.has(t.text) && toks[nextOf(k)]?.text === '(' && match[nextOf(k)]! > k) {
+      const close = match[nextOf(k)]!;
+      const expr = toks.slice(k, close + 1).filter(tk => tk.kind !== 'newline');
+      const folded = evalPathTokens(expr);
+      if (folded) {
+        markSpan(k, close);
+        const clean = folded.replace(/^\.\//, '');
+        if (looksLikePath(clean)) name(clean, how(k));
+      }
+    }
+  }
+  for (let k = 0; k < toks.length; k++) {
+    if (covered.has(k)) continue;
+    const t = toks[k]!;
+    if (t.kind === 'string' && !t.f && inner[k] !== '[' && !(language === 'python' && inner[k] === '{' && toks[nextOf(k)]?.text === ':') && looksLikePath(t.text.replace(/^\.\//, ''))) name(t.text.replace(/^\.\//, ''), how(k));
+    else if (isName(k) && paths.has(t.text) && !targets.has(k) && looksLikePath(paths.get(t.text)!.replace(/^\.\//, ''))) name(paths.get(t.text)!.replace(/^\.\//, ''), how(k));
   }
   for (const [n, p] of own) paths.set(n, p);
   const defined = [...new Set(top.map(a => a.name))];

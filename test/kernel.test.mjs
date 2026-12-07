@@ -1046,3 +1046,34 @@ test('with keepSessions, local supervised sessions survive host close and reatta
     await cold.close();
   }
 });
+
+test('runtime I/O observation records dynamically constructed reads and writes while keeping unopened string literals static-only', async t => {
+  const root = await project();
+  await fs.mkdir(path.join(root, 'data', 'raw'), { recursive: true });
+  await fs.mkdir(path.join(root, 'out'), { recursive: true });
+  await fs.writeFile(path.join(root, 'data', 'raw', 'counts.csv'), 'gene,n\nA,3\nB,7\n');
+  await fs.writeFile(path.join(root, 'data', 'raw', 'untouched.csv'), 'gene,n\nX,1\n');
+  const host = new KernelHost(root, { rscript });
+  t.after(() => host.close());
+  const run = async (language, code, changeId) => (await host.run({ language, code, changeId, by: 'agent:a', waitMs: 30000 })).cell;
+
+  // R: dynamic file.path read/write is observed, while an unopened string literal is not in observedFiles.
+  const rStatic = await run('r', 'label_only <- "data/raw/untouched.csv"\ndir_var <- "data/raw"\ndf <- read.csv(file.path(dir_var, "counts.csv"))\nout_dir <- "out"\nwrite.csv(df, file.path(out_dir, "r_dynamic.csv"), row.names = FALSE)', 'r-obs');
+  assert.equal(rStatic.state, 'done', rStatic.problem ?? '');
+  assert.ok(rStatic.files.some(f => f.path === 'data/raw/untouched.csv' && f.how === 'read'), 'static string literal remains in cell.files');
+  assert.equal(rStatic.observedFiles.some(f => f.path === 'data/raw/untouched.csv'), false, 'unopened string literal is not marked observed');
+  assert.deepEqual(
+    rStatic.observedFiles.filter(f => !f.path.endsWith('/')).sort((a, b) => a.path.localeCompare(b.path)),
+    [{ path: 'data/raw/counts.csv', how: 'read' }, { path: 'out/r_dynamic.csv', how: 'wrote' }],
+  );
+
+  // Python: sys.addaudithook observes dynamic os.path.join reads/writes without logging recursion and ignores unopened literals.
+  const pyStatic = await run('python', 'import os, logging\nlogging.getLogger("rho_test").debug("safe")\nunused = "data/raw/untouched.csv"\nd = os.path.join("data", "raw")\nwith open(os.path.join(d, "counts.csv"), "r", encoding="utf-8") as fh:\n    txt = fh.read()\nwith open(os.path.join("out", "py_dynamic.csv"), "w", encoding="utf-8") as out:\n    out.write(txt)', 'py-obs');
+  assert.equal(pyStatic.state, 'done', pyStatic.problem ?? '');
+  assert.ok(pyStatic.files.some(f => f.path === 'data/raw/untouched.csv' && f.how === 'read'));
+  assert.equal(pyStatic.observedFiles.some(f => f.path === 'data/raw/untouched.csv'), false);
+  assert.deepEqual(
+    pyStatic.observedFiles.filter(f => !f.path.endsWith('/')).sort((a, b) => a.path.localeCompare(b.path)),
+    [{ path: 'data/raw/counts.csv', how: 'read' }, { path: 'out/py_dynamic.csv', how: 'wrote' }],
+  );
+});

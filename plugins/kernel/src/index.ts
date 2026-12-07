@@ -93,8 +93,9 @@ export interface CellRecord {
   queuedAt: string; startedAt: string | null; endedAt: string | null; state: typeof cellStates[number]; number: number;
   outputs: Output[]; bytes: number; kept: number; cut: boolean; interrupt: Asked | null; problem: string | null;
   defined?: string[]; removed?: string[];
-  // The session's values the code read, and the project files its strings name, read or written.
+  // The session's values the code read, the project files its strings name, and those runtime I/O observed.
   used?: string[]; files?: Array<{ path: string; how: 'read' | 'wrote' }>;
+  observedFiles?: Array<{ path: string; how: 'read' | 'wrote' }>;
   // The program and version that ran it, kept with the cell because a cell outlasts its session's
   // record. Cells recorded before have neither.
   program?: string | null; version?: string | null;
@@ -893,8 +894,10 @@ export class KernelHost {
       const listed = new Set(after.map(v => v.name)), names = (value: unknown) => Array.isArray(value) ? value.filter((n): n is string => typeof n === 'string' && n.length <= 256).slice(0, this.limits.maxVariables) : [];
       cell.defined = [...new Set([...after.filter(v => before.get(v.name) !== mark(v)).map(v => v.name), ...names(msg.assigned).filter(n => listed.has(n))])];
       cell.used = names(msg.used);
-      cell.files = (Array.isArray(msg.files) ? msg.files : []).filter((f: any) => typeof f?.path === 'string' && f.path.length <= 512 && !f.path.startsWith('/') && !f.path.split('/').includes('..') && (f.how === 'read' || f.how === 'wrote'))
-        .slice(0, lineageLimits.files).map((f: any) => ({ path: f.path, how: f.how }));
+      const validFiles = (raw: unknown) => (Array.isArray(raw) ? raw : []).filter((f: any) => typeof f?.path === 'string' && f.path.length <= 512 && !f.path.startsWith('/') && !f.path.split('/').includes('..') && (f.how === 'read' || f.how === 'wrote'))
+        .slice(0, lineageLimits.files).map((f: any) => ({ path: f.path, how: f.how as 'read' | 'wrote' }));
+      cell.files = validFiles(msg.files);
+      if (Array.isArray(msg.observedFiles)) cell.observedFiles = validFiles(msg.observedFiles);
       cell.removed = record.variablesOmitted || msg.variables?.omitted ? [] : [...before.keys()].filter(name => !after.some(v => v.name === name));
       Object.assign(record, { state: 'idle', variables: after, variablesOmitted: msg.variables?.omitted ?? 0, variablesAt: now() });
       live.current = null;
