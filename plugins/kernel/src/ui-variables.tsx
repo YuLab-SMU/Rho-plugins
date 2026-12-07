@@ -35,7 +35,7 @@ function sizeText(v: Variable, language: Language) {
 export const bytesText = (bytes: number) => !bytes ? '' : bytes < 1024 ? bytes + ' B' : bytes < 1024 ** 2 ? (bytes / 1024).toFixed(bytes < 10240 ? 1 : 0) + ' KB' : bytes < 1024 ** 3 ? (bytes / 1024 ** 2).toFixed(1) + ' MB' : (bytes / 1024 ** 3).toFixed(2) + ' GB';
 type Sort = { by: 'name' | 'type' | 'bytes'; descending: boolean };
 
-export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onCell?: (cellId: string, notebook?: string | null) => void; onSessions?: () => void; notebooks?: NotebookNames; notebook?: string }) {
+export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onCell?: (cellId: string, notebook?: string | null) => void; onSessions?: () => void; notebooks?: NotebookNames; notebook?: string | null }) {
   const projectId = snapshot.project.id;
   const { read, off, problem, again } = useKernel(client, projectId, snapshot.cursor);
   const shownNotebook = useShownNotebook();

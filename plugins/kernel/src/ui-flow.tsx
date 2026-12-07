@@ -225,7 +225,7 @@ function useEdges(canvas: React.RefObject<HTMLDivElement | null>, graph: ValueGr
 // folder, and is shown there. The page that shows it may give it the application's code
 // highlighting.
 export function FlowPane({ shell, ...props }: Parameters<typeof FlowBody>[0] & { shell?: KernelShell }) { return withShell(shell, <FlowBody {...props} />); }
-function FlowBody({ client, snapshot, onObject: open, onPath, onRemote, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onPath?: (path: string) => void; onRemote?: (placeId: string, path: string) => void; notebooks?: NotebookNames; notebook?: string }) {
+function FlowBody({ client, snapshot, onObject: open, onPath, onRemote, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onPath?: (path: string) => void; onRemote?: (placeId: string, path: string) => void; notebooks?: NotebookNames; notebook?: string | null }) {
   const projectId = snapshot.project.id;
   const { read, off, problem } = useKernel(client, projectId, snapshot.cursor);
   // The sessions of the notebook the person last worked in, unless pinned by view props.

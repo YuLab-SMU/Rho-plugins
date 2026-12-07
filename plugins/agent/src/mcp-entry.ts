@@ -126,7 +126,11 @@ export function mcpToolsForConnection(connection: { profile?: string; methods?: 
   return canReadGraph ? [...mcpTools, buildRhoGraphReadTool(wireMode)] : mcpTools;
 }
 
+export const conditionalMcpTools = [
+  { name: 'rho_graph_read', requiresMethod: 'graph.read', description: buildRhoGraphReadTool().description }
+];
+
 export const mcpEntry = {
   entry: './mcp', transport: 'stdio',
-  tools: mcpTools.map(({ name, description }) => ({ name, description }))
+  tools: [...mcpTools, buildRhoGraphReadTool()].map(({ name, description }) => ({ name, description })),
 };

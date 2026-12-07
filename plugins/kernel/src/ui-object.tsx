@@ -20,7 +20,7 @@ const kinds: Record<Described['kind'], { icon: IconName; name: string }> = {
 const when = (iso: string) => clock(Date.parse(iso));
 
 // A value of a notebook's session (notebook: its identity; none for the project's notebook).
-export function ObjectView({ client, snapshot, language, name, notebook, onUse }: { client: UiClient; snapshot: UiSnapshot; language: Language; name: string; notebook?: string; onUse?: (expression: string) => void }) {
+export function ObjectView({ client, snapshot, language, name, notebook, onUse }: { client: UiClient; snapshot: UiSnapshot; language: Language; name: string; notebook?: string | null; onUse?: (expression: string) => void }) {
   const projectId = snapshot.project.id, session = languageNames[language];
   const [path, setPath] = useState<number[]>([]);
   const [offset, setOffset] = useState(0);

@@ -710,7 +710,7 @@ export type Toolbar = (controls: ReactNode) => ReactNode;
 // view lists that conversation's cells wherever they ran and names a notebook of another
 // (`notebooks`: identity to name).
 export type NotebookNames = Readonly<Record<string, string>>;
-export function SessionPane({ client, snapshot, prepared, onTaken, onConversation, onObject, beside, linked, toolbar, form, scope, shell, notebook, notebooks }: { toolbar?: Toolbar; client: UiClient; snapshot: UiSnapshot; prepared?: Prepared | null; onTaken?: () => void; onConversation?: (id: string) => void; onObject?: (language: Language, name: string, notebook?: string) => void; scope?: SessionScope; shell?: KernelShell; beside?: Beside; linked?: Linked; form?: NotebookForm; notebook?: string; notebooks?: NotebookNames }) {
+export function SessionPane({ client, snapshot, prepared, onTaken, onConversation, onObject, beside, linked, toolbar, form, scope, shell, notebook, notebooks }: { toolbar?: Toolbar; client: UiClient; snapshot: UiSnapshot; prepared?: Prepared | null; onTaken?: () => void; onConversation?: (id: string) => void; onObject?: (language: Language, name: string, notebook?: string) => void; scope?: SessionScope; shell?: KernelShell; beside?: Beside; linked?: Linked; form?: NotebookForm; notebook?: string | null; notebooks?: NotebookNames }) {
   const box = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false), [shown, setShown] = useState(0);
   // A view the shell hides or moves leaves the page and loses its scroll; each time it shows at
@@ -738,7 +738,7 @@ export function NotebookPage({ shell, ...props }: Parameters<typeof NotebookBody
 }
 function NotebookBody({ client, snapshot, onConversation, onObject, scope, compact: narrow = false, inView = false, shown = 0, prepared, onTaken, beside = {}, linked, toolbar, form = 'notebook', notebook, notebooks }: {
   toolbar?: Toolbar; client: UiClient; snapshot: UiSnapshot; onConversation: (id: string) => void; onObject?: (language: Language, name: string, notebook?: string) => void; compact?: boolean; inView?: boolean; shown?: number; prepared?: Prepared | null; onTaken?: () => void; beside?: Beside; linked?: Linked; form?: NotebookForm;
-  scope?: SessionScope; notebook?: string; notebooks?: NotebookNames }) {
+  scope?: SessionScope; notebook?: string | null; notebooks?: NotebookNames }) {
   const projectId = snapshot.project.id;
   // Linked to the other views, the cells take the whole view at any width.
   const compact = narrow || !!linked;
@@ -915,7 +915,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   // A cell says its language only in a notebook that holds cells of both.
   const mixed = useMemo(() => new Set(cells.map(c => c.language)).size > 1, [cells]);
   // A value named here opens as a value of this notebook's session.
-  const openObject = onObject && ((language: Language, name: string) => onObject(language, name, notebook));
+  const openObject = onObject && ((language: Language, name: string) => onObject(language, name, notebook ?? undefined));
 
   if (off) return <p className="nb-empty-line">{problem}</p>;
   // The line to run waits for now during a replay.
@@ -929,7 +929,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   const barred = composing && form === 'notebook' && toolbar ? toolbar(<div className="nb-kernel" role="group" aria-label="The session the next cell runs in">{sessionChip}{!narrow && placeChip}</div>) : null;
   const kernel = toolbar ? narrow ? placeChip : undefined : <>{sessionChip}{placeChip}</>;
   const composer = (small: boolean) => composing && <Composer own={!!notebook} small={small} language={shownLanguage} setLanguage={setLanguage} draft={draft} setDraft={text => { setDraft(text); if (!text) setNote(''); }} busy={busy} problem={runProblem} note={note} onRun={() => void run(draft, shownLanguage)}
-    running={latest[shownLanguage]?.state === 'busy'} onInterrupt={() => void interrupt(shownLanguage)} input={newCell} placeholder={example(shownLanguage, latest[shownLanguage], checkpoints[shownLanguage])} kernel={kernel} complete={completeIn(shownLanguage, notebook)} />;
+    running={latest[shownLanguage]?.state === 'busy'} onInterrupt={() => void interrupt(shownLanguage)} input={newCell} placeholder={example(shownLanguage, latest[shownLanguage], checkpoints[shownLanguage])} kernel={kernel} complete={completeIn(shownLanguage, notebook ?? undefined)} />;
   const nothing = scope?.at != null ? 'No cells by then.' : notebook ? 'Nothing has run in this notebook yet. It has R and Python sessions of its own, which its first cell of each language starts; values of the other notebooks are not here.' : scope ? 'No cells in this conversation yet. What you run here runs in the sessions you share with the Agent.' : 'Nothing has run in the live sessions yet. What you run here runs in the sessions you share with the Agent.';
   // In a narrow view the cells take the whole view; the sessions and their values fold above them.
   const live = languages.filter(l => latest[l] && latest[l]!.state !== 'ended' && (!scope || cells.some(c => c.sessionId === latest[l]!.sessionId)));
@@ -1037,10 +1037,10 @@ export function latestCheckpoints(read: Read | null, notebook: string | null = n
 export const plotsPaneLimits = { plots: 24 };
 // A plot another view asks for comes forward here; "Show the cell" brings forward the Notebook that
 // lists its cell (onCell), or scrolls to it where the page shows it.
-export function PlotsPane({ client, snapshot, shell, onCell, notebooks, notebook }: { client: UiClient; snapshot: UiSnapshot; shell?: KernelShell; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string }) {
+export function PlotsPane({ client, snapshot, shell, onCell, notebooks, notebook }: { client: UiClient; snapshot: UiSnapshot; shell?: KernelShell; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string | null }) {
   return withShell(shell, <WithFacts snapshot={snapshot}><Plots client={client} snapshot={snapshot} onCell={onCell} notebooks={notebooks} notebook={notebook} /></WithFacts>);
 }
-function Plots({ client, snapshot, onCell, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string }) {
+function Plots({ client, snapshot, onCell, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string | null }) {
   const projectId = snapshot.project.id;
   const { read, off, problem } = useKernel(client, projectId, snapshot.cursor);
   const who = useAuthors(snapshot);

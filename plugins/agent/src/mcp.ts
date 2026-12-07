@@ -119,56 +119,108 @@ const ajv = new Ajv({ strict: false, allowUnionTypes: true, validateFormats: fal
 const baseValidators = Object.fromEntries(baseTools.map(t => [t.name, ajv.compile(t.inputSchema)]));
 const graphStandardValidator = ajv.compile(buildRhoGraphReadTool('standard').inputSchema);
 
-const graphSkillContent = `---
-name: rho-work-graph
-description: Orient on project work lines, multi-client history, claim staleness and artifact provenance via graph.read.
----
-
-# Rho Layered Work Graph
-
-1. On entering an existing project, resuming across sessions, or diagnosing a failure/discrepancy, call \`rho_graph_read\` with \`{}\` (or \`rho_call\` on \`graph.read\`) FIRST before scanning directories or grepping transcripts.
-2. Check \`claims\` in \`overview\`: if \`staleFiles\` is non-empty (\`later\` is \`"kept"\` or \`"written"\`), \`changedByStep\` names the exact step that updated the artifact after the claim was written. Call \`rho_graph_read({ claimId })\` to inspect \`boundAtClaim\` vs \`latestCaptured\` before quoting numbers from \`project-notes.md\`.
-3. Drill down progressively: expand \`line\` -> \`talk\` -> \`ask\` -> \`activity\` -> \`step\` via \`{ nodeId }\` only along relevant or \`failed > 0\` branches; use \`{ path }\` or \`{ claimId }\` for upstream lineage (\`support\`) and \`{ query }\` for bilingual/code search.
-4. Keep epistemic bases distinct: \`observed\` means seen at runtime or during a command window (not causal proof for concurrent disk writes), \`named\` means static command/AST mention, \`reported\` means explicit tool receipt, and \`declared\` means unchecked notes text.
-5. Never mint a replacement execution identity for an \`unknown\` or unacknowledged run; inspect existing records and exact \`{ id, version }\` snapshots first.
-`;
-const graphSkillDigest = 'sha256:' + digest(graphSkillContent);
+const pkgVersion = await fs.readFile(new URL('../package.json', import.meta.url), 'utf8').then(t => String(JSON.parse(t).version ?? '0.5.0')).catch(() => '0.5.0');
 const hasGraphGrant = () => connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('graph.read');
+const hasSkillsGrant = () => connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('skill.list') && connection.methods.includes('skill.read');
+const legacyWorkGraphUri = 'skill://rho/layered-work-graph/SKILL.md';
+const skillUri = (owner: string, name: string) => `skill://${owner}/${name}/SKILL.md`;
+const skillSummary = (skill: { id: string; intent?: string; presentation?: { description?: string }; content?: string }) => {
+  if (typeof skill.intent === 'string' && skill.intent.trim()) return skill.intent.trim();
+  if (typeof skill.presentation?.description === 'string' && skill.presentation.description.trim()) return skill.presentation.description.trim();
+  const line = String(skill.content ?? '').split('\n').find(l => l.trim() && !l.trim().startsWith('#') && !l.trim().startsWith('---'))?.trim();
+  return line || skill.id;
+};
+const skillAllowedTools = (id: string) => id === 'rho.work-graph' && hasGraphGrant()
+  ? ['rho_graph_read', 'rho_call']
+  : ['rho_index', 'rho_resolve', 'rho_call', 'rho_read'];
+const skillOrder = (a: { id: string; owner?: string }, b: { id: string; owner?: string }) => {
+  const rank = (s: { id: string; owner?: string }) => s.id === 'rho.work-graph' ? 0 : s.id === 'rho.workspace' ? 1 : (s.owner ?? 'rho') === 'rho' ? 2 : 3;
+  return rank(a) - rank(b) || a.id.localeCompare(b.id);
+};
+const legacyGraphFallbackBody = '# Layered Work Graph (`graph.read` / `rho_graph_read`)\n\nCall `rho_graph_read({})` for overview, `{ nodeId }` to expand, `{ claimId }` or `{ path }` for support lineage, and `{ query }` to search.\n';
 
 const server = new Server(
-  { name: 'rho-project', version: '0.5.0' },
-  { capabilities: { tools: {}, ...(hasGraphGrant() ? { experimental: { 'io.modelcontextprotocol/skills': { version: '2026-09' } } } : {}) } }
+  { name: 'rho-project', version: pkgVersion },
+  { capabilities: { tools: {}, ...((hasSkillsGrant() || hasGraphGrant()) ? { experimental: { 'io.modelcontextprotocol/skills': { version: '2026-09' } } } : {}) } }
 );
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcpToolsForConnection(connection, wireMode()) }));
 
 // SEP-2640: io.modelcontextprotocol/skills (skills/list & skills/get)
+// Served dynamically from the application's canonical operation Skills (`skill.list` / `skill.read`)
+// so MCP clients always see every Rho and selected plugin workflow from one source of truth.
 server.fallbackRequestHandler = async (request: any) => {
   if (request.method === 'skills/list') {
+    if (hasSkillsGrant()) {
+      const reply = await invoke('skill.list', {});
+      if (reply?.ok && Array.isArray(reply.value)) {
+        const ordered = [...reply.value].sort(skillOrder);
+        return {
+          skills: ordered.map((s: any) => ({
+            uri: skillUri(s.owner ?? 'rho', s.name ?? String(s.id).replaceAll('.', '-')),
+            id: s.id,
+            name: s.name ?? String(s.id).replaceAll('.', '-'),
+            version: s.version,
+            owner: s.owner ?? 'rho',
+            description: skillSummary(s),
+            digest: 'sha256:' + s.digest,
+            allowedTools: skillAllowedTools(s.id),
+            ttlMs: 300000
+          }))
+        };
+      }
+    }
     if (!hasGraphGrant()) return { skills: [] };
     return {
       skills: [{
-        uri: 'skill://rho/layered-work-graph/SKILL.md',
+        uri: legacyWorkGraphUri,
         id: 'rho.work-graph',
         name: 'rho-work-graph',
         description: 'Orient on project work lines, multi-client history, claim staleness and artifact provenance via graph.read.',
-        digest: graphSkillDigest,
+        digest: 'sha256:' + digest(legacyGraphFallbackBody),
         allowedTools: ['rho_graph_read', 'rho_call'],
         ttlMs: 300000
       }]
     };
   }
   if (request.method === 'skills/get') {
-    const target = request.params?.uri ?? request.params?.id;
-    requireThat(hasGraphGrant() && (target === 'skill://rho/layered-work-graph/SKILL.md' || target === 'rho.work-graph' || target === 'rho-work-graph'), 'not_found', 'Requested MCP Skill is not available on this connection.');
+    const rawTarget = String(request.params?.uri ?? request.params?.id ?? request.params?.name ?? '').trim();
+    const target = rawTarget === legacyWorkGraphUri ? 'rho.work-graph' : rawTarget;
+    if (hasSkillsGrant()) {
+      const listed = await invoke('skill.list', {});
+      const all = listed?.ok && Array.isArray(listed.value) ? listed.value : [];
+      const matched = all.find((s: any) => {
+        const owner = s.owner ?? 'rho';
+        const name = s.name ?? String(s.id).replaceAll('.', '-');
+        return target === s.id || target === name || target === skillUri(owner, name);
+      });
+      requireThat(matched, 'not_found', 'Requested MCP Skill is not available on this connection.');
+      const readReply = await invoke('skill.read', { skillId: matched.id });
+      const skill = readReply?.ok && readReply.value ? readReply.value : matched;
+      const owner = skill.owner ?? 'rho';
+      const name = skill.name ?? String(skill.id).replaceAll('.', '-');
+      return {
+        uri: skillUri(owner, name),
+        id: skill.id,
+        name,
+        version: skill.version,
+        owner,
+        mimeType: 'text/markdown',
+        digest: 'sha256:' + skill.digest,
+        allowedTools: skillAllowedTools(skill.id),
+        ttlMs: 300000,
+        content: skill.content
+      };
+    }
+    requireThat(hasGraphGrant() && (rawTarget === legacyWorkGraphUri || target === 'rho.work-graph' || target === 'rho-work-graph' || target === skillUri('rho', 'rho-work-graph')), 'not_found', 'Requested MCP Skill is not available on this connection.');
     return {
-      uri: 'skill://rho/layered-work-graph/SKILL.md',
+      uri: legacyWorkGraphUri,
       id: 'rho.work-graph',
       name: 'rho-work-graph',
       mimeType: 'text/markdown',
-      digest: graphSkillDigest,
+      digest: 'sha256:' + digest(legacyGraphFallbackBody),
       allowedTools: ['rho_graph_read', 'rho_call'],
       ttlMs: 300000,
-      content: graphSkillContent
+      content: legacyGraphFallbackBody
     };
   }
   throw new McpError(ErrorCode.MethodNotFound, `Method not found: ${request.method}`);

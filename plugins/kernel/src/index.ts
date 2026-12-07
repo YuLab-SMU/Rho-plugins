@@ -1467,14 +1467,17 @@ export class KernelHost {
 }
 
 const content = readSkillFile(new URL('../skills/kernel-session/SKILL.md', import.meta.url)).body;
-// What each view keeps in its props: the Notebook's form, and which value a value's view shows.
+// What each view keeps in its props: the Notebook's form, and which value or notebook a view shows.
+// For Variables/Plots/Flow, omitting `notebook` follows the active notebook, `null` locks the project's
+// shared notebook, and a string locks that named notebook.
+const notebookPropSchema = { anyOf: [{ type: 'string', pattern: notebookPattern }, { type: 'null' }] };
 const viewProps: Record<keyof typeof viewPresentations, Record<string, unknown>> = {
-  'rho.notebook': { form: { enum: ['notebook', 'console'] }, notebook: { type: 'string', pattern: notebookPattern } }, 'rho.sessions': {},
-  'rho.variables': { notebook: { type: 'string', pattern: notebookPattern } },
-  'rho.plots': { notebook: { type: 'string', pattern: notebookPattern } },
-  'rho.flow': { notebook: { type: 'string', pattern: notebookPattern } },
+  'rho.notebook': { form: { enum: ['notebook', 'console'] }, notebook: notebookPropSchema }, 'rho.sessions': {},
+  'rho.variables': { notebook: notebookPropSchema },
+  'rho.plots': { notebook: notebookPropSchema },
+  'rho.flow': { notebook: notebookPropSchema },
   'rho.servers': {},
-  'rho.object': { language: { enum: ['r', 'python'] }, name: { type: 'string', minLength: 1 }, notebook: { type: 'string', pattern: notebookPattern } },
+  'rho.object': { language: { enum: ['r', 'python'] }, name: { type: 'string', minLength: 1 }, notebook: notebookPropSchema },
 };
 export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.1', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })),
