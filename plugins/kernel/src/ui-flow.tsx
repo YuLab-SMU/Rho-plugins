@@ -225,11 +225,12 @@ function useEdges(canvas: React.RefObject<HTMLDivElement | null>, graph: ValueGr
 // folder, and is shown there. The page that shows it may give it the application's code
 // highlighting.
 export function FlowPane({ shell, ...props }: Parameters<typeof FlowBody>[0] & { shell?: KernelShell }) { return withShell(shell, <FlowBody {...props} />); }
-function FlowBody({ client, snapshot, onObject: open, onPath, onRemote, notebooks }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onPath?: (path: string) => void; onRemote?: (placeId: string, path: string) => void; notebooks?: NotebookNames }) {
+function FlowBody({ client, snapshot, onObject: open, onPath, onRemote, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onPath?: (path: string) => void; onRemote?: (placeId: string, path: string) => void; notebooks?: NotebookNames; notebook?: string }) {
   const projectId = snapshot.project.id;
   const { read, off, problem } = useKernel(client, projectId, snapshot.cursor);
-  // The sessions of the notebook the person last worked in.
-  const notebook = useShownNotebook();
+  // The sessions of the notebook the person last worked in, unless pinned by view props.
+  const shownNotebook = useShownNotebook();
+  const notebook = givenNotebook !== undefined ? givenNotebook : shownNotebook;
   const onObject = open && ((language: Language, name: string) => open(language, name, notebook ?? undefined));
   const latest = useMemo(() => latestSessions(read, notebook), [read, notebook]);
   const checkpoints = useMemo(() => latestCheckpoints(read, notebook), [read, notebook]);
@@ -251,8 +252,8 @@ function FlowBody({ client, snapshot, onObject: open, onPath, onRemote, notebook
   const byCell = useMemo(() => new Map(cells.map(c => [c.cellId, c])), [cells]);
   const who = useAuthors(snapshot);
   const id = useId();
-  if (off || (problem && !read)) return <div className="nb-pane"><p className="nb-empty-line">{problem}</p></div>;
-  if (!read) return <div className="nb-pane"><p className="nb-empty-line">Reading the live sessions…</p></div>;
+  if (off || (problem && !read)) return <div className="nb-pane" data-rho-view-state="error"><p className="nb-empty-line">{problem}</p></div>;
+  if (!read) return <div className="nb-pane" data-rho-view-state="loading"><p className="nb-empty-line">Reading the live sessions…</p></div>;
   const inNotebook = (m: Making) => !!m.cell && !!document.getElementById('cell-' + m.cell.cellId);
   const toCell = (m: Making) => { const element = m.cell && document.getElementById('cell-' + m.cell.cellId); element?.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
   // A plot shows with the cell that drew it, and a value with who ran that cell and when.
@@ -266,7 +267,7 @@ function FlowBody({ client, snapshot, onObject: open, onPath, onRemote, notebook
     </>;
   };
   const unknown = cells.some(c => c.state !== 'queued' && c.state !== 'running' && c.used === undefined);
-  return <div className="nb-pane flow-pane" aria-labelledby={id}>
+  return <div className="nb-pane flow-pane" data-rho-view-state={(!session && !checkpoint) || !graph || !shown || !graph.nodes.size ? 'empty' : 'ready'} aria-labelledby={id}>
     <header className="flow-head">
       <NotebookPick sessions={read.sessions} checkpoints={read.checkpoints} shown={notebook} names={notebooks} />
       <h2 id={id} className="nb-pane-state">{session ? <><span className={'nb-dot ' + session.state} aria-hidden="true" />{[versionOf(session), whereOf(session), session.state === 'busy' ? 'running a cell' : session.state === 'starting' ? 'starting' : 'idle'].filter(Boolean).join(' · ')}</> : checkpoint && shown ? <><span className="nb-dot saved" aria-hidden="true" />{languageName[shown]} · saved checkpoint</> : 'Data flow'}</h2>

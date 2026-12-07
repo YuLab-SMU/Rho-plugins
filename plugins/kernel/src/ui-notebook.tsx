@@ -40,14 +40,30 @@ export function useAuthors(snapshot: UiSnapshot) {
   }, [snapshot.conversations, snapshot.agents]);
 }
 
-// Views of one page read the sessions together: a read already on its way is shared.
+// Views of one page read the sessions together: a read already on its way is shared,
+// and the latest resolved snapshot stays warm per client/project so newly mounted views
+// render immediately without flashing a loading state while refreshing in the background.
 const reading = new WeakMap<UiClient, Map<string, Promise<Read>>>();
+const resolvedReads = new WeakMap<UiClient, Map<string, Read>>();
+function cachedRead(client: UiClient, projectId: string): Read | null {
+  return resolvedReads.get(client)?.get(projectId) ?? null;
+}
+function rememberRead(client: UiClient, projectId: string, value: Read) {
+  let mine = resolvedReads.get(client);
+  if (!mine) { mine = new Map<string, Read>(); resolvedReads.set(client, mine); }
+  mine.delete(projectId);
+  mine.set(projectId, value);
+  while (mine.size > 8) mine.delete(mine.keys().next().value!);
+}
 function readSessions(client: UiClient, projectId: string) {
   const mine = reading.get(client) ?? new Map<string, Promise<Read>>();
   reading.set(client, mine);
   let pending = mine.get(projectId);
   if (!pending) {
-    pending = call(client, 'kernel.read', { projectId, limit: notebookViewLimits.cells });
+    pending = call(client, 'kernel.read', { projectId, limit: notebookViewLimits.cells }).then(value => {
+      rememberRead(client, projectId, value);
+      return value;
+    });
     mine.set(projectId, pending);
     const done = () => { if (mine.get(projectId) === pending) mine.delete(projectId); };
     pending.then(done, done);
@@ -55,30 +71,45 @@ function readSessions(client: UiClient, projectId: string) {
   return pending;
 }
 export function useKernel(client: UiClient, projectId: string, cursor: number) {
-  const [read, setRead] = useState<Read | null>(null);
+  const [read, setRead] = useState<Read | null>(() => cachedRead(client, projectId));
   const [state, setState] = useState({ off: false, problem: '' });
   const again = () => readSessions(client, projectId).then(value => { setRead(value); setState({ off: false, problem: '' }); },
     error => setState({ off: refused(error), problem: failure(error) }));
-  useEffect(() => { void again(); }, [client, projectId, cursor]);
+  useEffect(() => {
+    const warm = cachedRead(client, projectId);
+    setRead(current => warm ?? (current ? null : current));
+    void again();
+  }, [client, projectId, cursor]);
   return { read, ...state, again };
 }
 
 // Plots are read once each and kept for this page; the oldest leave first.
 const plotCache = new Map<string, Promise<string>>();
+const resolvedPlots = new Map<string, string>();
 export function usePlot(client: UiClient, projectId: string, cellId: string, plot: number) {
-  const [src, setSrc] = useState<string | null>(null);
+  const key = projectId + ':' + cellId + ':' + plot;
+  const [src, setSrc] = useState<string | null>(() => resolvedPlots.get(key) ?? null);
   const [problem, setProblem] = useState('');
   useEffect(() => {
-    let live = true; const key = cellId + ':' + plot;
+    let live = true;
+    const warm = resolvedPlots.get(key) ?? null;
+    if (warm) { setSrc(warm); setProblem(''); return; }
+    setSrc(null); setProblem('');
     let pending = plotCache.get(key);
     if (!pending) {
-      pending = call(client, 'kernel.plot', { projectId, cellId, plot }).then(value => `data:${value.mediaType};base64,${value.data}`);
+      pending = call(client, 'kernel.plot', { projectId, cellId, plot }).then(value => {
+        const dataUrl = `data:${value.mediaType};base64,${value.data}`;
+        resolvedPlots.delete(key);
+        resolvedPlots.set(key, dataUrl);
+        while (resolvedPlots.size > notebookViewLimits.cachedPlots) resolvedPlots.delete(resolvedPlots.keys().next().value!);
+        return dataUrl;
+      });
       plotCache.set(key, pending); pending.catch(() => plotCache.delete(key));
       while (plotCache.size > notebookViewLimits.cachedPlots) plotCache.delete(plotCache.keys().next().value!);
     }
     pending.then(value => { if (live) setSrc(value); }, error => { if (live) setProblem(failure(error)); });
     return () => { live = false; };
-  }, [client, projectId, cellId, plot]);
+  }, [client, projectId, cellId, plot, key]);
   return { src, problem };
 }
 
@@ -908,12 +939,13 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   // Plots of the live sessions are numbered as the Plots view counts them.
   const plotNumbers = new Map((read?.cells ?? []).filter(c => current.has(c.sessionId)).flatMap(c => c.outputs.filter(o => o.kind === 'plot').map(o => c.cellId + ':' + o.plot)).map((key, i) => [key, i + 1]));
   const plotNumber = (cellId: string, plot: number) => plotNumbers.get(cellId + ':' + plot);
+  const paneState = !read ? (problem ? 'error' : 'loading') : cells.length ? 'ready' : 'empty';
   // The console: the cells as one transcript, each prompt with what it printed, and the prompt
   // under the last of them. Cleared output leaves this view only.
   if (form === 'console') {
     const history = cells.filter(c => c.by === me).map(c => ({ code: c.code.replace(/\n+$/, ''), language: c.language }));
     const shownRows = rows.filter(row => row.at > cleared);
-    return <div className="nb-console" ref={page} onPointerDownCapture={mark} onFocusCapture={mark} onMouseUp={event => {
+    return <div className="nb-console" data-rho-view-state={paneState} ref={page} onPointerDownCapture={mark} onFocusCapture={mark} onMouseUp={event => {
       if (!composing || window.getSelection()?.toString() || (event.target as HTMLElement).closest('button, a, textarea, summary, img')) return;
       input.current?.focus({ preventScroll: true });
     }}>
@@ -933,7 +965,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
         running={latest[shownLanguage]?.state === 'busy'} onRun={code => void run(code, shownLanguage)} onInterrupt={() => void interrupt(shownLanguage)} onClear={() => setCleared(rows.at(-1)?.at ?? Date.now())} />}
     </div>;
   }
-  if (compact) return <div className={'nb-page compact' + (linked ? ' linked' : '') + (narrow ? '' : ' roomy')} ref={page} onPointerDownCapture={mark} onFocusCapture={mark}>
+  if (compact) return <div className={'nb-page compact' + (linked ? ' linked' : '') + (narrow ? '' : ' roomy')} data-rho-view-state={paneState} ref={page} onPointerDownCapture={mark} onFocusCapture={mark}>
     {barred}
     <div className="nb-main">
       {problem && <p className="inline-error" role="alert">{problem}</p>}
@@ -951,7 +983,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
       {composer(!narrow ? false : true)}
     </div>
   </div>;
-  return <div className={'nb-page' + (inView ? ' in-view' : '')} ref={page} onPointerDownCapture={mark} onFocusCapture={mark}>
+  return <div className={'nb-page' + (inView ? ' in-view' : '')} data-rho-view-state={paneState} ref={page} onPointerDownCapture={mark} onFocusCapture={mark}>
     {barred}
     <div className="nb-main">
       {problem && <p className="inline-error" role="alert">{problem}</p>}
@@ -1005,14 +1037,15 @@ export function latestCheckpoints(read: Read | null, notebook: string | null = n
 export const plotsPaneLimits = { plots: 24 };
 // A plot another view asks for comes forward here; "Show the cell" brings forward the Notebook that
 // lists its cell (onCell), or scrolls to it where the page shows it.
-export function PlotsPane({ client, snapshot, shell, onCell, notebooks }: { client: UiClient; snapshot: UiSnapshot; shell?: KernelShell; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames }) {
-  return withShell(shell, <WithFacts snapshot={snapshot}><Plots client={client} snapshot={snapshot} onCell={onCell} notebooks={notebooks} /></WithFacts>);
+export function PlotsPane({ client, snapshot, shell, onCell, notebooks, notebook }: { client: UiClient; snapshot: UiSnapshot; shell?: KernelShell; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string }) {
+  return withShell(shell, <WithFacts snapshot={snapshot}><Plots client={client} snapshot={snapshot} onCell={onCell} notebooks={notebooks} notebook={notebook} /></WithFacts>);
 }
-function Plots({ client, snapshot, onCell, notebooks }: { client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames }) {
+function Plots({ client, snapshot, onCell, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string }) {
   const projectId = snapshot.project.id;
   const { read, off, problem } = useKernel(client, projectId, snapshot.cursor);
   const who = useAuthors(snapshot);
-  const notebook = useShownNotebook();
+  const shownNotebook = useShownNotebook();
+  const notebook = givenNotebook !== undefined ? givenNotebook : shownNotebook;
   const all = useMemo(() => {
     const live = new Set((read?.sessions ?? []).filter(s => s.state !== 'ended' && (s.notebook ?? null) === notebook).map(s => s.sessionId));
     return (read?.cells ?? []).filter(cell => live.has(cell.sessionId)).flatMap(cell => cell.outputs.filter(o => o.kind === 'plot').map(output => ({ key: cell.cellId + ':' + output.plot, cell, output })));
@@ -1029,15 +1062,15 @@ function Plots({ client, snapshot, onCell, notebooks }: { client: UiClient; snap
   const index = Math.max(0, chosen ? plots.findIndex(p => p.key === chosen) : plots.length - 1), shown = plots[index];
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => { strip.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [shown?.key]);
-  if (off || (problem && !read)) return <div className="nb-pane"><p className="nb-empty-line">{problem}</p></div>;
-  if (!read) return <div className="nb-pane"><p className="nb-empty-line">Reading the live sessions…</p></div>;
+  if (off || (problem && !read)) return <div className="nb-pane" data-rho-view-state="error"><p className="nb-empty-line">{problem}</p></div>;
+  if (!read) return <div className="nb-pane" data-rho-view-state="loading"><p className="nb-empty-line">Reading the live sessions…</p></div>;
   const pick = <NotebookPick sessions={read.sessions} checkpoints={read.checkpoints} shown={notebook} names={notebooks} />;
-  if (!shown) return <div className="nb-pane">{pick && <header className="nb-plots-head">{pick}</header>}<p className="nb-empty-line">No plots in the live sessions{notebook ? ' of this notebook' : ''} yet. What R and Python draw shows here, the newest first.</p></div>;
+  if (!shown) return <div className="nb-pane" data-rho-view-state="empty">{pick && <header className="nb-plots-head">{pick}</header>}<p className="nb-empty-line">No plots in the live sessions{notebook ? ' of this notebook' : ''} yet. What R and Python draw shows here, the newest first.</p></div>;
   // A cell is named by its purpose, else by its code's first line.
   const label = (cell: Cell) => cell.purpose ?? (cell.code.split('\n').find(line => line.trim())?.trim() || `${languageName[cell.language]} cell ${cell.number}`);
   const step = (by: number) => setChosen(plots[Math.min(plots.length - 1, Math.max(0, index + by))]!.key);
   const cell = onCell || document.getElementById('cell-' + shown.cell.cellId) ? shown.cell.cellId : null;
-  return <div className="nb-pane nb-plots" onKeyDown={event => { if (event.key === 'ArrowLeft') step(-1); else if (event.key === 'ArrowRight') step(1); }}>
+  return <div className="nb-pane nb-plots" data-rho-view-state="ready" onKeyDown={event => { if (event.key === 'ArrowLeft') step(-1); else if (event.key === 'ArrowRight') step(1); }}>
     <header className="nb-plots-head">
       {pick}
       <div className="nb-plots-nav">
@@ -1057,9 +1090,9 @@ function Plots({ client, snapshot, onCell, notebooks }: { client: UiClient; snap
 }
 function PlotFit({ client, projectId, cell, output, label }: { client: UiClient; projectId: string; cell: Cell; output: Output; label: string }) {
   const { src, problem } = usePlot(client, projectId, cell.cellId, output.plot!);
-  const picture = <figure className="nb-plots-fit">{src ? <img src={src} alt={label} /> : <span className="nb-plot-wait" aria-label="Reading the plot" />}</figure>;
+  const picture = <figure className="nb-plots-fit" data-rho-view-state={src ? 'ready' : 'loading'}>{src ? <img src={src} alt={label} /> : <span className="nb-plot-wait" aria-label="Reading the plot" />}</figure>;
   const described = useFigure(client, projectId, cell, output, label, picture, true);
-  if (problem) return <p className="nb-note">This plot could not be read. {problem}</p>;
+  if (problem) return <p className="nb-note" data-rho-view-state="error">This plot could not be read. {problem}</p>;
   return described ? <div className="nb-plots-figure">{described}</div> : picture;
 }
 function PlotThumb({ client, projectId, cell, output, current, label, onShow }: { client: UiClient; projectId: string; cell: Cell; output: Output; current: boolean; label: string; onShow: () => void }) {

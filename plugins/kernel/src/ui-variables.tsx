@@ -35,10 +35,11 @@ function sizeText(v: Variable, language: Language) {
 export const bytesText = (bytes: number) => !bytes ? '' : bytes < 1024 ? bytes + ' B' : bytes < 1024 ** 2 ? (bytes / 1024).toFixed(bytes < 10240 ? 1 : 0) + ' KB' : bytes < 1024 ** 3 ? (bytes / 1024 ** 2).toFixed(1) + ' MB' : (bytes / 1024 ** 3).toFixed(2) + ' GB';
 type Sort = { by: 'name' | 'type' | 'bytes'; descending: boolean };
 
-export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, notebooks }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onCell?: (cellId: string, notebook?: string | null) => void; onSessions?: () => void; notebooks?: NotebookNames }) {
+export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onCell?: (cellId: string, notebook?: string | null) => void; onSessions?: () => void; notebooks?: NotebookNames; notebook?: string }) {
   const projectId = snapshot.project.id;
   const { read, off, problem, again } = useKernel(client, projectId, snapshot.cursor);
-  const notebook = useShownNotebook();
+  const shownNotebook = useShownNotebook();
+  const notebook = givenNotebook !== undefined ? givenNotebook : shownNotebook;
   const latest = useMemo(() => latestSessions(read, notebook), [read, notebook]);
   const checkpoints = useMemo(() => latestCheckpoints(read, notebook), [read, notebook]);
   const relations = useRelations(read?.cells ?? none, read?.sessions);
@@ -64,8 +65,8 @@ export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, 
     return () => observer.disconnect();
   }, [!!read]);
   const columns = typed ? 4 : 3;
-  if (off || (problem && !read)) return <div className="nb-pane nb-env"><p className="nb-empty-line">{problem}</p></div>;
-  if (!read) return <div className="nb-pane nb-env"><p className="nb-empty-line">Reading the live sessions…</p></div>;
+  if (off || (problem && !read)) return <div className="nb-pane nb-env" data-rho-view-state="error"><p className="nb-empty-line">{problem}</p></div>;
+  if (!read) return <div className="nb-pane nb-env" data-rho-view-state="loading"><p className="nb-empty-line">Reading the live sessions…</p></div>;
 
   async function startSession(language: Language, restore: boolean) {
     setActing(restore ? 'restore' : 'clean'); setActProblem('');
@@ -104,7 +105,7 @@ export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, 
   const canSaveNow = !!session && session.state === 'idle' && !session.place && (all.length + omittedCount) > 0;
   const toggleRow = (name: string) => setOpen(open.includes(name) ? open.filter(n => n !== name) : [...open, name]);
 
-  return <div className="nb-pane nb-env" ref={pane}>
+  return <div className="nb-pane nb-env" data-rho-view-state={session || coldSaved ? 'ready' : 'empty'} ref={pane}>
     <header className="nb-env-head">
       <NotebookPick sessions={read.sessions} checkpoints={read.checkpoints} shown={notebook} names={notebooks} />
       {available.length > 1 && <div className="nb-tabs" role="group" aria-label="Session">{available.map(l => <button key={l} aria-pressed={l === shown} onClick={() => setChosen(l)}>{languageName[l]}</button>)}</div>}

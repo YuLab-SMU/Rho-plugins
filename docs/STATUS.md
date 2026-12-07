@@ -1,7 +1,8 @@
 # Current component status
 
-Updated: 2026-12-03.
+Updated: 2026-12-07.
 
+UI view readiness and flicker-free mounts (Kernel, Figures, Tables, Media, source): `rho.variables`, `rho.plots` and `rho.flow` accept an optional `notebook` view prop; `useKernel` / `usePlot` and `SemanticFigure` keep bounded synchronous resolved-snapshot caches (with `useLayoutEffect` SVG mounting in Figures and `data-rho-figure-state="empty"` for fallback-only non-notebook images); Kernel, Tables and Media panes expose `data-rho-view-state="loading|ready|empty|error"` for deterministic paint-settled capture. `npm run build`, `test/figures.test.mjs` (12/12), `test/kernel.test.mjs` (29/30, 1 Windows skip), `test/resources.test.mjs` (8/8) and `test/owners.test.mjs` (1/1) pass.
 Notebook **0.5.24** adds local session supervision (`keepSessions`, `runners/supervisor.mjs`) and notebook-scoped checkpoints (`kernel.checkpoint`, `restore` on `kernel.start`/`kernel.run`, `save` on `kernel.stop`, `checkpoints` on `kernel.read`, `restoredFrom` on sessions): local R and Python processes stay alive across service restarts and reattach over token-authenticated local sockets, while stopping an idle local session or calling `kernel.checkpoint` saves serializable values within byte budgets and records external handles or oversized objects in `skipped`; cold Variables, Sessions, Notebook, Data flow and sidebar values read saved checkpoints without starting R or Python, with Restore, Start clean and Discard controls. 29/30 kernel owner tests pass (1 Windows-only skip), and `scripts/pack.mjs` packs `plugin-kernel` cleanly; remote `places` checkpoints and cross-notebook forks remain open work.
 Kernel **0.5.10** lets an embedding conversation select exact Notebook `cellIds` from
 native tool receipts, so sessions sharing one connection grant do not acquire each

@@ -52,9 +52,9 @@ export function MediaView(props: MediaViewProps) {
 
   // An inactive view is not reading: it is waiting for its tab to be selected, and saying
   // "Reading" forever would describe work that never started.
-  if (!props.active && !state) return <p style={message}>{title}{label && <> · version {label}</>} — open this tab to load it.</p>;
-  if (!state || 'problem' in state && state.problem === 'reading') return <p style={message}>Reading {title}…</p>;
-  if ('problem' in state) return <p style={message} role="status">{state.problem}{label && <> · version {label}</>}</p>;
+  if (!props.active && !state) return <p data-rho-view-state="empty" style={message}>{title}{label && <> · version {label}</>} — open this tab to load it.</p>;
+  if (!state || 'problem' in state && state.problem === 'reading') return <p data-rho-view-state="loading" style={message}>Reading {title}…</p>;
+  if ('problem' in state) return <p data-rho-view-state="error" style={message} role="status">{state.problem}{label && <> · version {label}</>}</p>;
   return <Figure url={state.url} title={title} fit={props.fit ?? true} onSize={props.onSize} />;
 }
 
@@ -73,7 +73,7 @@ function Figure({ url, title, fit, onSize }: { url: string; title: string; fit: 
   // A fitted figure that fills less than half its room's height sits at the top, under the
   // line that names it, instead of floating in the middle of a tall narrow screen.
   const middle = fit && !(size && room && size.height < room.height / 2);
-  return <figure ref={box} data-fit={fit ? 'fit' : 'actual'} {...(fit ? {} : { 'data-scroll-region': '', tabIndex: 0, 'aria-label': title + ' at its own size' })}
+  return <figure ref={box} data-rho-view-state={natural ? 'ready' : 'loading'} data-fit={fit ? 'fit' : 'actual'} {...(fit ? {} : { 'data-scroll-region': '', tabIndex: 0, 'aria-label': title + ' at its own size' })}
     style={{ margin: 0, padding: 12, flex: 1, minHeight: 0, height: '100%', display: 'flex', alignItems: middle ? 'center' : 'flex-start', justifyContent: fit ? 'center' : 'flex-start', overflow: fit ? 'hidden' : 'auto' }}>
     <img src={url} alt={title} onLoad={event => { const image = event.currentTarget, next = { width: image.naturalWidth, height: image.naturalHeight }; setNatural(next); onSize?.(next); }}
       style={{ flex: 'none', width: size?.width, height: size?.height, maxWidth: fit ? '100%' : 'none', visibility: natural ? 'visible' : 'hidden' }} />

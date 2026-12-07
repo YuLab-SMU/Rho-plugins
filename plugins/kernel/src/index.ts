@@ -1466,7 +1466,11 @@ export class KernelHost {
 const content = readSkillFile(new URL('../skills/kernel-session/SKILL.md', import.meta.url)).body;
 // What each view keeps in its props: the Notebook's form, and which value a value's view shows.
 const viewProps: Record<keyof typeof viewPresentations, Record<string, unknown>> = {
-  'rho.notebook': { form: { enum: ['notebook', 'console'] }, notebook: { type: 'string', pattern: notebookPattern } }, 'rho.sessions': {}, 'rho.variables': {}, 'rho.plots': {}, 'rho.flow': {}, 'rho.servers': {},
+  'rho.notebook': { form: { enum: ['notebook', 'console'] }, notebook: { type: 'string', pattern: notebookPattern } }, 'rho.sessions': {},
+  'rho.variables': { notebook: { type: 'string', pattern: notebookPattern } },
+  'rho.plots': { notebook: { type: 'string', pattern: notebookPattern } },
+  'rho.flow': { notebook: { type: 'string', pattern: notebookPattern } },
+  'rho.servers': {},
   'rho.object': { language: { enum: ['r', 'python'] }, name: { type: 'string', minLength: 1 }, notebook: { type: 'string', pattern: notebookPattern } },
 };
 export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.1', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',

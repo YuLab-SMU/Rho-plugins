@@ -192,11 +192,11 @@ function BoundTable({ view, projectId, client, selectable = true, active, render
     }).catch(() => { selection.current = null; setFailure('The shared selection could not be confirmed. Your picked rows are kept here.'); });
   }, [client, projectId, resource?.id, resource?.version, meta?.entityKey, meta?.namespace, view.id, selectable, selectionScope?.id]);
 
-  if (!resource) return <p style={{ padding: 12, fontSize: 12 }}>This view has no table.</p>;
+  if (!resource) return <p data-rho-view-state="empty" style={{ padding: 12, fontSize: 12 }}>This view has no table.</p>;
   const bar: CSSProperties = { display: 'flex', gap: 8, alignItems: 'center', padding: '6px 12px 8px', fontSize: 13, color: 'var(--text-muted, #5f6873)', flexWrap: 'wrap' };
   const control: CSSProperties = { font: 'inherit', fontSize: 13, minHeight: 30, border: '1px solid var(--border, #d6dae0)', borderRadius: 8, padding: '0 10px', maxWidth: '100%', minWidth: 0, background: 'var(--surface, #fff)', color: 'var(--text, #1f2328)' };
   const count = meta ? (filter ? `${meta.filtered.toLocaleString()} of ${meta.total.toLocaleString()} rows` : `${meta.total.toLocaleString()} rows`) : 'Reading rows…';
-  return <div ref={root} style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+  return <div ref={root} data-rho-view-state={!meta && !failure ? 'loading' : failure && !meta ? 'error' : 'ready'} style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
     <div style={bar} role="toolbar" aria-label="Table">
       {/* A table without a row key says so where its rows are counted, not as a standing sentence. */}
       <span title={meta && !meta.entityKey && selectable ? 'This table has no row key, so its rows cannot be selected.' : undefined}>{count}</span>

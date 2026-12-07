@@ -3,7 +3,7 @@
 // The selected rows show below the plot, and Ask carries them to the Agent. Marks an Agent pointed
 // to show with its note. The page that shows a figure supplies the client and, optionally, how to
 // name a principal and what Ask does.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { elementMarks, markName, markRow, parseMark, parseRecord, svgNamespace, svgSource, type Cell, type FigureRecord, type MarkRow } from './record.js';
 import { ensureFigureStyles } from './ui-styles.js';
 
@@ -37,7 +37,9 @@ export interface FigureProps {
 export const figureViewLimits = { tableRows: 50, tableColumns: 8, tipColumns: 6, brushPx: 4, cachedRecords: 12 };
 
 interface Loaded { record: FigureRecord; selections: FigureSelection[]; svg: SVGSVGElement }
-const records = new Map<string, Promise<{ record: FigureRecord; selections: FigureSelection[] }>>();
+type ResolvedView = { record: FigureRecord; selections: FigureSelection[] };
+const records = new Map<string, Promise<ResolvedView>>();
+const resolvedRecords = new Map<string, ResolvedView>();
 type Ref = { cellId?: string; plot?: number; path?: string; sha256?: string };
 const refOf = (cellId?: string, plot?: number, file?: FigureFile): Ref => file ? { path: file.path, sha256: file.sha256 } : { cellId, plot };
 const refKey = (ref: Ref) => ref.sha256 ? 'file:' + ref.sha256 : ref.cellId + ':' + ref.plot;
@@ -45,7 +47,13 @@ function readView(client: UiClient, projectId: string, ref: Ref) {
   const key = projectId + ':' + refKey(ref);
   let pending = records.get(key);
   if (!pending) {
-    pending = client.call('figure.read', { projectId, ...ref, form: 'view' }).then(v => ({ record: parseRecord(JSON.stringify(v.record)), selections: v.selections ?? [] }));
+    pending = client.call('figure.read', { projectId, ...ref, form: 'view' }).then(v => {
+      const resolved: ResolvedView = { record: parseRecord(JSON.stringify(v.record)), selections: v.selections ?? [] };
+      resolvedRecords.delete(key);
+      resolvedRecords.set(key, resolved);
+      while (resolvedRecords.size > figureViewLimits.cachedRecords) resolvedRecords.delete(resolvedRecords.keys().next().value!);
+      return resolved;
+    });
     records.set(key, pending); pending.catch(() => records.delete(key));
     while (records.size > figureViewLimits.cachedRecords) records.delete(records.keys().next().value!);
   }
@@ -130,9 +138,16 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
   ensureFigureStyles();
   const ref = useMemo(() => refOf(cellId, plot, file), [cellId, plot, file?.path, file?.sha256]); // eslint-disable-line react-hooks/exhaustive-deps
   const key = refKey(ref);
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const fullKey = projectId + ':' + key;
+  const cachedInit = () => {
+    const warm = resolvedRecords.get(fullKey);
+    if (!warm) return null;
+    try { return { record: warm.record, selections: warm.selections, svg: svgElement(warm.record.svg) }; } catch { return null; }
+  };
+  const [loaded, setLoaded] = useState<Loaded | null>(cachedInit);
   const [problem, setProblem] = useState('');
-  const [selections, setSelections] = useState<FigureSelection[]>([]);
+  const [fallbackOnly, setFallbackOnly] = useState(false);
+  const [selections, setSelections] = useState<FigureSelection[]>(() => resolvedRecords.get(fullKey)?.selections ?? []);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [from, setFrom] = useState<FigureSelection | null>(null);
   const [tip, setTip] = useState<{ x: number; y: number; rows: MarkRow[]; extra: number } | null>(null);
@@ -161,7 +176,9 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
   useEffect(() => {
     if (!near) return;
     let live = true; const asked = cursor;
-    setLoaded(null); setProblem(''); setSelected(new Set()); setFrom(null); seen.current = null;
+    const warm = cachedInit();
+    if (warm) { setLoaded(warm); setSelections(warm.selections); setProblem(''); setSelected(new Set()); setFrom(null); seen.current = null; return; }
+    setLoaded(null); setProblem(''); setFallbackOnly(false); setSelected(new Set()); setFrom(null); seen.current = null;
     readView(client, projectId, ref).then(v => {
       if (!live) return;
       missedAt.current = undefined;
@@ -170,7 +187,10 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     }, e => {
       if (!live) return;
       // Events that arrived while it was asked are already past: ask again now.
-      if (ref.sha256 && e?.error?.kind === 'not_found' && !e?.error?.details?.saved) { if (asked !== undefined && latest.current !== asked) setAttempt(a => a + 1); else missedAt.current = asked; }
+      if (ref.sha256 && e?.error?.kind === 'not_found' && !e?.error?.details?.saved) {
+        if (asked !== undefined && latest.current !== asked) setAttempt(a => a + 1);
+        else { missedAt.current = asked; setFallbackOnly(true); }
+      }
       else setProblem(e?.error?.message ?? e?.message ?? 'The figure could not be read.');
     });
     return () => { live = false; };
@@ -198,7 +218,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
   }, [loaded]);
   const byElement = useMemo(() => new Map(elements.map(e => [e.el, e.marks])), [elements]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!loaded || !host.current) return;
     host.current.replaceChildren(loaded.svg);
     loaded.svg.setAttribute('aria-label', label);
@@ -220,7 +240,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     for (const { el, marks } of elements) el.classList.toggle('fig-on', marks.some(m => selected.has(m)));
   }, [elements, selected]);
 
-  if (problem || !loaded) return <figure ref={waiting} className={'fig' + (fit ? ' fit' : '')}>
+  if (problem || !loaded) return <figure ref={waiting} className={'fig' + (fit ? ' fit' : '')} data-rho-figure-state={problem ? 'error' : fallbackOnly ? 'empty' : 'loading'}>
     {fallback}
     {problem && <p className="fig-note">The plot shows as a picture: {problem}</p>}
   </figure>;
@@ -291,7 +311,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
   // labels that name other rows than the values beside them.
   const notes = [...record.problems, ...new Set(record.figure.layers.flatMap(l => l.notes ?? []))];
   const agentShown = !!from && !(author?.(from.by).mine ?? false);
-  return <figure className={'fig' + (fit ? ' fit' : '')} style={fit || !width ? undefined : { maxWidth: Math.round(width / 2) }}
+  return <figure className={'fig' + (fit ? ' fit' : '')} data-rho-figure-state="ready" style={fit || !width ? undefined : { maxWidth: Math.round(width / 2) }}
     onKeyDown={event => { if (event.key === 'Escape' && selected.size) { event.stopPropagation(); setSelected(new Set()); setFrom(null); } }}>
     {agentMarks.length > 0 && <div className="fig-marks" role="group" aria-label="Marks the Agent pointed to">
       {agentMarks.slice(0, 4).map(s => <button key={s.selectionId} type="button" className="fig-mark-chip" aria-pressed={from?.selectionId === s.selectionId}

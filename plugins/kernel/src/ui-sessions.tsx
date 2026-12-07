@@ -31,8 +31,8 @@ export function SessionsPane({ client, snapshot, onCell, notebooks }: { client: 
   const [now, setNow] = useState(Date.now());
   const busy = (read?.sessions ?? []).some(s => s.state === 'busy' || s.state === 'starting');
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), busy ? 1000 : 30000); return () => clearInterval(t); }, [busy]);
-  if (off) return <div className="nb-pane nb-procs"><p className="nb-empty-line">{problem}</p></div>;
-  if (!read) return <div className="nb-pane nb-procs"><p className="nb-empty-line">{problem || 'Reading the live sessions…'}</p></div>;
+  if (off) return <div className="nb-pane nb-procs" data-rho-view-state="error"><p className="nb-empty-line">{problem}</p></div>;
+  if (!read) return <div className="nb-pane nb-procs" data-rho-view-state="loading"><p className="nb-empty-line">{problem || 'Reading the live sessions…'}</p></div>;
   const cells = read.cells, several = books.length > 1;
   const named = (book: string | null) => notebookName(book, notebooks);
   const of = (book: string | null) => several ? ' of ' + named(book) : '';
@@ -135,7 +135,7 @@ export function SessionsPane({ client, snapshot, onCell, notebooks }: { client: 
         : <p className="nb-proc-off">{session ? `Ended at ${clock(Date.parse(session.endedAt!))}: ${endedHow(session, who)}. ` : ''}The next {languageName[language]} cell{several ? ' in ' + named(book) : ''} starts a session{places?.places.length ? '' : ' on this machine'}.{where}</p>}
     </section>;
   };
-  return <div className="nb-pane nb-procs">
+  return <div className="nb-pane nb-procs" data-rho-view-state="ready">
     {problem && <p className="inline-error" role="alert">{problem}</p>}
     {askProblem && <p className="inline-error" role="alert">{askProblem}</p>}
     {books.map(book => {
