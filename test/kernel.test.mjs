@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { KernelHost, kernelLimits } from '@rho-workspace/plugin-kernel';
+import { KernelHost, kernelLimits, inspectKernelLeases, stopDetachedKernelLease } from '@rho-workspace/plugin-kernel';
 
 const rscript = process.env.RHO_RSCRIPT ?? 'Rscript';
 async function project() { return fs.mkdtemp(path.join(tmpdir(), 'rho-kernel-')); }
@@ -1076,4 +1076,88 @@ test('runtime I/O observation records dynamically constructed reads and writes w
     pyStatic.observedFiles.filter(f => !f.path.endsWith('/')).sort((a, b) => a.path.localeCompare(b.path)),
     [{ path: 'data/raw/counts.csv', how: 'read' }, { path: 'out/py_dynamic.csv', how: 'wrote' }],
   );
+});
+
+test('cold lease inspection, onProcessChange, orderly detached stop and ephemeral owner-state auto-exit work without leaking sockets', { timeout: 60000 }, async () => {
+  assert.equal(kernelLimits.idleDetachMs, 24 * 3600 * 1000, 'default idle detach budget is 24 hours');
+  const root = await project();
+  const stateDir = await fs.mkdtemp(path.join(tmpdir(), 'rho-kernel-owner-state-'));
+  const events = [];
+  const host = new KernelHost(root, {
+    rscript,
+    keepSessions: true,
+    ownerStateDir: stateDir,
+    ephemeralOwnerState: true,
+    onProcessChange: ev => { events.push(ev); },
+  });
+  let detachedLease;
+  try {
+    const r = await host.run({ language: 'r', code: 'x <- 41 + 1', changeId: 'l1', by: 'browser:local', waitMs: 30000 });
+    assert.equal(r.cell.state, 'done');
+    const attached = await inspectKernelLeases(root);
+    assert.equal(attached.length, 1);
+    assert.equal(attached[0].language, 'r');
+    assert.equal(attached[0].ownerStateDir, stateDir);
+    assert.equal(attached[0].ephemeralOwnerState, true);
+    assert.equal(attached[0].detachedAt, null);
+    assert.equal(attached[0].supervisorAlive, true);
+    assert.equal(attached[0].runnerAlive, true);
+    assert.equal('token' in attached[0], false, 'cold lease inspection never exposes authentication tokens');
+    assert.equal(events.some(e => e.action === 'register' && e.detached === false && e.supervisorPid === attached[0].supervisorPid), true);
+
+    // Detach on host close: lease records detachedAt and onProcessChange records detached=true.
+    await host.close({ detach: true });
+    let afterDetach;
+    for (let i = 0; i < 40; i++) {
+      afterDetach = await inspectKernelLeases(root);
+      if (afterDetach[0]?.detachedAt) break;
+      await new Promise(res => setTimeout(res, 50));
+    }
+    assert.equal(afterDetach.length, 1);
+    assert.ok(afterDetach[0].detachedAt, 'lease records detachedAt once host disconnects');
+    assert.equal(events.some(e => e.action === 'register' && e.detached === true), true);
+    detachedLease = afterDetach[0];
+
+    // Explicit orderly stop via lease file terminates supervisor + runner and removes lease + Unix socket.
+    const stopped = await stopDetachedKernelLease(detachedLease.leaseFile);
+    assert.equal(stopped.stopped, true);
+    assert.equal(stopped.method, 'socket');
+    assert.equal(stopped.cleaned, true);
+    assert.deepEqual(await inspectKernelLeases(root), []);
+    if (process.platform !== 'win32') {
+      assert.equal(await fs.access(detachedLease.socketPath).then(() => true, () => false), false, 'Unix socket cleaned up');
+    }
+    detachedLease = null;
+
+    // Start a second supervised session tied to an ephemeral ownerStateDir, detach it,
+    // then remove ownerStateDir: supervisor detects deletion and exits cleanly.
+    const host2 = new KernelHost(root, {
+      rscript,
+      keepSessions: true,
+      ownerStateDir: stateDir,
+      ephemeralOwnerState: true,
+    });
+    const r2 = await host2.run({ language: 'r', code: 'y <- 99', changeId: 'l2', by: 'browser:local', waitMs: 30000 });
+    assert.equal(r2.cell.state, 'done');
+    await host2.close({ detach: true });
+    const [eph] = await inspectKernelLeases(root);
+    assert.ok(eph && eph.supervisorAlive);
+    detachedLease = eph;
+    await fs.rm(stateDir, { recursive: true, force: true });
+    let gone = false;
+    for (let i = 0; i < 80; i++) {
+      const remaining = await inspectKernelLeases(root);
+      if (remaining.length === 0) { gone = true; break; }
+      await new Promise(res => setTimeout(res, 100));
+    }
+    assert.equal(gone, true, 'ephemeral detached supervisor exits automatically once its owner state directory is removed');
+    if (process.platform !== 'win32') {
+      assert.equal(await fs.access(eph.socketPath).then(() => true, () => false), false, 'ephemeral Unix socket cleaned up');
+    }
+    detachedLease = null;
+  } finally {
+    if (detachedLease) await stopDetachedKernelLease(detachedLease.leaseFile).catch(() => {});
+    await fs.rm(stateDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(root, { recursive: true, force: true }).catch(() => {});
+  }
 });

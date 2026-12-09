@@ -1,7 +1,7 @@
 // A resident local wrapper that holds one R or Python runner across restarts of Rho. It keeps the
 // runner's standard streams and answers on a local socket authenticated by a random token, buffers
-// recent events while Rho is away, and ends the runner when told to, when its lease file is
-// removed while detached, or after idleDetachMs without a client.
+// recent events while Rho is away, and ends the runner when told to, when its lease file, project
+// folder or ephemeral owner state is removed while detached, or after idleDetachMs without a client.
 import { spawn } from 'node:child_process';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -15,10 +15,13 @@ try { fs.unlinkSync(configPath); } catch {}
 
 const {
   sessionId, token, socketPath, leaseFile, program, args, cwd, env,
-  windowsR, maxBufferBytes = 2 * 1024 * 1024, idleDetachMs = 7 * 24 * 3600 * 1000,
+  windowsR, language = null, notebook = null, projectRoot = cwd,
+  ownerStateDir = null, ephemeralOwnerState = false,
+  maxBufferBytes = 2 * 1024 * 1024, idleDetachMs = 24 * 3600 * 1000,
 } = config;
 const tokenBuf = Buffer.from(String(token), 'utf8');
 const ownGroup = process.platform === 'win32' ? { windowsHide: true } : { detached: true };
+const startedAt = new Date().toISOString();
 
 let answerServer = null;
 let rPipeName = '';
@@ -33,6 +36,31 @@ let bufferedBytes = 0;
 let activeClient = null;
 let childExited = null;
 let detachTimer = null;
+let terminating = false;
+let cleanedUp = false;
+
+function writeLease(detachedAt) {
+  try {
+    fs.mkdirSync(path.dirname(leaseFile), { recursive: true, mode: 0o700 });
+    const tmp = `${leaseFile}.${process.pid}.tmp`;
+    const payload = {
+      sessionId,
+      supervisorPid: process.pid,
+      pid: child?.pid ?? null,
+      socketPath,
+      token,
+      startedAt,
+      ...(language ? { language } : {}),
+      ...(notebook ? { notebook } : {}),
+      ...(projectRoot ? { projectRoot } : {}),
+      ...(ownerStateDir ? { ownerStateDir } : {}),
+      ...(ephemeralOwnerState ? { ephemeralOwnerState: true } : {}),
+      detachedAt,
+    };
+    fs.writeFileSync(tmp, JSON.stringify(payload), { mode: 0o600 });
+    fs.renameSync(tmp, leaseFile);
+  } catch {}
+}
 
 function pushEvent(stream, data) {
   const entry = { seq: ++seqCounter, stream, data };
@@ -55,7 +83,13 @@ function armDetachTimer() {
 }
 
 function terminateChild() {
-  if (!child || childExited) return;
+  if (terminating) return;
+  terminating = true;
+  clearTimeout(detachTimer);
+  if (!child || childExited) {
+    cleanupAndExit();
+    return;
+  }
   try { child.stdin.end(); } catch {}
   try {
     if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGTERM');
@@ -71,11 +105,17 @@ function terminateChild() {
 }
 
 function cleanupAndExit() {
+  if (cleanedUp) return;
+  cleanedUp = true;
   try { fs.unlinkSync(leaseFile); } catch {}
   if (process.platform !== 'win32') { try { fs.unlinkSync(socketPath); } catch {} }
   try { server.close(); } catch {}
   try { answerServer?.close(); } catch {}
   process.exit(0);
+}
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, () => terminateChild());
 }
 
 let child = null;
@@ -104,6 +144,7 @@ function startChild() {
     childExited = { code, signal };
     pushEvent('exit', { code, signal });
     try { fs.unlinkSync(leaseFile); } catch {}
+    if (terminating && !activeClient) { cleanupAndExit(); return; }
     // Give an attached or reconnecting client a brief moment to read the exit event.
     setTimeout(() => cleanupAndExit(), activeClient ? 250 : 1500).unref?.();
   });
@@ -134,6 +175,7 @@ const server = net.createServer(socket => {
           try { activeClient.destroy(); } catch {}
         }
         activeClient = socket;
+        if (!terminating && fs.existsSync(leaseFile)) writeLease(null);
         const fromSeq = Number.isInteger(msg.fromSeq) ? msg.fromSeq : 0;
         socket.write(JSON.stringify({ seq: 0, stream: 'attached', pid: child?.pid ?? null }) + '\n');
         for (const item of seqEvents) {
@@ -158,16 +200,23 @@ const server = net.createServer(socket => {
     clearTimeout(authTimer);
     if (activeClient === socket) {
       activeClient = null;
-      if (childExited) cleanupAndExit();
-      else armDetachTimer();
+      if (childExited || terminating) cleanupAndExit();
+      else {
+        if (fs.existsSync(leaseFile)) writeLease(new Date().toISOString());
+        armDetachTimer();
+      }
     }
   });
   socket.on('error', () => {});
 });
 
-// Watch lease file while detached: if the project or its .rho state was deleted, stop cleanly.
+// Watch lease file, project folder, and ephemeral owner state while detached:
+// if any of them was deleted, stop the supervised runner and remove its socket cleanly.
 const watchTimer = setInterval(() => {
-  if (!activeClient && !childExited && !fs.existsSync(leaseFile)) terminateChild();
+  if (activeClient || childExited || terminating) return;
+  if (!fs.existsSync(leaseFile)) { terminateChild(); return; }
+  if (projectRoot && !fs.existsSync(projectRoot)) { terminateChild(); return; }
+  if (ephemeralOwnerState && ownerStateDir && !fs.existsSync(ownerStateDir)) { terminateChild(); return; }
 }, 2000);
 watchTimer.unref?.();
 
@@ -182,13 +231,7 @@ async function main() {
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
   if (process.platform !== 'win32') { try { fs.chmodSync(socketPath, 0o600); } catch {} }
   startChild();
-  fs.mkdirSync(path.dirname(leaseFile), { recursive: true, mode: 0o700 });
-  const tmp = `${leaseFile}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({
-    sessionId, supervisorPid: process.pid, pid: child.pid ?? null,
-    socketPath, token, startedAt: new Date().toISOString(),
-  }), { mode: 0o600 });
-  fs.renameSync(tmp, leaseFile);
+  writeLease(startedAt);
   armDetachTimer();
 }
 

@@ -149,13 +149,60 @@ export const kernelLimits = { maxCells: 500, maxSessions: 8, maxQueued: 16, maxC
   // Checkpoints and resident local supervision: automatic checkpoints on stop stay within
   // checkpointAutoBytes (and checkpointAutoObjectBytes per value) and checkpointAutoTimeoutMs so
   // stopping never stalls on a multi-gigabyte matrix; explicit kernel.checkpoint calls allow up to
-  // checkpointManualBytes and checkpointManualTimeoutMs. Detached local supervisors end after
-  // idleDetachMs without an attached host.
+  // checkpointManualBytes and checkpointManualTimeoutMs. Protected resource for detached local
+  // supervisors: host processes, memory and local sockets; detached supervisors without an attached
+  // host end after idleDetachMs (default 24 hours, configurable via limits) and clean up their
+  // lease and socket files.
   checkpointAutoBytes: 512 * 1024 * 1024, checkpointAutoObjectBytes: 256 * 1024 * 1024, checkpointManualBytes: 4 * 1024 * 1024 * 1024, checkpointManualObjectBytes: 2 * 1024 * 1024 * 1024,
-  checkpointAutoTimeoutMs: 10000, checkpointManualTimeoutMs: 60000, checkpointRestoreTimeoutMs: 30000, idleDetachMs: 7 * 24 * 3600 * 1000 };
+  checkpointAutoTimeoutMs: 10000, checkpointManualTimeoutMs: 60000, checkpointRestoreTimeoutMs: 30000, idleDetachMs: 24 * 3600 * 1000 };
 export type KernelLimits = typeof kernelLimits;
 
-interface LeaseFile { sessionId: string; supervisorPid: number; pid: number | null; socketPath: string; token: string; startedAt: string }
+interface LeaseFile {
+  sessionId: string;
+  supervisorPid: number;
+  pid: number | null;
+  socketPath: string;
+  token: string;
+  startedAt: string;
+  language?: Language;
+  notebook?: string;
+  projectRoot?: string;
+  ownerStateDir?: string;
+  ephemeralOwnerState?: boolean;
+  detachedAt?: string | null;
+}
+
+export interface KernelLeaseSummary {
+  sessionId: string;
+  supervisorPid: number;
+  pid: number | null;
+  socketPath: string;
+  startedAt: string;
+  leaseFile: string;
+  projectRoot: string;
+  language?: Language;
+  notebook?: string;
+  ownerStateDir?: string;
+  ephemeralOwnerState?: boolean;
+  detachedAt?: string | null;
+  supervisorAlive: boolean;
+  runnerAlive: boolean;
+}
+
+export interface KernelProcessEvent {
+  action: 'register' | 'unregister';
+  sessionId: string;
+  language: Language;
+  notebook?: string;
+  root: string;
+  pid: number | null;
+  supervisorPid?: number;
+  leaseFile?: string;
+  socketPath?: string;
+  startedAt: string;
+  detached?: boolean;
+}
+
 interface Live {
   // The program a local session was started with when the project named one (null: the default),
   // and the project folder it runs in.
@@ -166,7 +213,7 @@ interface Live {
   // A session on a server runs under ssh: its process there has the id it reported. A supervised
   // local session runs under supervisor.mjs and reaches this host over a private local socket.
   record: SessionRecord; child: ChildProcess | null;
-  supervised?: { socket: net.Socket; leaseFile: string; seq: number };
+  supervised?: { socket: net.Socket; leaseFile: string; socketPath: string; supervisorPid: number; seq: number };
   detaching?: boolean; processExited: boolean;
   pendingRestore: CheckpointRecord | null;
   place: Place | null; remotePid: number | null; answers: string; early: string; order: Promise<void>; queue: CellRecord[]; current: CellRecord | null; stopping: boolean; timer?: NodeJS.Timeout;
@@ -244,8 +291,138 @@ function supervisorSocketPath() {
 }
 const processExists = (pid: number | null | undefined) => {
   if (!pid || pid <= 1) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+  try {
+    process.kill(pid, 0);
+    if (process.platform === 'linux') {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      if (/\)\s+Z(?:\s|$)/.test(stat)) return false;
+    }
+    return true;
+  } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
 };
+
+function isKernelSupervisorSocket(socketPath: string): boolean {
+  return process.platform !== 'win32' && path.basename(socketPath).startsWith('rho-ks-') && socketPath.endsWith('.sock');
+}
+
+// Cold, read-only inspection of local kernel lease files under one project folder.
+// Never creates directories, starts sessions, or returns lease authentication tokens.
+export async function inspectKernelLeases(projectRoot: string): Promise<KernelLeaseSummary[]> {
+  const resolvedRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+  const leasesDir = path.join(resolvedRoot, '.rho', 'plugins', 'kernel', 'leases');
+  const names = (await fs.readdir(leasesDir).catch(() => [] as string[]))
+    .filter(name => name.endsWith('.json') && !name.endsWith('.cfg.json'));
+  const summaries: KernelLeaseSummary[] = [];
+  for (const name of names) {
+    const leaseFile = path.join(leasesDir, name);
+    const lease = await readJson<LeaseFile | null>(leaseFile, null);
+    if (!lease || typeof lease.sessionId !== 'string' || !Number.isInteger(lease.supervisorPid) || typeof lease.socketPath !== 'string') continue;
+    summaries.push({
+      sessionId: lease.sessionId,
+      supervisorPid: lease.supervisorPid,
+      pid: typeof lease.pid === 'number' && Number.isInteger(lease.pid) ? lease.pid : null,
+      socketPath: lease.socketPath,
+      startedAt: typeof lease.startedAt === 'string' ? lease.startedAt : '',
+      leaseFile,
+      projectRoot: typeof lease.projectRoot === 'string' && lease.projectRoot ? lease.projectRoot : resolvedRoot,
+      ...(lease.language === 'r' || lease.language === 'python' ? { language: lease.language } : {}),
+      ...(typeof lease.notebook === 'string' && lease.notebook ? { notebook: lease.notebook } : {}),
+      ...(typeof lease.ownerStateDir === 'string' && lease.ownerStateDir ? { ownerStateDir: lease.ownerStateDir } : {}),
+      ...(lease.ephemeralOwnerState ? { ephemeralOwnerState: true } : {}),
+      ...(lease.detachedAt !== undefined ? { detachedAt: lease.detachedAt } : {}),
+      supervisorAlive: processExists(lease.supervisorPid),
+      runnerAlive: processExists(lease.pid),
+    });
+  }
+  return summaries;
+}
+
+// Orderly stop of a detached local kernel supervisor identified by its lease file:
+// prefers authenticated socket `stop`, falls back to signaling supervisor + runner group,
+// and cleans up the lease file and Unix socket once exited.
+export async function stopDetachedKernelLease(
+  leaseFile: string,
+  options: { timeoutMs?: number } = {},
+): Promise<{ stopped: boolean; method: 'socket' | 'signal' | 'already-exited'; cleaned: boolean; pid: number | null; supervisorPid: number | null }> {
+  const timeoutMs = options.timeoutMs ?? 4500;
+  const lease = await readJson<LeaseFile | null>(leaseFile, null);
+  if (!lease || !Number.isInteger(lease.supervisorPid)) {
+    return { stopped: true, method: 'already-exited', cleaned: false, pid: null, supervisorPid: null };
+  }
+  const supervisorPid = lease.supervisorPid;
+  const pid = typeof lease.pid === 'number' && Number.isInteger(lease.pid) ? lease.pid : null;
+  const cleanupFiles = async () => {
+    await fs.rm(leaseFile, { force: true }).catch(() => {});
+    if (typeof lease.socketPath === 'string' && isKernelSupervisorSocket(lease.socketPath)) {
+      await fs.rm(lease.socketPath, { force: true }).catch(() => {});
+    }
+  };
+  const waitGone = async (ms: number) => {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      if (!processExists(supervisorPid) && !processExists(pid)) return true;
+      await new Promise(r => setTimeout(r, 50));
+    }
+    return !processExists(supervisorPid) && !processExists(pid);
+  };
+  if (!processExists(supervisorPid) && !processExists(pid)) {
+    await cleanupFiles();
+    return { stopped: true, method: 'already-exited', cleaned: true, pid, supervisorPid };
+  }
+
+  let sentSocketStop = false;
+  if (typeof lease.socketPath === 'string' && typeof lease.token === 'string' && lease.token) {
+    sentSocketStop = await new Promise<boolean>(resolve => {
+      let done = false;
+      const finish = (ok: boolean) => { if (!done) { done = true; clearTimeout(timer); try { socket.destroy(); } catch {} resolve(ok); } };
+      const socket = net.createConnection(lease.socketPath);
+      socket.setEncoding('utf8');
+      const timer = setTimeout(() => finish(false), Math.min(1500, timeoutMs));
+      let buf = '';
+      socket.once('connect', () => {
+        socket.write(JSON.stringify({ auth: lease.token, fromSeq: 2147483647 }) + '\n');
+      });
+      socket.on('data', chunk => {
+        buf += chunk;
+        const nl = buf.indexOf('\n');
+        if (nl < 0) return;
+        const first = buf.slice(0, nl);
+        try {
+          const msg = JSON.parse(first);
+          if (msg?.stream === 'attached') {
+            socket.write(JSON.stringify({ op: 'stop' }) + '\n', () => finish(true));
+            return;
+          }
+        } catch {}
+        finish(false);
+      });
+      socket.once('error', () => finish(false));
+      socket.once('close', () => finish(false));
+    });
+  }
+  if (sentSocketStop && await waitGone(timeoutMs)) {
+    await cleanupFiles();
+    return { stopped: true, method: 'socket', cleaned: true, pid, supervisorPid };
+  }
+
+  const signalPid = (target: number | null, sig: NodeJS.Signals, group = false) => {
+    if (!target || target <= 1 || !processExists(target)) return;
+    try {
+      if (group && process.platform !== 'win32') process.kill(-target, sig);
+      else process.kill(target, sig);
+    } catch {}
+  };
+  signalPid(supervisorPid, 'SIGTERM', false);
+  signalPid(pid, 'SIGTERM', true);
+  if (!await waitGone(2500)) {
+    signalPid(pid, 'SIGKILL', true);
+    signalPid(supervisorPid, 'SIGKILL', false);
+    await waitGone(500);
+  }
+  const stopped = !processExists(supervisorPid) && !processExists(pid);
+  if (stopped) await cleanupFiles();
+  return { stopped, method: 'signal', cleaned: stopped, pid, supervisorPid };
+}
 // A path within a place's folder: relative, without parent steps (an empty one is the folder).
 const within = (relative: string, folder: boolean) => typeof relative === 'string' && relative.length <= 1024 && (folder || relative.length > 0) && !relative.startsWith('/') && !/[\0\n]/.test(relative) && !relative.split('/').includes('..');
 const ended = (state: CellRecord['state']) => !['queued', 'running'].includes(state);
@@ -288,10 +465,18 @@ export class KernelHost {
   // extensions.r and extensions.python: files a local session loads to describe what its plots draw
   // (the figures plugin's). A session on a server has none: its plots stay pictures.
   // keepSessions keeps local sessions alive under supervisor.mjs across Rho restarts and reattaches.
-  constructor(private root: string, private options: { limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; serverctl?: string; keepSessions?: boolean; onChange?: () => void; extensions?: { r?: string[]; python?: string[] } } = {}) {
+  constructor(private root: string, private options: { limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] } } = {}) {
     this.ssh = new Ssh(options.ssh ?? 'ssh');
     const limits = this.limits;
     this.serverctl = new Serverctl(options.serverctl ?? 'serverctl', { reuseS: 60, sessionS: limits.serverctlSessionS, readMs: limits.serverctlReadMs, skillBytes: limits.serverSkillBytes });
+  }
+  private notifyProcess(event: KernelProcessEvent) {
+    try {
+      const pending = this.options.onProcessChange?.(event);
+      if (pending && typeof (pending as Promise<void>).catch === 'function') {
+        void (pending as Promise<void>).catch(() => {});
+      }
+    } catch {}
   }
   // A program named for a session: one in a folder of the project, such as the python of a
   // virtual environment made there (.venv/bin/python, on Windows .venv/Scripts/python.exe). Its
@@ -351,10 +536,15 @@ export class KernelHost {
     for (const s of state.sessions) if (s.state !== 'ended') {
       const leaseFile = path.join(folder, 'leases', `${s.sessionId}.json`);
       const lease = !s.place ? await readJson<LeaseFile | null>(leaseFile, null) : null;
-      if (lease && processExists(lease.pid) && await this.reattachSupervised(s, state.cells, root, lease, leaseFile, this.supervisorSeqs[s.sessionId] ?? 0)) {
+      if (lease && (processExists(lease.supervisorPid) || processExists(lease.pid)) && await this.reattachSupervised(s, state.cells, root, lease, leaseFile, this.supervisorSeqs[s.sessionId] ?? 0)) {
         continue;
       }
-      if (lease) await fs.rm(leaseFile, { force: true }).catch(() => {});
+      if (lease) {
+        await fs.rm(leaseFile, { force: true }).catch(() => {});
+        if (!processExists(lease.supervisorPid) && typeof lease.socketPath === 'string' && isKernelSupervisorSocket(lease.socketPath)) {
+          await fs.rm(lease.socketPath, { force: true }).catch(() => {});
+        }
+      }
       delete this.supervisorSeqs[s.sessionId];
       const saved = this.checkpointOf(s.language, s.notebook);
       Object.assign(s, { state: 'ended', endedAt: s.endedAt ?? now(), ending: 'rho-closed', variables: [], variablesOmitted: 0,
@@ -555,12 +745,18 @@ export class KernelHost {
     const startedProg = record.program && !path.isAbsolute(record.program) ? path.resolve(root, record.program) : record.program ?? null;
     const live: Live = {
       started: startedProg, root, ended: endedPromise, settle, readySettled, resolveReady,
-      record, child: null, supervised: { socket: connected.socket, leaseFile, seq: fromSeq }, processExited: false, pendingRestore: null,
+      record, child: null, supervised: { socket: connected.socket, leaseFile, socketPath: lease.socketPath, supervisorPid: lease.supervisorPid, seq: fromSeq }, processExited: false, pendingRestore: null,
       place: null, remotePid: null, answers: '', early: '', order: Promise.resolve(), queue: queued, current, stopping: false,
       printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks, forkGone: null,
     };
     record.pid = connected.pid ?? record.pid;
     this.live.set(slot(record.language, record.notebook), live);
+    this.notifyProcess({
+      action: 'register', sessionId: record.sessionId, language: record.language,
+      ...(record.notebook ? { notebook: record.notebook } : {}),
+      root, pid: record.pid, supervisorPid: lease.supervisorPid,
+      leaseFile, socketPath: lease.socketPath, startedAt: lease.startedAt, detached: false,
+    });
     this.wireSupervisorStreams(live, connected.socket, record.program ?? (record.language === 'r' ? 'Rscript' : 'python3'));
     for (const chunk of connected.initialLines) connected.socket.emit('data', chunk);
     if (record.state === 'idle' && queued.length) void this.pump(live);
@@ -626,7 +822,13 @@ export class KernelHost {
       const socketPath = supervisorSocketPath();
       const token = randomBytes(24).toString('hex');
       const cfgFile = path.join(leasesDir, `${record.sessionId}.cfg.json`);
-      await atomicJson(cfgFile, { sessionId: record.sessionId, token, socketPath, leaseFile, program, args: [runners[language], root], cwd: root, env: childEnv, windowsR: windows && language === 'r', idleDetachMs: this.limits.idleDetachMs });
+      await atomicJson(cfgFile, {
+        sessionId: record.sessionId, token, socketPath, leaseFile, program, args: [runners[language], root], cwd: root, env: childEnv,
+        windowsR: windows && language === 'r', language, ...(notebook ? { notebook } : {}), projectRoot: root,
+        ...(this.options.ownerStateDir ? { ownerStateDir: this.options.ownerStateDir } : {}),
+        ...(this.options.ephemeralOwnerState ? { ephemeralOwnerState: true } : {}),
+        idleDetachMs: this.limits.idleDetachMs,
+      });
       const sup = spawn(process.execPath, [supervisorRunner, cfgFile], { cwd: root, detached: true, windowsHide: true, stdio: 'ignore' });
       sup.unref();
       let lease: LeaseFile | null = null;
@@ -635,7 +837,7 @@ export class KernelHost {
         if (!lease) await new Promise(r => setTimeout(r, 20));
       }
       const connected = lease ? await this.connectSupervisor(lease, 0, 3000) : null;
-      const live: Live = { started: selected, root, ended, settle, readySettled, resolveReady, record, child: null, ...(connected && lease ? { supervised: { socket: connected.socket, leaseFile, seq: 0 } } : {}), processExited: !connected, pendingRestore, place: null, remotePid: null, answers: '', early: '', order: Promise.resolve(), queue: [], current: null, stopping: false, printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks, forkGone: null };
+      const live: Live = { started: selected, root, ended, settle, readySettled, resolveReady, record, child: null, ...(connected && lease ? { supervised: { socket: connected.socket, leaseFile, socketPath: lease.socketPath, supervisorPid: lease.supervisorPid, seq: 0 } } : {}), processExited: !connected, pendingRestore, place: null, remotePid: null, answers: '', early: '', order: Promise.resolve(), queue: [], current: null, stopping: false, printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks, forkGone: null };
       this.live.set(slot(language, notebook), live);
       if (!connected) {
         await fs.rm(cfgFile, { force: true }).catch(() => {});
@@ -646,6 +848,12 @@ export class KernelHost {
         return live;
       }
       record.pid = connected.pid ?? lease!.pid ?? null;
+      this.notifyProcess({
+        action: 'register', sessionId: record.sessionId, language,
+        ...(notebook ? { notebook } : {}),
+        root, pid: record.pid, supervisorPid: lease!.supervisorPid,
+        leaseFile, socketPath: lease!.socketPath, startedAt: lease!.startedAt, detached: false,
+      });
       live.timer = setTimeout(() => { if (record.state === 'starting') { record.problem = `The session did not start within ${Math.round(this.limits.startTimeoutMs / 1000)} s.`; this.stopSupervisor(live); this.signal(live, 'SIGKILL'); } }, this.limits.startTimeoutMs);
       this.wireSupervisorStreams(live, connected.socket, program);
       for (const chunk of connected.initialLines) connected.socket.emit('data', chunk);
@@ -930,6 +1138,14 @@ export class KernelHost {
     }
     for (const cell of live.queue) { Object.assign(cell, { state: 'not-run', endedAt: now(), problem: record.version === null ? record.problem ?? 'The session did not start.' : 'The session ended before this cell ran.' }); this.finish(cell); }
     if (this.live.get(slot(record.language, record.notebook)) === live) this.live.delete(slot(record.language, record.notebook));
+    if (live.supervised) {
+      this.notifyProcess({
+        action: 'unregister', sessionId: record.sessionId, language: record.language,
+        ...(record.notebook ? { notebook: record.notebook } : {}),
+        root: live.root, pid: record.pid, supervisorPid: live.supervised.supervisorPid,
+        leaseFile: live.supervised.leaseFile, socketPath: live.supervised.socketPath, startedAt: record.startedAt,
+      });
+    }
     live.settle();
     this.changed();
   }
@@ -1410,6 +1626,13 @@ export class KernelHost {
         this.ackSupervisor(live);
         live.supervised.socket.removeAllListeners('data');
         live.supervised.socket.end();
+        this.notifyProcess({
+          action: 'register', sessionId: live.record.sessionId, language: live.record.language,
+          ...(live.record.notebook ? { notebook: live.record.notebook } : {}),
+          root: live.root, pid: live.record.pid, supervisorPid: live.supervised.supervisorPid,
+          leaseFile: live.supervised.leaseFile, socketPath: live.supervised.socketPath,
+          startedAt: live.record.startedAt, detached: true,
+        });
         live.resolveReady();
         live.settle();
       } else {
@@ -1454,6 +1677,13 @@ export class KernelHost {
         delete this.supervisorSeqs[live.record.sessionId];
         void fs.rm(live.supervised.leaseFile, { force: true }).catch(() => {});
         live.supervised.socket.removeAllListeners('data');
+        this.notifyProcess({
+          action: 'unregister', sessionId: live.record.sessionId, language: live.record.language,
+          ...(live.record.notebook ? { notebook: live.record.notebook } : {}),
+          root: live.root, pid: live.record.pid, supervisorPid: live.supervised.supervisorPid,
+          leaseFile: live.supervised.leaseFile, socketPath: live.supervised.socketPath,
+          startedAt: live.record.startedAt,
+        });
       }
       live.answering?.removeAllListeners('data'); live.answering?.destroy(); live.pipe?.close();
       live.resolveReady();
