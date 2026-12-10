@@ -38,6 +38,19 @@
    "source": "lobehub"
   },
   {
+   "id": "antigravity",
+   "name": "Antigravity",
+   "maker": "Google",
+   "agent": true,
+   "icon": "icons/antigravity-color.svg",
+   "ink": false,
+   "aliases": [
+    "antigravity",
+    "agy"
+   ],
+   "source": "lobehub"
+  },
+  {
    "id": "opencode",
    "name": "OpenCode",
    "maker": "OpenCode",

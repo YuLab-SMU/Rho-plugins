@@ -23,7 +23,7 @@ export function ExternalConversation({ session, read, renderText, renderResult, 
     catch (error) { setProblem(error instanceof Error ? error.message : 'Could not read earlier messages.'); }
   }
   return <div className="external-conversation" ref={root}>
-    <p className="external-input-owner">Read only · Continue in {session.producer === 'dsh' ? 'DeepSeek Harness' : session.producer}. Input and permission choices stay there.</p>
+    <p className="external-input-owner">Read only · Continue in {session.producer === 'dsh' ? 'DeepSeek Harness' : session.producer === 'antigravity' ? 'Antigravity' : session.producer === 'claude-code' ? 'Claude Code' : session.producer === 'codex' ? 'Codex' : session.producer}. Input and permission choices stay there.</p>
     {problem && <p role="alert">{problem} <button onClick={() => setRetry(n => n + 1)}>Retry</button></p>}
     {session.omittedTurns > 0 && <p role="status">{session.omittedTurns} earlier turns are outside the retained observation.</p>}
     {session.problem && <p role="status">{session.problem}</p>}

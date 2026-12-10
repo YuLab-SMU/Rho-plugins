@@ -5,7 +5,7 @@ import { agentIcon, agentIconById, agentName, icons } from '@rho-workspace/plugi
 test('names reported by Agents and their clients find their marks', () => {
   const cases = {
     'claude-code': 'claude-code', '@zed-industries/claude-code-acp': 'claude-code', 'ClaudeCode': 'claude-code',
-    'codex-mcp-client': 'codex', 'codex-acp': 'codex', 'OpenCode': 'opencode', 'opencode-oc-study2': 'opencode',
+    'codex-mcp-client': 'codex', 'codex-acp': 'codex', 'Antigravity': 'antigravity', 'agy': 'antigravity', 'OpenCode': 'opencode', 'opencode-oc-study2': 'opencode',
     'deepseek-harness-acp': 'deepseek-harness', 'dsh-deepseek-agent': 'deepseek-harness', 'DeepSeek V4.1': 'deepseek',
     'hermes-agent-yonghe': 'hermes', 'WorkBuddy.Agent': 'workbuddy', 'GPT-5.6': 'openai', 'Anthropic': 'anthropic',
     'claude-sonnet-4.5': 'anthropic', 'github-copilot': 'github-copilot', 'Copilot': 'copilot', 'qwen-code': 'qwen-code', 'Qwen3': null,
@@ -19,6 +19,7 @@ test('an alias matches whole words only', () => {
 
 test('Agent products are named as themselves; other names stay as given', () => {
   assert.equal(agentName('hermes-agent-yonghe'), 'Hermes Agent');
+  assert.equal(agentName('antigravity'), 'Antigravity');
   assert.equal(agentName('dsh-deepseek-agent'), 'DeepSeek Harness');
   assert.equal(agentName('WorkBuddy.Agent'), 'WorkBuddy');
   assert.equal(agentName('DeepSeek V4.1'), 'DeepSeek V4.1');

@@ -1,7 +1,9 @@
 import fs, { constants } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { externalSessionId, type ExternalSessionSummary, type ExternalTool, type ExternalTurn } from './external-session.js';
 
 // The sessions an Agent keeps in its own files for one folder, wherever they were started: a
@@ -13,28 +15,36 @@ export const nativeSessionLimits = {
   // A session written to this recently, with its last turn unfinished, is taken as still working.
   activeMs: 60000
 };
-export type NativeProducer = 'claude-code' | 'codex';
-export interface NativeSessionSources { claudeConfigDir?: string; codexHome?: string }
+export type NativeProducer = 'claude-code' | 'codex' | 'antigravity';
+export function isNativeProducer(producer: string): producer is NativeProducer {
+  return producer === 'claude-code' || producer === 'codex' || producer === 'antigravity';
+}
+export interface NativeSessionSources { claudeConfigDir?: string; codexHome?: string; antigravityDir?: string }
 export interface NativeSessionSummary extends ExternalSessionSummary {
   producer: NativeProducer;
-  // Where the session was started, in the Agent's own record (Terminal, VS Code, Codex app…).
+  // Where the session was started, in the Agent's own record (Terminal, VS Code, Codex app, Antigravity…).
   where: string;
   // A live process of the Agent holds this session open now.
   open: { where: string; since?: string; pid?: number } | null;
-  // The command that continues this session in a terminal, in its folder.
+  // The command that continues this session in a terminal, in its folder (empty when not supported).
   resume: string;
   bytes: number;
 }
 
 const home = () => os.homedir();
 export function nativeSources(env: NodeJS.ProcessEnv = process.env): Required<NativeSessionSources> {
-  return { claudeConfigDir: env.CLAUDE_CONFIG_DIR || path.join(home(), '.claude'), codexHome: env.CODEX_HOME || path.join(home(), '.codex') };
+  return {
+    claudeConfigDir: env.CLAUDE_CONFIG_DIR || path.join(home(), '.claude'),
+    codexHome: env.CODEX_HOME || path.join(home(), '.codex'),
+    antigravityDir: env.ANTIGRAVITY_DATA_DIR || path.join(home(), '.gemini', 'antigravity')
+  };
 }
 const quote = (value: string) => process.platform === 'win32' ? '"' + value.replace(/"/g, '""') + '"' : "'" + value.replace(/'/g, "'\\''") + "'";
 const resumeCommand = (producer: NativeProducer, root: string, sessionId: string) =>
-  (process.platform === 'win32' ? 'cd /d ' : 'cd ') + quote(root) + ' && ' + (producer === 'claude-code' ? 'claude --resume ' : 'codex resume ') + sessionId;
+  producer === 'antigravity' ? '' : (process.platform === 'win32' ? 'cd /d ' : 'cd ') + quote(root) + ' && ' + (producer === 'claude-code' ? 'claude --resume ' : 'codex resume ') + sessionId;
 const cut = (text: string, max: number) => text.length <= max ? text : text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
 const realpath = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+const sameFolder = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 
 // Up to `max` bytes from the start or the end of a file, as whole lines.
 function readLines(file: string, from: 'head' | 'tail', max: number) {
@@ -93,14 +103,14 @@ function claudePrompt(record: any): string | null {
 const interrupted = (record: any) => record.type === 'user' && JSON.stringify(record.message?.content ?? '').includes('[Request interrupted by user');
 function toolDetail(input: any, max: number) {
   if (!input || typeof input !== 'object') return '';
-  for (const key of ['command', 'file_path', 'notebook_path', 'path', 'pattern', 'query', 'url', 'operation', 'description', 'prompt']) {
+  for (const key of ['CommandLine', 'command', 'Path', 'TargetFile', 'AbsolutePath', 'FilePath', 'file_path', 'notebook_path', 'path', 'DirectoryPath', 'SearchPath', 'Query', 'query', 'pattern', 'Url', 'url', 'intention', 'operation', 'description', 'toolSummary', 'Role', 'Prompt', 'prompt', 'focus']) {
     const value = input[key];
     if (typeof value === 'string' && value.trim()) return cut(value.trim(), max);
   }
   return cut(JSON.stringify(input), max);
 }
 function toolPaths(input: any) {
-  return ['file_path', 'notebook_path', 'path'].map(key => input?.[key]).filter((v): v is string => typeof v === 'string' && v.length < 4096).slice(0, 32);
+  return ['file_path', 'notebook_path', 'path', 'Path', 'TargetFile', 'AbsolutePath', 'FilePath'].map(key => input?.[key]).filter((v): v is string => typeof v === 'string' && v.length < 4096).slice(0, 32);
 }
 function resultText(content: unknown, max: number): string {
   if (typeof content === 'string') return cut(content, max);
@@ -123,6 +133,7 @@ function addText(b: Builder, turn: ExternalTurn, at: string, text: string) {
 }
 function addTool(turn: ExternalTurn, tool: ExternalTool, b: Builder) {
   turn.endedAt = tool.at;
+  b.ended.delete(turn);
   for (const t of b.texts.get(turn)!) t.afterTool = true;
   if (turn.tools.length >= nativeSessionLimits.maxTools) { turn.omittedTools++; return; }
   turn.tools.push(tool);
@@ -261,6 +272,274 @@ function* codexFiles(codexHome: string) {
     for (const name of sorted(path.join(sessions, year, month, day))) if (/^rollout-.*\.jsonl$/.test(name)) yield path.join(sessions, year, month, day, name);
 }
 
+// ——— Antigravity ———
+// Antigravity stores conversation summaries and workspace bindings in
+// `<antigravityDir>/conversation_summaries.db` (SQLite) and per-conversation JSONL transcripts in
+// `<antigravityDir>/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`
+// (falling back to `transcript.jsonl`). Reading opens the DB read-only and never starts a daemon.
+type SqliteRow = Record<string, unknown>;
+type SqliteQuery = (dbFile: string, sql: string, params: unknown[]) => SqliteRow[];
+let sqliteQuery: SqliteQuery | null | undefined;
+function getSqliteQuery(): SqliteQuery | null {
+  if (sqliteQuery !== undefined) return sqliteQuery;
+  for (const base of [import.meta.url, path.join(process.cwd(), 'package.json')]) {
+    try {
+      const BetterSqlite = createRequire(base)('better-sqlite3');
+      if (typeof BetterSqlite === 'function') {
+        sqliteQuery = (dbFile, sql, params) => {
+          const db = new BetterSqlite(dbFile, { readonly: true, fileMustExist: true, timeout: 500 });
+          try { return db.prepare(sql).all(...params) as SqliteRow[]; }
+          finally { try { db.close(); } catch {} }
+        };
+        return sqliteQuery;
+      }
+    } catch { /* Try next SQLite loader. */ }
+  }
+  try {
+    const DatabaseSync = createRequire(import.meta.url)('node:sqlite')?.DatabaseSync;
+    if (typeof DatabaseSync === 'function') {
+      sqliteQuery = (dbFile, sql, params) => {
+        const db = new DatabaseSync(dbFile, { readOnly: true });
+        try { return db.prepare(sql).all(...params) as SqliteRow[]; }
+        finally { try { db.close(); } catch {} }
+      };
+      return sqliteQuery;
+    }
+  } catch { /* SQLite unavailable in this runtime. */ }
+  sqliteQuery = null;
+  return null;
+}
+
+interface AntigravityMeta {
+  sessionId: string;
+  title: string;
+  preview: string;
+  folders: string[];
+  status: string;
+  source: string;
+}
+const antigravityWhere = (source: unknown) => /cli/i.test(String(source ?? '')) ? 'Antigravity CLI' : 'Antigravity';
+const antigravityUiTools = new Set(['update_focus', 'update_steps']);
+const antigravityIndexCache = new Map<string, { key: string; rows: AntigravityMeta[] }>();
+
+function uriToFolder(uri: string): string | null {
+  const trimmed = uri.trim();
+  if (!trimmed) return null;
+  try {
+    if (/^file:\/\//i.test(trimmed)) {
+      const normalized = trimmed.replace(/^file:\/\/\/([A-Za-z])%3[aA]\//, 'file:///$1:/');
+      return realpath(fileURLToPath(normalized));
+    }
+    if (path.isAbsolute(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed)) return realpath(trimmed);
+  } catch { /* Non-local URI (e.g. vscode-remote://). */ }
+  return null;
+}
+function parseWorkspaceUris(raw: unknown): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const list = parse(raw);
+  const candidates = Array.isArray(list) ? list : [raw];
+  const folders: string[] = [];
+  for (const item of candidates) {
+    if (typeof item !== 'string') continue;
+    const folder = uriToFolder(item);
+    if (folder && !folders.some(f => sameFolder(f, folder))) folders.push(folder);
+  }
+  return folders;
+}
+function antigravityIndex(antigravityDir: string): AntigravityMeta[] {
+  const dbFile = path.join(antigravityDir, 'conversation_summaries.db');
+  let dbStat: fs.Stats;
+  try { dbStat = fs.statSync(dbFile); } catch { return []; }
+  if (!dbStat.isFile()) return [];
+  let walKey = '0:0';
+  try { const walStat = fs.statSync(dbFile + '-wal'); walKey = walStat.size + ':' + walStat.mtimeMs; } catch { /* No WAL file. */ }
+  const key = dbStat.size + ':' + dbStat.mtimeMs + ':' + walKey;
+  const kept = antigravityIndexCache.get(dbFile);
+  if (kept?.key === key) return kept.rows;
+  const query = getSqliteQuery();
+  if (!query) return [];
+  let rawRows: SqliteRow[];
+  try {
+    rawRows = query(
+      dbFile,
+      `SELECT conversation_id, title, preview, workspace_uris, status, source
+       FROM conversation_summaries
+       WHERE (parent_conversation_id IS NULL OR parent_conversation_id = '')
+         AND (nesting_depth IS NULL OR nesting_depth = 0)
+       ORDER BY last_modified_time DESC
+       LIMIT ?`,
+      [nativeSessionLimits.maxScanFiles]
+    );
+  } catch {
+    return kept?.rows ?? [];
+  }
+  const rows: AntigravityMeta[] = [];
+  for (const r of rawRows) {
+    const sessionId = typeof r.conversation_id === 'string' ? r.conversation_id.trim() : '';
+    if (!sessionId || !/^[0-9a-zA-Z_-]{1,128}$/.test(sessionId)) continue;
+    const folders = parseWorkspaceUris(r.workspace_uris);
+    if (!folders.length) continue;
+    rows.push({
+      sessionId,
+      title: typeof r.title === 'string' ? r.title.trim() : '',
+      preview: typeof r.preview === 'string' ? r.preview.trim() : '',
+      folders,
+      status: typeof r.status === 'string' ? r.status : '',
+      source: typeof r.source === 'string' ? r.source : ''
+    });
+  }
+  antigravityIndexCache.set(dbFile, { key, rows });
+  if (antigravityIndexCache.size > 16) antigravityIndexCache.delete(antigravityIndexCache.keys().next().value!);
+  return rows;
+}
+function antigravityAnnotation(antigravityDir: string, sessionId: string): { archived: boolean; title: string } {
+  const file = path.join(antigravityDir, 'annotations', sessionId + '.pbtxt');
+  let fd: number;
+  try { fd = fs.openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch { return { archived: false, title: '' }; }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 65536) return { archived: false, title: '' };
+    const buf = Buffer.alloc(stat.size), n = fs.readSync(fd, buf, 0, stat.size, 0);
+    const text = buf.subarray(0, n).toString('utf8');
+    const archived = /\barchived\s*:\s*true\b/.test(text);
+    const titleMatch = /\btitle\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text);
+    let title = '';
+    if (titleMatch?.[1]) {
+      try { title = JSON.parse('"' + titleMatch[1] + '"'); }
+      catch { title = titleMatch[1].replace(/\\(["\\])/g, '$1'); }
+    }
+    return { archived, title: title.trim() };
+  } catch { return { archived: false, title: '' }; }
+  finally { fs.closeSync(fd); }
+}
+function antigravityTranscriptFile(antigravityDir: string, sessionId: string): string | null {
+  const logsDir = path.join(antigravityDir, 'brain', sessionId, '.system_generated', 'logs');
+  for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
+    const candidate = path.join(logsDir, name);
+    try {
+      const st = fs.lstatSync(candidate);
+      if (st.isFile() && !st.isSymbolicLink()) return candidate;
+    } catch { /* Try next transcript variant. */ }
+  }
+  return null;
+}
+function antigravityPrompt(record: any): string | null {
+  if (record?.type !== 'USER_INPUT' || typeof record.content !== 'string') return null;
+  const text = record.content
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?(?:<\/ADDITIONAL_METADATA>|$)/g, '')
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?(?:<\/USER_SETTINGS_CHANGE>|$)/g, '')
+    .trim();
+  const open = text.indexOf('<USER_REQUEST>');
+  if (open >= 0) {
+    const start = open + '<USER_REQUEST>'.length;
+    const close = text.indexOf('</USER_REQUEST>', start);
+    const inside = (close >= 0 ? text.slice(start, close) : text.slice(start)).trim();
+    if (inside) return inside;
+    const before = text.slice(0, open).trim();
+    return before || null;
+  }
+  return text || null;
+}
+function antigravityDecodeArg(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch { /* Plain text or compact-truncated JSON string. */ }
+  if (value.startsWith('"')) {
+    const inner = value.endsWith('"') && value.length >= 2 ? value.slice(1, -1) : value.slice(1);
+    return inner.replace(/\\(["\\/bfnrt])/g, (_, ch: string) =>
+      ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch === 'b' ? '\b' : ch === 'f' ? '\f' : ch);
+  }
+  return value;
+}
+function antigravityArgs(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) out[k] = antigravityDecodeArg(v);
+  return out;
+}
+function antigravityToolDetail(name: string, args: Record<string, unknown>, max: number): string {
+  if (name === 'invoke_subagent') {
+    const label = [args.Role, args.TypeName].filter((v): v is string => typeof v === 'string' && !!v.trim()).join(' · ');
+    if (label) return cut(label, max);
+  }
+  return toolDetail(args, max);
+}
+function antigravityTurns(lines: string[], lastWrite: number, now: number) { return readAll(antigravityReader(lastWrite, now), lines); }
+function antigravityReader(lastWrite: number, now: number): TurnReader {
+  const b = newBuilder();
+  let current: ExternalTurn | null = null;
+  let pendingTools: Array<ExternalTool | null> = [];
+  return { finish: () => finish(b, lastWrite, now), push(line: string) {
+    const r = parse(line);
+    if (!r || typeof r.type !== 'string') return;
+    const at = typeof r.created_at === 'string' && r.created_at ? r.created_at : new Date(lastWrite).toISOString();
+    if (r.type === 'USER_INPUT') {
+      pendingTools = [];
+      const prompt = antigravityPrompt(r);
+      if (prompt !== null) current = startTurn(b, typeof r.step_index === 'number' ? 'step-' + r.step_index : 'turn-' + b.turns.length, at, prompt);
+      return;
+    }
+    if (!current) return;
+    if (r.type === 'PLANNER_RESPONSE') {
+      pendingTools = [];
+      if (r.status === 'CANCELED') { current.state = 'stopped'; current.endedAt = at; return; }
+      if (typeof r.content === 'string' && r.content.trim()) {
+        if (current.state === 'stopped') current.state = 'unknown';
+        addText(b, current, at, r.content);
+      }
+      const calls = Array.isArray(r.tool_calls) ? r.tool_calls : [];
+      if (calls.length > 0) {
+        if (current.state === 'stopped') current.state = 'unknown';
+        calls.forEach((tc: any, idx: number) => {
+          const name = String(tc?.name ?? 'tool').replace(/^default_api:/, '').slice(0, 256);
+          if (antigravityUiTools.has(name)) { pendingTools.push(null); return; }
+          const args = antigravityArgs(tc?.args);
+          const tool: ExternalTool = {
+            id: `step-${typeof r.step_index === 'number' ? r.step_index : b.turns.length}-${idx}`,
+            at, name,
+            detail: antigravityToolDetail(name, args, nativeSessionLimits.maxDetailChars),
+            output: '', outcome: 'requested', paths: toolPaths(args)
+          };
+          addTool(current!, tool, b);
+          pendingTools.push(tool);
+        });
+      } else if (r.status === 'DONE' && typeof r.content === 'string' && r.content.trim()) {
+        b.ended.add(current);
+      }
+      return;
+    }
+    if (r.type === 'GENERIC') {
+      const tool = pendingTools.shift();
+      if (!tool) return;
+      const rawContent = typeof r.content === 'string' ? r.content : '';
+      const cleaned = rawContent.replace(/^Created At: [^\n]*\n(?:Completed At: [^\n]*\n)?/, '');
+      const exitMatch = /^Command exited with code (-?\d+)\.?(?:\r?\n|$)/m.exec(cleaned);
+      const exitCode = exitMatch ? Number(exitMatch[1]) : undefined;
+      if (r.status === 'ERROR' || r.status === 'INVALID' || (typeof r.error === 'string' && r.error)) {
+        tool.outcome = 'failed';
+      } else if (r.status === 'CANCELED') {
+        tool.outcome = 'unknown';
+      } else if (r.status === 'RUNNING') {
+        tool.outcome = /^Tool is running as a background task\b/m.test(cleaned) ? 'returned' : 'requested';
+      } else {
+        tool.outcome = exitCode !== undefined && exitCode !== 0 ? 'failed' : 'returned';
+      }
+      if (exitCode !== undefined && Number.isSafeInteger(exitCode)) tool.exitCode = exitCode;
+      const outText = cleaned || (typeof r.error === 'string' ? r.error : '');
+      tool.output = cut(outText, nativeSessionLimits.maxDetailChars);
+      current.endedAt = at;
+      return;
+    }
+    if (r.type === 'ERROR_MESSAGE') {
+      current.endedAt = at;
+    }
+  } };
+}
+function readerFor(producer: NativeProducer, lastWrite: number, now: number): TurnReader {
+  if (producer === 'claude-code') return claudeReader(lastWrite, now);
+  if (producer === 'codex') return codexReader(lastWrite, now);
+  return antigravityReader(lastWrite, now);
+}
+
 // ——— Listing and reading ———
 interface Found { producer: NativeProducer; sessionId: string; file: string; summary: NativeSessionSummary }
 // Each file is read once per change and kept with the folder its session ran in. Whether it
@@ -268,7 +547,7 @@ interface Found { producer: NativeProducer; sessionId: string; file: string; sum
 // sessions in one place, and a summary kept without its folder was shown in every project.
 // A summary is made only once a project in that folder asks for it.
 type Summary = Omit<NativeSessionSummary, 'open' | 'observedAt' | 'state'> & { unfinished: boolean };
-const cache = new Map<string, { key: string; folder: string | null; value?: Summary | null }>();
+const cache = new Map<string, { key: string; folder: string | null; folders?: string[]; value?: Summary | null }>();
 const titleOf = (...candidates: Array<string | null | undefined>) => cut((candidates.find(c => c && c.trim()) ?? 'Untitled session').replace(/\s+/g, ' ').trim(), 200);
 
 function claudeSummary(file: string, root: string) {
@@ -349,15 +628,51 @@ function codexSummary(file: string, root: string) {
   kept.value = value;
   return value;
 }
+function antigravitySummary(file: string, root: string, meta: AntigravityMeta, annotationTitle: string) {
+  const stat = fs.statSync(file), key = stat.size + ':' + stat.mtimeMs + ':' + meta.title + ':' + annotationTitle + ':' + meta.source;
+  const kept = cache.get(file);
+  if (kept?.key === key) return kept.folders?.some(f => sameFolder(f, root)) ? kept.value ?? null : null;
+  const head = readLines(file, 'head', nativeSessionLimits.maxHeadBytes);
+  const tail = head.truncated ? readLines(file, 'tail', nativeSessionLimits.maxTailBytes) : head;
+  let first: string | null = null;
+  for (const line of head.lines) {
+    const r = parse(line); if (!r) continue;
+    first = antigravityPrompt(r);
+    if (first !== null) break;
+  }
+  const turns = antigravityTurns(tail.lines, stat.mtimeMs, Date.now());
+  let unfinished = false;
+  for (let i = tail.lines.length - 1; i >= 0; i--) {
+    const r = parse(tail.lines[i]!);
+    if (!r || (r.type !== 'USER_INPUT' && r.type !== 'PLANNER_RESPONSE' && r.type !== 'GENERIC')) continue;
+    if (r.type === 'USER_INPUT') unfinished = antigravityPrompt(r) !== null;
+    else if (r.type === 'GENERIC') unfinished = true;
+    else if (r.status === 'CANCELED') unfinished = false;
+    else if (Array.isArray(r.tool_calls) && r.tool_calls.length > 0) unfinished = true;
+    else unfinished = !(r.status === 'DONE' && typeof r.content === 'string' && r.content.trim());
+    break;
+  }
+  const value = (first === null && !turns.length) ? null : {
+    id: externalSessionId('antigravity', meta.sessionId), producer: 'antigravity' as const, sessionId: meta.sessionId,
+    title: titleOf(meta.title, annotationTitle, first, meta.preview),
+    lastAt: new Date(stat.mtimeMs).toISOString(), turns: Math.max(turns.length, first !== null ? 1 : 0),
+    sourceCursor: stat.size, omittedTurns: tail.truncated ? 1 : 0,
+    where: antigravityWhere(meta.source), resume: resumeCommand('antigravity', root, meta.sessionId), bytes: stat.size,
+    unfinished
+  };
+  cache.set(file, { key, folder: meta.folders[0] ?? null, folders: meta.folders, value });
+  if (cache.size > 4096) cache.delete(cache.keys().next().value!);
+  return meta.folders.some(f => sameFolder(f, root)) ? value : null;
+}
 
 function find(root: string, sources: Required<NativeSessionSources>) {
   root = realpath(root);
   const now = Date.now(), found: Found[] = []; let omitted = 0;
   const live = claudeLive(sources.claudeConfigDir);
-  const add = (producer: NativeProducer, file: string, value: ReturnType<typeof claudeSummary>, open: NativeSessionSummary['open']) => {
+  const add = (producer: NativeProducer, file: string, value: Summary | null, open: NativeSessionSummary['open'], forceActive = false) => {
     if (!value) return;
     const { unfinished, ...rest } = value;
-    const active = unfinished && now - Date.parse(value.lastAt) < nativeSessionLimits.activeMs;
+    const active = forceActive || (unfinished && now - Date.parse(value.lastAt) < nativeSessionLimits.activeMs);
     found.push({ producer, sessionId: value.sessionId, file, summary: { ...rest, observedAt: new Date(now).toISOString(), open, state: active ? 'running' : 'completed' } });
   };
   for (const dir of claudeFolders(sources.claudeConfigDir, root)) {
@@ -376,6 +691,20 @@ function find(root: string, sources: Required<NativeSessionSources>) {
     try { const value = codexSummary(file, root); add('codex', file, value, value && codexOpen(sources.codexHome, value.sessionId) ? { where: 'Codex' } : null); }
     catch { omitted++; }
   }
+  for (const meta of antigravityIndex(sources.antigravityDir)) {
+    if (!meta.folders.some(f => sameFolder(f, root))) continue;
+    const file = antigravityTranscriptFile(sources.antigravityDir, meta.sessionId);
+    if (!file) continue;
+    try {
+      const ann = antigravityAnnotation(sources.antigravityDir, meta.sessionId);
+      if (ann.archived) continue;
+      const value = antigravitySummary(file, root, meta, ann.title);
+      if (!value) continue;
+      const running = (meta.status === 'CASCADE_RUN_STATUS_RUNNING' && now - Date.parse(value.lastAt) < 15 * 60_000)
+        || (value.unfinished && now - Date.parse(value.lastAt) < nativeSessionLimits.activeMs);
+      add('antigravity', file, value, running ? { where: value.where } : null, running);
+    } catch { omitted++; }
+  }
   found.sort((a, b) => b.summary.lastAt.localeCompare(a.summary.lastAt));
   if (found.length > nativeSessionLimits.maxSessions) { omitted += found.length - nativeSessionLimits.maxSessions; found.length = nativeSessionLimits.maxSessions; }
   return { found, omitted };
@@ -392,7 +721,7 @@ export async function readNativeSession(root: string, input: { session: string; 
   const hit = found.find(f => f.summary.id === input.session || f.sessionId === input.session);
   if (!hit) return null;
   const stat = fs.statSync(hit.file), now = Date.now();
-  const body = await streamInto(hit.file, nativeSessionLimits.maxReadBytes, hit.producer === 'claude-code' ? claudeReader(stat.mtimeMs, now) : codexReader(stat.mtimeMs, now)), turns = body.turns;
+  const body = await streamInto(hit.file, nativeSessionLimits.maxReadBytes, readerFor(hit.producer, stat.mtimeMs, now)), turns = body.turns;
   const end = Math.min(turns.length, input.before ?? turns.length), first = Math.max(0, end - Math.min(50, Math.max(1, input.limit ?? 20)));
   return { session: { ...hit.summary, turns: turns.length, omittedTurns: body.truncated ? 1 : 0 }, first, turns: turns.slice(first, end) };
 }
@@ -518,7 +847,7 @@ export interface IncrementalNativeReadResult {
 }
 
 /**
- * Byte-offset tail-seeking reader for external Claude Code & Codex JSONL transcripts.
+ * Byte-offset tail-seeking reader for external Claude Code, Codex & Antigravity JSONL transcripts.
  * Never re-parses completed prefix bytes when `inode` matches and the file only grew.
  */
 export async function readNativeSessionIncremental(input: IncrementalNativeReadInput): Promise<IncrementalNativeReadResult> {
@@ -531,61 +860,80 @@ export async function readNativeSessionIncremental(input: IncrementalNativeReadI
       return { unchanged: true, reset: false, inode, safeByteOffset: size, eofByteOffset: size, turns: [], truncated: false };
     }
     const floorOffset = Math.max(0, size - max);
-    const startOffset = sameFile ? Math.max(floorOffset, input.byteOffset ?? 0) : floorOffset;
-    const truncated = !sameFile && floorOffset > 0;
-    const reset = !sameFile;
+    const runPass = async (startOffset: number, reset: boolean) => {
+      const now = Date.now();
+      const reader = readerFor(input.producer, stat.mtimeMs, now);
+      const stream = fs.createReadStream('', { fd, start: startOffset, autoClose: false });
 
-    const now = Date.now();
-    const reader = input.producer === 'claude-code' ? claudeReader(stat.mtimeMs, now) : codexReader(stat.mtimeMs, now);
-    const stream = fs.createReadStream('', { fd, start: startOffset, autoClose: false });
+      let cursor = startOffset;
+      let partialSkip = reset && startOffset > 0;
+      let lastTurnBoundaryOffset = startOffset;
+      let sawPrompt = false;
+      let orphanActivity = false;
+      let leftover: Buffer = Buffer.alloc(0);
 
-    let cursor = startOffset;
-    let partialSkip = !sameFile && startOffset > 0;
-    let lastTurnBoundaryOffset = startOffset;
-    let leftover: Buffer = Buffer.alloc(0);
-
-    const inspectTurnBoundary = (line: string, lineStartOffset: number) => {
-      const r = parse(line);
-      if (!r) return;
-      if (input.producer === 'claude-code') {
-        if (!r.isSidechain && claudePrompt(r) !== null) lastTurnBoundaryOffset = lineStartOffset;
-      } else {
-        const p = r?.payload;
-        if (r.type === 'event_msg' && p?.type === 'item_completed' && p.item?.type === 'UserMessage') {
-          const content = Array.isArray(p.item.content) ? p.item.content.map((c: any) => typeof c?.text === 'string' ? c.text : '').join('\n') : typeof p.item.content === 'string' ? p.item.content : '';
-          if (codexRequest(content)) lastTurnBoundaryOffset = lineStartOffset;
-        } else if (r.type === 'event_msg' && p?.type === 'user_message' && typeof p.message === 'string' && codexRequest(p.message)) {
-          lastTurnBoundaryOffset = lineStartOffset;
-        }
-      }
-    };
-
-    for await (const chunk of stream as AsyncIterable<Buffer>) {
-      const buf = leftover.length ? Buffer.concat([leftover, chunk]) : chunk;
-      let lineStart = 0;
-      for (let i = 0; i < buf.length; i++) {
-        if (buf[i] === 0x0a) {
-          const lineBytes = buf.subarray(lineStart, i);
-          const lineOffset = cursor;
-          cursor += (i - lineStart) + 1;
-          lineStart = i + 1;
-          if (partialSkip) { partialSkip = false; lastTurnBoundaryOffset = cursor; continue; }
-          const text = (lineBytes.length && lineBytes[lineBytes.length - 1] === 0x0d ? lineBytes.subarray(0, lineBytes.length - 1) : lineBytes).toString('utf8');
-          if (text) {
-            inspectTurnBoundary(text, lineOffset);
-            reader.push(text);
+      const inspectLine = (line: string, lineStartOffset: number) => {
+        const r = parse(line);
+        if (!r) return;
+        if (input.producer === 'claude-code') {
+          if (!r.isSidechain && claudePrompt(r) !== null) { sawPrompt = true; lastTurnBoundaryOffset = lineStartOffset; }
+          else if (!sawPrompt && !r.isSidechain && r.type === 'assistant') orphanActivity = true;
+        } else if (input.producer === 'antigravity') {
+          if (antigravityPrompt(r) !== null) { sawPrompt = true; lastTurnBoundaryOffset = lineStartOffset; }
+          else if (!sawPrompt && (r.type === 'PLANNER_RESPONSE' || r.type === 'GENERIC')) orphanActivity = true;
+        } else {
+          const p = r?.payload;
+          if (r.type === 'event_msg' && p?.type === 'item_completed' && p.item?.type === 'UserMessage') {
+            const content = Array.isArray(p.item.content) ? p.item.content.map((c: any) => typeof c?.text === 'string' ? c.text : '').join('\n') : typeof p.item.content === 'string' ? p.item.content : '';
+            if (codexRequest(content)) { sawPrompt = true; lastTurnBoundaryOffset = lineStartOffset; }
+          } else if (r.type === 'event_msg' && p?.type === 'user_message' && typeof p.message === 'string' && codexRequest(p.message)) {
+            sawPrompt = true; lastTurnBoundaryOffset = lineStartOffset;
+          } else if (!sawPrompt && r.type === 'event_msg' && ((p?.type === 'item_completed' && p.item?.type !== 'UserMessage') || p?.type === 'agent_message')) {
+            orphanActivity = true;
           }
         }
+      };
+
+      for await (const chunk of stream as AsyncIterable<Buffer>) {
+        const buf = leftover.length ? Buffer.concat([leftover, chunk]) : chunk;
+        let lineStart = 0;
+        for (let i = 0; i < buf.length; i++) {
+          if (buf[i] === 0x0a) {
+            const lineBytes = buf.subarray(lineStart, i);
+            const lineOffset = cursor;
+            cursor += (i - lineStart) + 1;
+            lineStart = i + 1;
+            if (partialSkip) { partialSkip = false; lastTurnBoundaryOffset = cursor; continue; }
+            const text = (lineBytes.length && lineBytes[lineBytes.length - 1] === 0x0d ? lineBytes.subarray(0, lineBytes.length - 1) : lineBytes).toString('utf8');
+            if (text) {
+              inspectLine(text, lineOffset);
+              reader.push(text);
+            }
+          }
+        }
+        leftover = buf.subarray(lineStart);
       }
-      leftover = buf.subarray(lineStart);
+      return { reader, cursor, lastTurnBoundaryOffset, leftover, orphanActivity };
+    };
+
+    let startOffset = sameFile ? Math.max(floorOffset, input.byteOffset ?? 0) : floorOffset;
+    let reset = !sameFile;
+    let pass = await runPass(startOffset, reset);
+    // If a previously settled turn was resumed asynchronously (e.g. Antigravity subagent/background wakeup),
+    // re-read from `floorOffset` so those appended steps rejoin their original turn instead of being dropped.
+    if (!reset && startOffset > floorOffset && pass.orphanActivity) {
+      startOffset = floorOffset;
+      reset = true;
+      pass = await runPass(startOffset, true);
     }
+    const truncated = reset && floorOffset > 0;
     // Note: if leftover has an incomplete trailing line without '\n' (concurrent writer mid-flush),
     // we deliberately leave `cursor` before `leftover` so the complete line is read on the next tick!
-    const rawTurns = reader.finish().map(t => sanitizeExternalTurn(t, input.scope));
+    const rawTurns = pass.reader.finish().map(t => sanitizeExternalTurn(t, input.scope));
     const lastTurn = rawTurns.at(-1);
-    const settled = !leftover.length && (!lastTurn || lastTurn.state === 'completed' || lastTurn.state === 'stopped' || lastTurn.state === 'failed');
-    const safeByteOffset = settled ? cursor : lastTurnBoundaryOffset;
-    return { unchanged: false, reset, inode, safeByteOffset, eofByteOffset: cursor, turns: rawTurns, truncated };
+    const settled = !pass.leftover.length && (!lastTurn || lastTurn.state === 'completed' || lastTurn.state === 'stopped' || lastTurn.state === 'failed');
+    const safeByteOffset = settled ? pass.cursor : pass.lastTurnBoundaryOffset;
+    return { unchanged: false, reset, inode, safeByteOffset, eofByteOffset: pass.cursor, turns: rawTurns, truncated };
   } finally {
     try { fs.closeSync(fd); } catch {}
   }

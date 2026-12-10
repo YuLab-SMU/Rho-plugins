@@ -3,7 +3,36 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { listNativeSessions, nativeSession, readNativeSession, readNativeSessionIncremental, redactSecrets, confineProjectPath } from '../plugins/agent/dist/native-sessions.js';
+import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { isNativeProducer, listNativeSessions, nativeSession, readNativeSession, readNativeSessionIncremental, redactSecrets, confineProjectPath } from '../plugins/agent/dist/native-sessions.js';
+
+function createAntigravityDb(dbFile, rows) {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+  const db = new DatabaseSync(dbFile);
+  try {
+    db.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT "",
+      preview TEXT NOT NULL DEFAULT "",
+      step_count INTEGER NOT NULL DEFAULT 0,
+      last_modified_time DATETIME NOT NULL,
+      workspace_uris TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT "",
+      source TEXT NOT NULL DEFAULT "",
+      parent_conversation_id TEXT NOT NULL DEFAULT "",
+      nesting_depth INTEGER NOT NULL DEFAULT 0
+    )`);
+    const ins = db.prepare(`INSERT INTO conversation_summaries
+      (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, source, parent_conversation_id, nesting_depth)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const r of rows) {
+      ins.run(r.id, r.title ?? '', r.preview ?? '', r.steps ?? 0, r.mtime ?? '2026-12-10 16:00:00+00:00', JSON.stringify(r.uris ?? []), r.status ?? 'CASCADE_RUN_STATUS_IDLE', r.source ?? '', r.parent ?? '', r.depth ?? 0);
+    }
+  } finally {
+    db.close();
+  }
+}
 
 // Codex keeps every folder's sessions in one place. A session belongs to the project whose
 // folder is its cwd, whichever project was listed before it in the same process.
@@ -72,4 +101,174 @@ test('incremental byte-offset tail reading skips parsed prefixes, confines paths
   assert.equal(delta.turns[0].id, 'u2');
   assert.equal(confineProjectPath('../outside.csv', { root: proj }), null);
   assert.equal(redactSecrets('postgres://admin:superSecretPass@localhost:5432/db'), 'postgres://admin:[REDACTED]@localhost:5432/db');
+});
+
+test('Antigravity sessions are scoped by workspace_uris, skip subagents and archived chats, and preserve tool alignment', async t => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rho-agy-')));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+  const projA = path.join(dir, "what's project a"), projB = path.join(dir, 'project-b');
+  const agyDir = path.join(dir, 'antigravity');
+  for (const d of [projA, projB, path.join(agyDir, 'brain'), path.join(agyDir, 'annotations')]) fs.mkdirSync(d, { recursive: true });
+  const sources = { claudeConfigDir: path.join(dir, 'no-claude'), codexHome: path.join(dir, 'no-codex'), antigravityDir: agyDir };
+
+  const idMain = '11111111-1111-4111-8111-111111111111';
+  const idCli = '22222222-2222-4222-8222-222222222222';
+  const idSub = '33333333-3333-4333-8333-333333333333';
+  const idArchived = '44444444-4444-4444-8444-444444444444';
+  const idOther = '55555555-5555-4555-8555-555555555555';
+
+  const uriA = pathToFileURL(projA).href;
+  const uriB = pathToFileURL(projB).href;
+  createAntigravityDb(path.join(agyDir, 'conversation_summaries.db'), [
+    { id: idMain, title: 'Differential Expression Audit', uris: [uriA], status: 'CASCADE_RUN_STATUS_IDLE', mtime: '2026-12-10 16:10:00+00:00' },
+    { id: idCli, title: '', uris: [uriA], status: 'CASCADE_RUN_STATUS_RUNNING', source: 'CORTEX_TRAJECTORY_SOURCE_CLI', mtime: '2026-12-10 16:12:00+00:00' },
+    { id: idSub, title: '', uris: [uriA], parent: idMain, depth: 1, mtime: '2026-12-10 16:09:00+00:00' },
+    { id: idArchived, title: 'Old Archived Chat', uris: [uriA], mtime: '2026-12-10 15:00:00+00:00' },
+    { id: idOther, title: 'Project B Chat', uris: [uriB], mtime: '2026-12-10 16:11:00+00:00' },
+  ]);
+  fs.writeFileSync(path.join(agyDir, 'annotations', idCli + '.pbtxt'), 'title:"CLI Live Run" archived:false\n');
+  fs.writeFileSync(path.join(agyDir, 'annotations', idArchived + '.pbtxt'), 'title:"Old Archived Chat" archived:true\n');
+
+  const writeTranscript = (id, lines, filename = 'transcript_full.jsonl') => {
+    const logs = path.join(agyDir, 'brain', id, '.system_generated', 'logs');
+    fs.mkdirSync(logs, { recursive: true });
+    const file = path.join(logs, filename);
+    fs.writeFileSync(file, lines.map(l => JSON.stringify(l)).join('\n') + '\n');
+    return file;
+  };
+
+  const mainFile = writeTranscript(idMain, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-10T16:00:00Z', content: '<USER_REQUEST>\nRun DE check on data/counts.csv\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-10.\n</ADDITIONAL_METADATA>' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-10T16:00:01Z', tool_calls: [
+      { name: 'update_focus', args: { focus: '"Inspecting counts"' } },
+      { name: 'read_file', args: { Path: JSON.stringify(path.join(projA, 'data/counts.csv')) } },
+      { name: 'run_command', args: { CommandLine: '"Rscript scripts/de.R"', WaitMsBeforeAsync: '5000' } },
+      { name: 'edit_file', args: { Path: JSON.stringify(path.join(projA, 'scripts/de.R')) } }
+    ] },
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-12-10T16:00:02Z', content: 'Created At: 2026-12-10\nCompleted At: 2026-12-10\nOK' },
+    { step_index: 3, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-12-10T16:00:02Z', content: 'Created At: 2026-12-10\nCompleted At: 2026-12-10\ngene,count\nTP53,42' },
+    { step_index: 4, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-12-10T16:00:03Z', content: 'Created At: 2026-12-10\nCompleted At: 2026-12-10\nCommand exited with code 2.\n\nCommand output:\nError in de.R' },
+    { step_index: 5, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-12-10T16:00:04Z', content: 'Created At: 2026-12-10\nCompleted At: 2026-12-10\nEdited scripts/de.R' },
+    { step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-10T16:00:05Z', content: 'Checking the fixed script now.' },
+    { step_index: 7, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-12-10T16:00:06Z', content: 'Subagent finished.' },
+    { step_index: 8, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-10T16:00:07Z', tool_calls: [
+      { name: 'run_command', args: { CommandLine: '"Rscript scripts/de.R"' } }
+    ] },
+    { step_index: 9, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-12-10T16:00:08Z', content: 'Created At: 2026-12-10\nCompleted At: 2026-12-10\nCommand exited with code 0.\n\nCommand output:\nsaved results/de.csv' },
+    { step_index: 10, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-10T16:00:09Z', content: 'DE analysis succeeded and saved results/de.csv.' },
+    { step_index: 11, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-10T16:05:00Z', content: 'Comments on artifact URI: file:///tmp/plan.md\n\nThe user has approved this document.\n\n<USER_REQUEST>\n\n</USER_REQUEST>' },
+    { step_index: 12, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'CANCELED', created_at: '2026-12-10T16:05:05Z' }
+  ]);
+  // Backdate mainFile mtime so it is not within activeMs while idCli stays fresh.
+  const oldTime = new Date(Date.now() - 3600_000);
+  fs.utimesSync(mainFile, oldTime, oldTime);
+
+  writeTranscript(idCli, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: new Date().toISOString(), content: '<USER_REQUEST>\nCompact log check\n</USER_REQUEST>' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: new Date().toISOString(), tool_calls: [
+      { name: 'read_file', args: { Path: '"' + path.join(projA, 'README.md') } }
+    ] }
+  ], 'transcript.jsonl');
+  writeTranscript(idSub, [{ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-10T16:00:00Z', content: 'Subagent task' }]);
+  writeTranscript(idArchived, [{ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-10T15:00:00Z', content: 'Archived task' }]);
+  writeTranscript(idOther, [{ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-10T16:11:00Z', content: 'B task' }]);
+
+  assert.equal(isNativeProducer('antigravity'), true);
+  assert.equal(isNativeProducer('dsh'), false);
+
+  const listA = listNativeSessions(projA, sources);
+  assert.deepEqual(listA.sessions.map(s => [s.sessionId, s.producer, s.title, s.where, s.state, s.resume]), [
+    [idCli, 'antigravity', 'CLI Live Run', 'Antigravity CLI', 'running', ''],
+    [idMain, 'antigravity', 'Differential Expression Audit', 'Antigravity', 'completed', ''],
+  ]);
+  assert.deepEqual(listA.sessions[0].open, { where: 'Antigravity CLI' });
+  assert.equal(listA.sessions[1].open, null);
+
+  const listB = listNativeSessions(projB, sources);
+  assert.deepEqual(listB.sessions.map(s => s.sessionId), [idOther]);
+  assert.equal(nativeSession(projB, 'antigravity', idMain, sources), null);
+  assert.equal(await readNativeSession(projB, { session: idMain }, sources), null);
+
+  const readMain = await readNativeSession(projA, { session: idMain }, sources);
+  assert.equal(readMain.turns.length, 2);
+  const t1 = readMain.turns[0];
+  assert.equal(t1.prompt, 'Run DE check on data/counts.csv');
+  assert.equal(t1.state, 'completed');
+  assert.equal(t1.reply, 'DE analysis succeeded and saved results/de.csv.');
+  assert.deepEqual(t1.messages.map(m => m.text), ['Checking the fixed script now.']);
+  assert.deepEqual(t1.tools.map(x => [x.name, x.outcome, x.exitCode ?? null]), [
+    ['read_file', 'returned', null],
+    ['run_command', 'failed', 2],
+    ['edit_file', 'returned', null],
+    ['run_command', 'returned', 0],
+  ]);
+  assert.match(t1.tools[0].output, /^gene,count/);
+  assert.equal(t1.tools[1].detail, 'Rscript scripts/de.R');
+  assert.equal(readMain.turns[1].state, 'stopped');
+  assert.match(readMain.turns[1].prompt, /approved this document/);
+
+  // Compact transcript fallback recovers truncated JSON string args without throwing.
+  const readCli = await readNativeSession(projA, { session: idCli }, sources);
+  assert.equal(readCli.turns[0].tools[0].detail, path.join(projA, 'README.md'));
+});
+
+test('Antigravity incremental tail reading redacts secrets, confines paths, and recovers async subagent wakeups', async t => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rho-agy-inc-')));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+  const proj = path.join(dir, 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  const file = path.join(dir, 'transcript_full.jsonl');
+
+  const writeLines = (lines, append = false) => {
+    const payload = lines.map(l => JSON.stringify(l)).join('\n') + '\n';
+    if (append) fs.appendFileSync(file, payload);
+    else fs.writeFileSync(file, payload);
+  };
+
+  writeLines([
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-10T10:00:00Z', content: '<USER_REQUEST>\nInspect with token sk-ant-api03-1234567890abcdefghijklmnop\n</USER_REQUEST>' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-10T10:00:01Z', tool_calls: [
+      { name: 'read_file', args: { Path: JSON.stringify(path.join(proj, 'data/in.csv')) } },
+      { name: 'read_file', args: { Path: '"/etc/passwd"' } }
+    ] },
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-12-10T10:00:02Z', content: 'ok' },
+    { step_index: 3, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-12-10T10:00:02Z', content: 'denied' },
+    { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-10T10:00:03Z', content: 'Waiting on background subagent with Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' }
+  ]);
+
+  const first = await readNativeSessionIncremental({ file, producer: 'antigravity', scope: { root: proj } });
+  assert.equal(first.unchanged, false);
+  assert.equal(first.turns.length, 1);
+  assert.ok(!first.turns[0].prompt.includes('sk-ant-'));
+  assert.ok(first.turns[0].reply.includes('Bearer [REDACTED]'));
+  assert.deepEqual(first.turns[0].tools.map(x => x.paths), [['data/in.csv'], []]);
+
+  // Simulate an async subagent wakeup appending steps to Turn 1 after step 4 had settled!
+  writeLines([
+    { step_index: 5, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-12-10T10:02:00Z', content: 'Subagent result arrived.' },
+    { step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-10T10:02:01Z', tool_calls: [
+      { name: 'write_file', args: { Path: JSON.stringify(path.join(proj, 'results/out.csv')) } }
+    ] },
+    { step_index: 7, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-12-10T10:02:02Z', content: 'Wrote results/out.csv' },
+    { step_index: 8, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-10T10:02:03Z', content: 'All done.' }
+  ], true);
+
+  const resumed = await readNativeSessionIncremental({ file, producer: 'antigravity', scope: { root: proj }, inode: first.inode, byteOffset: first.safeByteOffset });
+  assert.equal(resumed.reset, true, 'orphan post-wakeup activity triggers a lossless reread of the reopened turn');
+  assert.equal(resumed.turns.length, 1);
+  assert.equal(resumed.turns[0].tools.length, 3);
+  assert.deepEqual(resumed.turns[0].tools[2].paths, ['results/out.csv']);
+  assert.equal(resumed.turns[0].reply, 'All done.');
+
+  // Now append a normal Turn 2: byte-offset resume skips Turn 1 completely (reset === false).
+  writeLines([
+    { step_index: 9, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-10T10:05:00Z', content: '<USER_REQUEST>\nSecond turn\n</USER_REQUEST>' },
+    { step_index: 10, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-10T10:05:02Z', content: 'Second reply.' }
+  ], true);
+
+  const delta = await readNativeSessionIncremental({ file, producer: 'antigravity', scope: { root: proj }, inode: resumed.inode, byteOffset: resumed.safeByteOffset });
+  assert.equal(delta.reset, false);
+  assert.equal(delta.turns.length, 1);
+  assert.equal(delta.turns[0].id, 'step-9');
+  assert.equal(delta.turns[0].reply, 'Second reply.');
 });
