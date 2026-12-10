@@ -21,10 +21,12 @@ export const presentation: PluginPresentation = {
   readOnly: false, runsCode: false,
 };
 export const operationPresentation = {
-  'annotation.create': { order: 10, displayName: 'Create', description: "Submits a comment with its exact source anchor and message.", readOnly: false, runsCode: false },
-  'annotation.list': { order: 20, displayName: 'List', description: "Lists comments and their reply state.", readOnly: true, runsCode: false },
-  'annotation.read': { order: 30, displayName: 'Read', description: "Reads a comment and its retained source context.", readOnly: true, runsCode: false },
-  'annotation.reply': { order: 40, displayName: 'Reply', description: "Links an explicit reply to a submitted comment.", readOnly: false, runsCode: false },
+  'annotation.create': { order: 10, displayName: 'Create', description: "Submits a sticky note or comment with its exact sub-resource anchor and message.", readOnly: false, runsCode: false },
+  'annotation.list': { order: 20, displayName: 'List', description: "Lists sticky notes and comments with their read and reply state.", readOnly: true, runsCode: false },
+  'annotation.read': { order: 30, displayName: 'Read', description: "Reads a sticky note and records an Agent read receipt.", readOnly: true, runsCode: false },
+  'annotation.reply': { order: 40, displayName: 'Reply', description: "Links an explicit reply to an existing sticky note thread.", readOnly: false, runsCode: false },
+  'annotation.update': { order: 45, displayName: 'Update', description: "Resolves, reopens, pins, hands off, or edits your own message on a sticky note.", readOnly: false, runsCode: false },
+  'annotation.delete': { order: 50, displayName: 'Delete', description: "Removes a sticky note thread from the workspace.", readOnly: false, runsCode: false },
 } satisfies Record<string, EntryPresentation>;
 
 export const skillPresentation: EntryPresentation = {"displayName": "Annotation workspace", "description": "Teaches Claude Code to preserve versioned anchors and link replies to submitted comments."};

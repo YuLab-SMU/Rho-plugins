@@ -36,6 +36,8 @@ export const operationPresentation = {
   'binding.close': { order: 50, displayName: 'Open and close views', description: "Releases a view binding without cancelling its work.", readOnly: false, runsCode: false },
   'binding.activity.append': { order: 61, displayName: 'Activity', description: 'Records bounded native observations from the registered adapter, without executing tools.', readOnly: false, runsCode: false },
   'binding.activity': { order: 60, displayName: 'Activity', description: "Reads observed activity for the bound session.", readOnly: true, runsCode: false },
+  'workspace.preview.set': { order: 66, displayName: 'Declare Studio preview', description: 'Declares an explicit, auto-expiring preview of an upcoming view, planned table column, or pending row filter without modifying data.', readOnly: false, runsCode: false },
+  'workspace.preview.clear': { order: 67, displayName: 'Clear Studio preview', description: 'Clears one or all declared Studio previews for this principal.', readOnly: false, runsCode: false },
 } satisfies Record<string, EntryPresentation>;
 
 export const skillPresentation: EntryPresentation = {"displayName": "Agent workspace", "description": "Teaches Claude Code to fetch explicit context and preserve the original identity of changes."};

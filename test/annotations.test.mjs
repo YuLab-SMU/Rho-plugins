@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { Documents } from '../plugins/documents/dist/index.js';
-import { Annotations } from '../plugins/annotations/dist/index.js';
+import { Annotations, projectDocumentNote, projectTableNote, projectFigureNote, projectMediaNote, describeAnchor } from '../plugins/annotations/dist/index.js';
 
 test('explicit reply outputs resolve in their owner; retries and archives preserve exact links', async () => {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'rho-answer-links-'));
@@ -64,5 +64,142 @@ test('owner-frozen UTF-16 feedback, conditional explicit replies and bounded ret
       assert.equal((await target.restore(archived))[0].state, 'available');
       assert.deepEqual(await target.state(), archived);
     } finally { await fs.rm(restoredRoot, { recursive: true, force: true }); }
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('sticky notes v2: draftless text, read receipts, handoff/resolve, extended anchors and cross-version projection', async () => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'rho-sticky-v2-'));
+  try {
+    const documents = new Documents(root);
+    let script = await documents.open('scripts/analyze.R', 'browser:local');
+    script = await documents.edit(script.id, 1, [{ from: 0, to: 0, insert: 'line1 <- 1\nline2 <- 2\nline3 <- 3\n' }], 'init', 'browser:local');
+
+    const refV1 = { id: '1'.repeat(64), version: '2'.repeat(64) };
+    const refV2 = { id: '1'.repeat(64), version: '3'.repeat(64) };
+    const rowsV1 = [
+      { GENE: 'MKI67', LOG2FC: -0.94, P_ADJ: 0.0011 },
+      { GENE: 'HLA-DRA', LOG2FC: -1.28, P_ADJ: 0.00044 },
+    ];
+    const rowsV2 = [
+      { GENE: 'MKI67', LOG2FC: -0.91, P_ADJ: 0.0012 },
+      { GENE: 'HLA-DRA', LOG2FC: -1.28, P_ADJ: 0.00044 },
+    ];
+    const tables = {
+      anchor: async () => ({ kind: 'table', resource: refV1, path: 'data/de.csv', namespace: 'genes', entityKey: 'GENE', rows: rowsV1 }),
+      rows: async () => ({ resource: { ...refV1, path: 'data/de.csv' }, rows: rowsV1, columns: [{ name: 'GENE', type: 'string' }, { name: 'LOG2FC', type: 'number' }, { name: 'P_ADJ', type: 'number' }], entityKey: 'GENE', namespace: 'genes' }),
+    };
+    const files = { resolve: async (r) => ({ ...r, path: r.id === refV1.id ? 'data/de.csv' : 'results/volcano.png' }) };
+    const annotations = new Annotations(root, { documents, tables, files });
+
+    // 1. Draftless document note captures lines + quote automatically and projects cleanly after edits above it.
+    const docNote = await annotations.create({
+      annotationId: 'note-doc-1',
+      expectedVersion: 0,
+      changeId: 'c1',
+      kind: 'question',
+      text: 'Check line 2 threshold',
+      anchor: { kind: 'document', documentId: script.id, version: script.version, from: 11, to: 21 },
+    }, 'browser:local');
+    assert.deepEqual(docNote.anchor.lines, [2, 2]);
+    assert.equal(docNote.anchor.quote.exact, 'line2 <- 2');
+    assert.equal(docNote.messages[0].draft.source.kind, 'inline');
+
+    const projMoved = projectDocumentNote(docNote, 'header <- 0\n\nline1 <- 1\nline2 <- 2\nline3 <- 3\n', script.version + 1);
+    assert.equal(projMoved.state, 'relocated');
+    assert.deepEqual(projMoved.lines, [4, 4]);
+
+    // 2. Column-anchored Agent explanation note + row-anchored human note with handoff & automatic Agent read receipt.
+    const colNote = await annotations.create({
+      annotationId: 'note-col-1',
+      expectedVersion: 0,
+      changeId: 'c2',
+      kind: 'explanation',
+      text: 'Filter out p_adj >= 0.05 first.',
+      anchor: { kind: 'table', resource: refV1, target: 'columns', columns: ['P_ADJ'] },
+    }, 'agent:claude');
+    assert.equal(describeAnchor(colNote), 'Column P_ADJ');
+
+    const rowNote = await annotations.create({
+      annotationId: 'note-rows-1',
+      expectedVersion: 0,
+      changeId: 'c3',
+      kind: 'question',
+      text: '这两个下调会不会是批次效应？',
+      anchor: { kind: 'table', resource: refV1, target: 'rows', entities: ['MKI67', 'HLA-DRA'] },
+    }, 'browser:local');
+    const handed = await annotations.update({
+      annotationId: 'note-rows-1',
+      expectedVersion: 1,
+      changeId: 'u1',
+      handoff: { targetConversationId: null },
+    }, 'browser:local');
+    assert.ok(handed.handoff?.requestedAt);
+    assert.equal(handed.reads.length, 0);
+
+    // Agent calls annotation.read -> automatic read receipt recorded!
+    const readByAgent = await annotations.read('note-rows-1', 'agent:claude');
+    assert.equal(readByAgent.reads.length, 1);
+    assert.equal(readByAgent.reads[0].principal, 'agent:claude');
+    assert.equal(readByAgent.reads[0].versionRead, 2);
+
+    // Cross-version table projection reports exact diff on MKI67 LOG2FC (-0.94 -> -0.91).
+    const projTable = projectTableNote(readByAgent, {
+      resource: refV2,
+      path: 'data/de.csv',
+      columns: ['GENE', 'LOG2FC', 'P_ADJ'],
+      rows: rowsV2,
+      entityKey: 'GENE',
+    });
+    assert.equal(projTable.applies, true);
+    assert.equal(projTable.state, 'projected');
+    assert.deepEqual(projTable.matchedEntities, ['MKI67', 'HLA-DRA']);
+    assert.ok(projTable.valueDiffs.some(d => d.rowLabel === 'MKI67' && d.column === 'LOG2FC' && d.before === -0.94 && d.after === -0.91));
+
+    // Agent replies draftlessly, then person resolves the note.
+    const replied = await annotations.reply({
+      annotationId: 'note-rows-1',
+      expectedVersion: 2,
+      changeId: 'r1',
+      replyTo: rowNote.messages[0].id,
+      text: 'Checked PCA by batch — MKI67 tracks proliferation rather than batch.',
+    }, 'agent:claude');
+    assert.equal(replied.messages.length, 2);
+
+    const resolved = await annotations.update({
+      annotationId: 'note-rows-1',
+      expectedVersion: 3,
+      changeId: 'u2',
+      status: 'resolved',
+      pinned: false,
+    }, 'browser:local');
+    assert.equal(resolved.status, 'resolved');
+    assert.equal(resolved.pinned, false);
+
+    // 3. Figure & Media anchors project cleanly.
+    const figNote = await annotations.create({
+      annotationId: 'note-fig-1',
+      expectedVersion: 0,
+      changeId: 'c4',
+      text: 'Inspect outlier cluster',
+      anchor: { kind: 'figure', figure: { path: 'results/volcano.png', sha256: '4'.repeat(64) }, layer: 0, marks: ['0:12', '0:19'], entities: { keyColumn: 'GENE', values: ['MKI67', 'HLA-DRA'] }, bbox: { x: 0.2, y: 0.3, width: 0.1, height: 0.1 } },
+    }, 'browser:local');
+    const figProj = projectFigureNote(figNote, {
+      path: 'results/volcano.png',
+      sha256: '5'.repeat(64),
+      marksByEntity: new Map([['MKI67', ['0:5']], ['HLA-DRA', ['0:8']]]),
+    });
+    assert.equal(figProj.state, 'projected');
+    assert.deepEqual(figProj.marks, ['0:5', '0:8']);
+
+    const imgRef = { id: '9'.repeat(64), version: '8'.repeat(64) };
+    const mediaNote = await annotations.create({
+      annotationId: 'note-media-1',
+      expectedVersion: 0,
+      changeId: 'c5',
+      text: 'Label overlaps axis',
+      anchor: { kind: 'media', resource: imgRef, region: { x: 0.15, y: 0.72, width: 0.2, height: 0.12 } },
+    }, 'browser:local');
+    const mediaProj = projectMediaNote(mediaNote, { resource: { id: imgRef.id, version: '7'.repeat(64) }, path: 'results/volcano.png' });
+    assert.equal(mediaProj?.state, 'projected');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });

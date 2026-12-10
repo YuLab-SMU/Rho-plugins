@@ -4,6 +4,8 @@ import { layeredSchemas } from './layered-contract.js';
 import { mcpEntry } from './mcp-entry.js';
 import { skillPresentation, presentation, operationPresentation } from './presentation.js';
 import { operationContracts } from './operations.js';
+import { PreviewStore, extractActivityLocus } from './previews.js';
+export { PreviewStore, previewLimits, previewOperationContracts, extractActivityLocus, type IntentPreviewRecord } from './previews.js';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicJson, canonical, digest, now, objectSchema as obj, publicResource, readJson, requireThat, stateDirectory, text, type DocumentSnapshotSource, type ResourceStore, type TableReader, type ResourceRef } from '@rho-workspace/plugin-contracts';
@@ -71,15 +73,21 @@ export class AgentContext {
   async recordActivity(principal: string, method: string, body: any, result: any, errorKind?: string) {
     const file = path.join(await this.directory(), 'activity.json');
     const retained = await readJson<any>(file, { cursor: 0, entries: [] });
+    const locus = !errorKind ? extractActivityLocus(method, body, result) : undefined;
     retained.entries.push({ cursor: ++retained.cursor, principal, method, at: now(), outcome: errorKind ? 'rejected' : 'returned',
       ...(errorKind ? { errorKind } : {}), ...(body.operationId ? { operationId: body.operationId } : {}),
       ...(body.documentId ? { documentId: body.documentId } : method === 'document.open' && result?.id ? { documentId: result.id } : {}), ...(result?.version ? { returnedVersion: result.version } : {}),
       ...(body.resource?.id && body.resource?.version ? { resource: { id: body.resource.id, version: body.resource.version } } : {}),
       ...(body.compositionId ? { compositionId: body.compositionId } : {}),
       ...(method === 'action.output' && ['stdout', 'stderr'].includes(body.stream) ? { stream: body.stream } : {}),
-      ...(body.contextId ? { contextId: body.contextId } : {}), ...(body.skillId ? { skillId: body.skillId } : {}), ...(body.annotationId ? { annotationId: body.annotationId } : {}) });
+      ...(body.contextId ? { contextId: body.contextId } : {}), ...(body.skillId ? { skillId: body.skillId } : {}), ...(body.annotationId ? { annotationId: body.annotationId } : {}),
+      ...(locus ? { locus } : {}) });
     retained.entries = retained.entries.slice(-this.limits.maxActivities); await atomicJson(file, retained);
   }
+  private previewStore() { return new PreviewStore(this.root); }
+  async setPreview(principal: string, body: Record<string, any>) { return this.previewStore().set(principal, body); }
+  async clearPreview(principal: string, previewId?: string, isLocalBrowser = false) { return this.previewStore().clear(principal, previewId, isLocalBrowser); }
+  async activePreviews(nowMs?: number) { return this.previewStore().list(nowMs); }
   // A run is not this owner's to read: the host resolves its facts (state, exit, the end
   // of its error stream, the files it was asked to write) and they are frozen here as given.
   async createContext(b: any, principal: string, facts: { run?: RunContext } = {}) {

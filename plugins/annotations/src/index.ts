@@ -4,11 +4,13 @@ import { skillPresentation, presentation, operationPresentation } from './presen
 import path from 'node:path';
 import { atomicJson, canonical, digest, now, readJson, requireThat, stateDirectory, type DocumentSnapshotSource, type ResourceRef } from '@rho-workspace/plugin-contracts';
 import { inputs, outputs, feedbackComposerPropsSchema } from './contract.js';
+import { lineRangeOf, quoteOf, rowSignature } from './projection.js';
+export * from './projection.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 export const annotationLimits = { maxThreads: 128, maxMessages: 256, maxAnnotationBytes: 32 * 1024 * 1024, maxReceipts: 256, maxDecisions: 256 };
 export interface AnnotationSources {
-  documents?: DocumentSnapshotSource & { anchor(id: string, version: number, from: number, to: number): Promise<any>; read(id: string): Promise<{ version: number }> };
-  tables?: { anchor(ref: ResourceRef, entities: string[]): Promise<any> };
+  documents?: DocumentSnapshotSource & { anchor(id: string, version: number, from: number, to: number): Promise<any>; read(id: string): Promise<{ version: number; content?: string; path?: string }> };
+  tables?: { anchor(ref: ResourceRef, entities: string[]): Promise<any>; rows?: (ref: ResourceRef) => Promise<{ resource: any; rows: Record<string, any>[]; columns: Array<{ name: string; type: string }>; entityKey: string | null; namespace: string | null }> };
   files?: { resolve(ref: ResourceRef): Promise<unknown> };
 }
 export class Annotations {
@@ -17,22 +19,42 @@ export class Annotations {
   private async file() { return path.join(await stateDirectory(this.root, '.rho/plugins/annotations'), 'state.json'); }
   async state(): Promise<any[]> { return readJson<any[]>(await this.file(), []); }
   async list() { return Promise.all((await this.state()).map(thread => this.read(thread.annotationId))); }
-  async read(annotationId: string) {
-    const thread = (await this.state()).find(t => t.annotationId === annotationId);
+  async read(annotationId: string, reader?: string) {
+    const all = await this.state();
+    let thread = all.find(t => t.annotationId === annotationId);
     requireThat(thread, 'not_found', 'Annotation thread is missing.');
+    // Record automatic Agent read receipts without mutating thread.version or receipts history.
+    if (reader && reader.startsWith('agent:')) {
+      const reads: Array<{ principal: string; at: string; versionRead: number }> = Array.isArray(thread.reads) ? [...thread.reads] : [];
+      const existing = reads.find(r => r.principal === reader);
+      if (!existing || existing.versionRead < thread.version) {
+        const nextReads = [...reads.filter(r => r.principal !== reader), { principal: reader, at: now(), versionRead: thread.version }].slice(-128);
+        thread = { ...thread, reads: nextReads };
+        const nextAll = all.map(t => t.annotationId === annotationId ? thread : t);
+        await atomicJson(await this.file(), nextAll);
+      }
+    }
     let sourceStatus: any = { state: 'snapshot-retained' };
     try {
       if (thread.anchor.kind === 'document') {
         requireThat(this.sources.documents, 'unavailable', 'Document owner is absent.');
         const current = await this.sources.documents.read(thread.anchor.documentId);
         sourceStatus = { state: current.version === thread.anchor.version ? 'same-version' : 'version-differs', currentVersion: current.version, anchoredVersion: thread.anchor.version };
-      } else if (thread.anchor.kind === 'resource') {
+      } else if (thread.anchor.kind === 'resource' || thread.anchor.kind === 'media') {
         requireThat(this.sources.files, 'unavailable', 'Files owner is absent.');
         await this.sources.files.resolve(thread.anchor.resource);
         sourceStatus = { state: 'same-version' };
+      } else if (thread.anchor.kind === 'figure') {
+        sourceStatus = { state: 'snapshot-retained' };
       } else {
         requireThat(this.sources.tables, 'unavailable', 'Table owner is absent.');
-        await this.sources.tables.anchor(thread.anchor.resource, thread.anchor.entities);
+        if (Array.isArray(thread.anchor.entities) && thread.anchor.entities.length > 0 && !thread.anchor.target) {
+          await this.sources.tables.anchor(thread.anchor.resource, thread.anchor.entities);
+        } else if (this.sources.tables.rows) {
+          await this.sources.tables.rows(thread.anchor.resource);
+        } else if (this.sources.files) {
+          await this.sources.files.resolve(thread.anchor.resource);
+        }
         sourceStatus = { state: 'same-version' };
       }
     } catch { sourceStatus = { state: 'source-unavailable', snapshot: 'retained' }; }
@@ -40,6 +62,67 @@ export class Annotations {
   }
   async create(b: any, author: string) { return this.submit(b, author, false); }
   async reply(b: any, author: string) { return this.submit(b, author, true); }
+  async update(b: any, author: string, localOwner = false) {
+    requireThat(/^[A-Za-z0-9._:@-]{1,128}$/.test(b.annotationId) && /^[A-Za-z0-9._:@-]{1,128}$/.test(b.changeId) && Number.isSafeInteger(b.expectedVersion) && b.expectedVersion > 0, 'invalid', 'Invalid update identity or version.');
+    const all = await this.state(), current = all.find(t => t.annotationId === b.annotationId);
+    requireThat(current, 'not_found', 'Annotation thread is missing.');
+    const requestDigest = digest(canonical({ b, author, update: true }));
+    const old = current.receipts.find((r: any) => r.changeId === b.changeId);
+    if (old) { requireThat(old.requestDigest === requestDigest, 'conflict', 'Update changeId names different content or author.'); return { ...current, receipt: old }; }
+    requireThat(current.version === b.expectedVersion, 'stale', 'Annotation advanced; read the current thread before updating.', { actualVersion: current.version });
+    requireThat(b.status !== undefined || b.pinned !== undefined || b.handoff !== undefined || b.editMessage !== undefined, 'invalid', 'Specify status, pinned, handoff or editMessage to update.');
+    const version = current.version + 1, at = now();
+    let messages = current.messages;
+    if (b.editMessage) {
+      const trimmed = typeof b.editMessage.text === 'string' ? b.editMessage.text.trim() : '';
+      requireThat(trimmed.length > 0 && Buffer.byteLength(b.editMessage.text) <= 32768, 'invalid', 'Updated message must be non-empty and within 32 KiB.');
+      const idx = messages.findIndex((m: any) => m.id === b.editMessage.messageId);
+      requireThat(idx >= 0, 'not_found', 'Target message is missing.');
+      const sameLocalPerson = localOwner && (messages[idx].author === 'browser:local' || messages[idx].author === 'operator');
+      requireThat(messages[idx].author === author || sameLocalPerson, 'unauthorized', 'Only the original author may edit a message.');
+      messages = messages.map((m: any, i: number) => i !== idx ? m : {
+        ...m,
+        editedAt: at,
+        draft: { source: { kind: 'inline' }, sha256: digest(b.editMessage.text), text: b.editMessage.text },
+      });
+    }
+    const nextHandoff = b.handoff === undefined
+      ? current.handoff
+      : b.handoff === null
+        ? null
+        : { requestedAt: at, requestedBy: author, ...(b.handoff.targetConversationId !== undefined ? { targetConversationId: b.handoff.targetConversationId } : {}) };
+    const receipt = { changeId: b.changeId, requestDigest, version, author, at };
+    const receipts = [...current.receipts, receipt].slice(-this.limits.maxReceipts);
+    const next: any = {
+      ...current,
+      version,
+      messages,
+      ...(b.status !== undefined ? { status: b.status } : {}),
+      ...(b.pinned !== undefined ? { pinned: !!b.pinned } : {}),
+      ...(nextHandoff !== undefined ? { handoff: nextHandoff } : {}),
+      receipts,
+      receipt,
+      retainedFromVersion: receipts[0].version,
+    };
+    const state = all.map(t => t === current ? next : t);
+    requireThat(Buffer.byteLength(JSON.stringify(state)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation metadata budget reached.');
+    await atomicJson(await this.file(), state);
+    return next;
+  }
+  async delete(b: any, author: string, human = false) {
+    requireThat(/^[A-Za-z0-9._:@-]{1,128}$/.test(b.annotationId) && /^[A-Za-z0-9._:@-]{1,128}$/.test(b.changeId), 'invalid', 'Invalid delete identity.');
+    requireThat(b.expectedVersion === undefined || (Number.isSafeInteger(b.expectedVersion) && b.expectedVersion > 0), 'invalid', 'Invalid expectedVersion.');
+    const all = await this.state(), current = all.find(t => t.annotationId === b.annotationId);
+    if (!current) return { annotationId: b.annotationId, deleted: false };
+    const soleAuthor = Array.isArray(current.messages) && current.messages.every((m: any) => m.author === author) && !(current.decisions?.length);
+    requireThat(human || soleAuthor, 'unauthorized', 'Only a person in the browser or the sole author of an un-replied note may delete it.');
+    if (b.expectedVersion !== undefined) {
+      requireThat(current.version === b.expectedVersion, 'stale', 'Annotation advanced; read the current thread before deleting.', { actualVersion: current.version });
+    }
+    const next = all.filter(t => t.annotationId !== b.annotationId);
+    await atomicJson(await this.file(), next);
+    return { annotationId: b.annotationId, deleted: true };
+  }
   async decide(b: any, author: string, human = false) {
     requireThat(/^[A-Za-z0-9._:@-]{1,128}$/.test(b.changeId) && Number.isSafeInteger(b.expectedVersion) && b.expectedVersion > 0, 'invalid', 'Invalid decision identity or version.');
     requireThat(human, 'unauthorized', 'Only an authenticated browser person records a review decision.');
@@ -81,33 +164,132 @@ export class Annotations {
     requireThat(current || all.length < this.limits.maxThreads, 'limit', 'Annotation thread budget reached; submitted content is retained.', { limit: 'maxThreads', maximum: this.limits.maxThreads });
     requireThat(all.reduce((n, t) => n + t.messages.length, 0) < this.limits.maxMessages, 'limit', 'Annotation message budget reached; submitted content is retained.', { limit: 'maxMessages', maximum: this.limits.maxMessages });
     const documents = this.sources.documents;
-    requireThat(documents && b.draft, 'unavailable', 'A versioned Documents draft is required.');
-    const draft = await documents.snapshot(b.draft.documentId, b.draft.version);
-    requireThat(draft.code.trim().length, 'invalid', 'Submitted draft must not be empty.');
+    let draftPayload: { source: any; sha256: string; text: string };
+    if (b.draft) {
+      requireThat(documents, 'unavailable', 'A versioned Documents draft is required.');
+      const draft = await documents.snapshot(b.draft.documentId, b.draft.version);
+      requireThat(draft.code.trim().length, 'invalid', 'Submitted draft must not be empty.');
+      draftPayload = { source: draft.source, sha256: draft.sha256, text: draft.code };
+    } else {
+      requireThat(typeof b.text === 'string' && b.text.trim().length > 0 && Buffer.byteLength(b.text) <= 32768, 'invalid', 'Submitted note text must not be empty and must stay within 32 KiB.');
+      draftPayload = { source: { kind: 'inline' }, sha256: digest(b.text), text: b.text };
+    }
     let source = current?.source;
+    let storedAnchor = current?.anchor ?? b.anchor;
     if (!reply) {
-      requireThat(b.anchor && ['document', 'table', 'resource'].includes(b.anchor.kind), 'invalid', 'Select a document, table or resource anchor.');
-      if (b.anchor.kind === 'document') source = await documents.anchor(b.anchor.documentId, b.anchor.version, b.anchor.from, b.anchor.to);
-      else if (b.anchor.kind === 'resource') {
+      requireThat(b.anchor && ['document', 'table', 'figure', 'media', 'resource'].includes(b.anchor.kind), 'invalid', 'Select a document, table, figure, media or resource anchor.');
+      if (b.anchor.kind === 'document') {
+        requireThat(documents, 'unavailable', 'Document owner is required for document anchors.');
+        const anchored = await documents.anchor(b.anchor.documentId, b.anchor.version, b.anchor.from, b.anchor.to);
+        let lines = b.anchor.lines;
+        let quote = b.anchor.quote;
+        try {
+          const snap = await documents.snapshot(b.anchor.documentId, b.anchor.version);
+          if (!lines) lines = lineRangeOf(snap.code, b.anchor.from, b.anchor.to);
+          if (!quote) quote = { ...quoteOf(snap.code, b.anchor.from, b.anchor.to), sha256: anchored.sha256 };
+        } catch { /* retain exact anchored snippet even if full snapshot unavailable */ }
+        source = { ...anchored, ...(lines ? { lines } : {}), ...(quote ? { quote } : {}) };
+        storedAnchor = {
+          ...b.anchor,
+          ...(anchored.source?.path && !b.anchor.path ? { path: anchored.source.path } : {}),
+          ...(lines ? { lines } : {}),
+          ...(quote ? { quote } : {}),
+        };
+      } else if (b.anchor.kind === 'resource') {
         requireThat(this.sources.files, 'unavailable', 'Files owner is required.');
         const { storage, ...metadata } = await this.sources.files.resolve(b.anchor.resource) as any;
         source = { kind: 'resource', resource: b.anchor.resource, metadata };
+        storedAnchor = { ...b.anchor, ...(metadata?.path && !b.anchor.path ? { path: metadata.path } : {}) };
+      } else if (b.anchor.kind === 'media') {
+        requireThat(this.sources.files, 'unavailable', 'Files owner is required for media anchors.');
+        const { storage, ...metadata } = await this.sources.files.resolve(b.anchor.resource) as any;
+        source = { kind: 'media', resource: b.anchor.resource, region: b.anchor.region, metadata };
+        storedAnchor = { ...b.anchor, ...(metadata?.path && !b.anchor.path ? { path: metadata.path } : {}) };
+      } else if (b.anchor.kind === 'figure') {
+        requireThat(b.anchor.figure && (b.anchor.figure.sha256 || b.anchor.figure.cellId || b.anchor.figure.path), 'invalid', 'Figure anchor must name a cellId, file path or sha256.');
+        source = { kind: 'figure', figure: b.anchor.figure, ...(b.anchor.layer !== undefined ? { layer: b.anchor.layer } : {}), ...(b.anchor.entities ? { entities: b.anchor.entities } : {}), ...(b.anchor.bbox ? { bbox: b.anchor.bbox } : {}) };
       } else {
         requireThat(this.sources.tables, 'unavailable', 'Table anchor owner is unavailable.');
-        source = await this.sources.tables.anchor(b.anchor.resource, b.anchor.entities);
+        const hasEntities = Array.isArray(b.anchor.entities) && b.anchor.entities.length > 0;
+        const hasRowSnaps = Array.isArray(b.anchor.rowSnapshots) && b.anchor.rowSnapshots.length > 0;
+        const hasColumns = Array.isArray(b.anchor.columns) && b.anchor.columns.length > 0;
+        const hasFilter = !!b.anchor.filter;
+        requireThat(hasEntities || hasRowSnaps || hasColumns || hasFilter, 'invalid', 'Table anchor must specify entities, rowSnapshots, columns or filter.');
+        if (hasEntities && !b.anchor.target && !hasColumns && !hasFilter && !hasRowSnaps) {
+          const anchored = await this.sources.tables.anchor(b.anchor.resource, b.anchor.entities);
+          const resolvedPath = b.anchor.path ?? anchored?.path;
+          source = resolvedPath && !anchored?.path ? { ...anchored, path: resolvedPath } : anchored;
+          storedAnchor = resolvedPath && !b.anchor.path ? { ...b.anchor, path: resolvedPath } : b.anchor;
+        } else {
+          requireThat(this.sources.tables.rows, 'unavailable', 'Table row reader is unavailable for extended table anchors.');
+          const data = await this.sources.tables.rows!(b.anchor.resource);
+          const colNames = new Set(data.columns.map(c => c.name));
+          if (hasColumns) requireThat(b.anchor.columns.every((c: string) => colNames.has(c)), 'invalid', 'Anchored columns must exist in this table version.');
+          if (hasFilter) requireThat(colNames.has(b.anchor.filter.column), 'invalid', 'Filter column must exist in this table version.');
+          let rows: Record<string, any>[] = [];
+          let enrichedSnapshots = b.anchor.rowSnapshots;
+          if (hasEntities) {
+            requireThat(data.entityKey, 'invalid', 'Entity table anchors require a declared entity key.');
+            const wanted = new Set(b.anchor.entities);
+            rows = data.rows.filter(r => wanted.has(String(r[data.entityKey!])));
+            requireThat(rows.length === wanted.size, 'invalid', 'Choose unique stable entity keys present in the exact table version.');
+          } else if (hasRowSnaps) {
+            const allCols = data.columns.map(c => c.name);
+            enrichedSnapshots = b.anchor.rowSnapshots.map((snap: any) => {
+              const row = Number.isInteger(snap.index) && snap.index >= 0 && snap.index < data.rows.length ? data.rows[snap.index] : undefined;
+              if (row) {
+                rows.push(row);
+                return { ...snap, signature: snap.signature || rowSignature(row, allCols), values: snap.values ?? row };
+              }
+              return snap;
+            });
+          }
+          const resolvedPath = b.anchor.path ?? data.resource?.path;
+          source = {
+            kind: 'table',
+            resource: b.anchor.resource,
+            ...(resolvedPath ? { path: resolvedPath } : {}),
+            ...(b.anchor.target ? { target: b.anchor.target } : {}),
+            ...(data.namespace ? { namespace: data.namespace } : {}),
+            ...(data.entityKey ? { entityKey: data.entityKey } : {}),
+            ...(hasColumns ? { columns: b.anchor.columns } : {}),
+            ...(hasFilter ? { filter: b.anchor.filter } : {}),
+            ...(rows.length ? { rows } : {}),
+          };
+          storedAnchor = {
+            ...b.anchor,
+            ...(resolvedPath ? { path: resolvedPath } : {}),
+            ...(enrichedSnapshots ? { rowSnapshots: enrichedSnapshots } : {}),
+          };
+        }
       }
     }
-    // These are explicit references supplied by the reply author, not inferred
+    // These are explicit references supplied by the author, not inferred
     // from a later run or matching filename. Resolution checks project containment.
     if (b.resources?.length) {
-      requireThat(reply && this.sources.files, 'unavailable', 'Reply resources require their Files owner.');
+      requireThat(this.sources.files, 'unavailable', 'Linked resources require their Files owner.');
       for (const resource of b.resources) await this.sources.files!.resolve(resource);
     }
     const version = (current?.version ?? 0) + 1;
     const receipt = { changeId: b.changeId, requestDigest, version, author, at: now() };
-    const message = { id: digest(canonical([b.annotationId, version, requestDigest])), author, at: receipt.at, draft: { source: draft.source, sha256: draft.sha256, text: draft.code }, ...(reply ? { replyTo: b.replyTo } : {}), ...(b.resources ? { resources: b.resources.map((r: ResourceRef) => ({ id: r.id, version: r.version })) } : {}) };
+    const message = { id: digest(canonical([b.annotationId, version, requestDigest])), author, at: receipt.at, draft: draftPayload, ...(reply ? { replyTo: b.replyTo } : {}), ...(b.resources ? { resources: b.resources.map((r: ResourceRef) => ({ id: r.id, version: r.version })) } : {}) };
     const receipts = [...(current?.receipts ?? []), receipt].slice(-this.limits.maxReceipts);
-    const result = { annotationId: b.annotationId, version, anchor: current?.anchor ?? b.anchor, source, messages: [...(current?.messages ?? []), message], ...(current?.decisions ? { decisions: current.decisions } : {}), receipts, receipt, retainedFromVersion: receipts[0].version };
+    const result: any = {
+      annotationId: b.annotationId,
+      version,
+      anchor: storedAnchor,
+      source,
+      messages: [...(current?.messages ?? []), message],
+      ...(current?.decisions ? { decisions: current.decisions } : {}),
+      kind: current?.kind ?? b.kind ?? (author.startsWith('agent:') ? 'explanation' : 'note'),
+      status: current?.status ?? 'open',
+      pinned: current?.pinned ?? b.pinned ?? true,
+      ...(current?.handoff !== undefined ? { handoff: current.handoff } : {}),
+      reads: current?.reads ?? [],
+      receipts,
+      receipt,
+      retainedFromVersion: receipts[0].version,
+    };
     const next = [...all.filter(t => t.annotationId !== b.annotationId), result];
     requireThat(Buffer.byteLength(JSON.stringify(next)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation metadata byte budget reached.', { limit: 'maxAnnotationBytes', maximum: this.limits.maxAnnotationBytes });
     await atomicJson(await this.file(), next); return result;
@@ -125,7 +307,7 @@ export class Annotations {
       else requireThat(anchor.kind === 'table' && hash(anchor.resource?.id) && hash(anchor.resource?.version) && Array.isArray(anchor.entities) && anchor.entities.length > 0 && new Set(anchor.entities).size === anchor.entities.length && source.kind === 'table' && canonical(source.resource) === canonical(anchor.resource) && typeof source.namespace === 'string' && typeof source.entityKey === 'string' && Array.isArray(source.rows) && source.rows.length === anchor.entities.length && new Set(source.rows.map((r: any) => r[source.entityKey])).size === anchor.entities.length && source.rows.every((r: any) => anchor.entities.includes(r[source.entityKey])), 'invalid', 'Invalid archived table anchor snapshot.');
       const messages = new Set<string>();
       for (const [index, message] of thread.messages.entries()) {
-        requireThat(hash(message?.id) && !messages.has(message.id) && typeof message.author === 'string' && typeof message.at === 'string' && message.draft?.source?.kind === 'buffer' && typeof message.draft.text === 'string' && digest(message.draft.text) === message.draft.sha256 && (index === 0 ? !message.replyTo : messages.has(message.replyTo)), 'invalid', 'Invalid archived message or explicit reply relationship.');
+        requireThat(hash(message?.id) && !messages.has(message.id) && typeof message.author === 'string' && typeof message.at === 'string' && (message.draft?.source?.kind === 'buffer' || message.draft?.source?.kind === 'inline') && typeof message.draft.text === 'string' && digest(message.draft.text) === message.draft.sha256 && (index === 0 ? !message.replyTo : messages.has(message.replyTo)), 'invalid', 'Invalid archived message or explicit reply relationship.');
         messages.add(message.id);
         requireThat(message.resources === undefined || index > 0 && Array.isArray(message.resources) && message.resources.length <= 16 && message.resources.every((r: any) => hash(r?.id) && hash(r?.version)) && new Set(message.resources.map((r: any) => r.id + '@' + r.version)).size === message.resources.length, 'invalid', 'Invalid archived reply resource references.');
       }
@@ -153,7 +335,7 @@ export class Annotations {
 const content = readSkillFile(new URL('../skills/annotations-workspace/SKILL.md', import.meta.url)).body;
 export const plugin = { entryVersion: '1.0', id: 'annotations', package: '@rho-workspace/plugin-annotations', version: '0.5.2', requires: ['documents'], capabilities: ['annotations'], presentation,
   components: [{ id: 'rho.feedback', version: '0.2.0', owner: 'rho-plugins.annotations', bindings: { draft: 'document' }, propsSchema: feedbackComposerPropsSchema, ui: './ui', presentation: { displayName: 'Feedback', description: 'Asks about selected objects and follows original delivery and linked replies.', readOnly: false, runsCode: false } }],
-  operations: Object.entries(inputs).map(([method, inputSchema]) => ({ method, presentation: method === 'annotation.decide' ? { displayName: 'Record decision', description: 'Records the person’s decision about exact result versions.', readOnly: false, runsCode: false } : operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, inputSchema, outputSchema: outputs[method as keyof typeof outputs], requires: ['documents'], effect: method === 'annotation.create' || method === 'annotation.reply' || method === 'annotation.decide' ? 'metadata' as const : 'read' as const })),
+  operations: Object.entries(inputs).map(([method, inputSchema]) => ({ method, presentation: method === 'annotation.decide' ? { displayName: 'Record decision', description: 'Records the person’s decision about exact result versions.', readOnly: false, runsCode: false } : operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, inputSchema, outputSchema: outputs[method as keyof typeof outputs], requires: ['documents'], effect: ['annotation.create', 'annotation.reply', 'annotation.update', 'annotation.delete', 'annotation.decide'].includes(method) ? 'metadata' as const : 'read' as const })),
   skills: [{
     id: 'annotations.workspace', version: '1.1', content, digest: digest(content), presentation: skillPresentation,
     intent: 'Submit and follow anchored feedback without rebasing the original message.',

@@ -1,6 +1,7 @@
 import { feedbackSchemas } from './feedback-contract.js';
 import { nativeSchemas } from './contract.js';
 import { activityOperationContracts } from './activity-contract.js';
+import { previewOperationContracts } from './previews.js';
 // Owner business contracts. Application project/authentication fields are separate.
 const legacyOperationContracts = {
   "context.create": {
@@ -430,6 +431,7 @@ import { externalSessionOperations } from './external-session-contract.js';
 export const operationContracts = {
   ...externalSessionOperations,
   ...activityOperationContracts,
+  ...previewOperationContracts,
   ...legacyOperationContracts,
   'feedback.submit': { inputSchema: feedbackSchemas.FeedbackSubmitInput, outputSchema: feedbackSchemas.SubmissionRecord, requires: ['documents', 'annotations'], effect: 'metadata' as const },
   'feedback.read': { inputSchema: feedbackSchemas.FeedbackReadInput, outputSchema: feedbackSchemas.FeedbackReadOutput, requires: ['annotations'], effect: 'metadata' as const },
