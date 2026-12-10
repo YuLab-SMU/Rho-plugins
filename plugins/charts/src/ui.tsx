@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 // A scatter of two declared numeric columns of one table version. Every point carries its
 // stable entity key, so a selection made here and a selection made in a table of the same
@@ -19,6 +19,27 @@ export interface ScatterViewProps {
   selectionScope?: { kind: 'shared'; id: string };
   // That channel as the host last read it.
   sharedSelection?: SharedSelection | null;
+  // Shared single-row view toolbar provided by the host shell; without one the scatter renders its own bar.
+  toolbar?: (controls: ReactNode) => ReactNode;
+}
+const chartStyles = `
+.rho-chart{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--color-surface,#fff);color:var(--color-ink,#202927);font-family:var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif)}
+.rho-chart-bar{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 10px;border-bottom:1px solid var(--color-divider,#edf0ee);font-size:12px;color:var(--color-muted,#596560)}
+.rho-chart-meta{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--color-muted,#596560)}
+.rho-chart-meta strong{font-weight:600;color:var(--color-ink,#202927)}
+.rho-chart-sel{padding:1px 7px;border-radius:999px;background:var(--color-accent-soft,#e5f1e9);color:var(--color-accent-strong,#164e3c);font-size:11.5px;font-weight:600}
+.rho-chart-btn{min-height:26px;padding:2px 9px;border:1px solid var(--color-control-border,#cbd3ce);border-radius:6px;background:var(--color-surface,#fff);color:var(--color-ink,#202927);font:500 12px/1.3 inherit;cursor:pointer}
+.rho-chart-btn:hover{background:var(--color-hover,#eef2ef)}
+.rho-chart-bar .rho-chart-btn{margin-left:auto}
+.rho-chart-alert{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;border-bottom:1px solid var(--color-divider,#edf0ee);background:color-mix(in srgb,var(--color-failed,#b13f38) 8%,var(--color-surface,#fff));color:var(--color-failed,#b13f38);font-size:12px}
+.rho-chart-stage{flex:1;min-height:0;position:relative}
+.rho-chart-pt:hover .rho-chart-dot{stroke:var(--color-ink,#202927);stroke-width:1.5}
+`;
+let chartStylesAdded = false;
+function ensureChartStyles() {
+  if (chartStylesAdded || typeof document === 'undefined') return;
+  chartStylesAdded = true;
+  const s = document.createElement('style'); s.dataset.owner = 'rho-plugins.charts'; s.textContent = chartStyles; document.head.appendChild(s);
 }
 // Margins in pixels; the plot takes the rest of whatever space the view is given.
 const margin = { left: 56, right: 16, top: 12, bottom: 40 };
@@ -28,7 +49,8 @@ function extent(values: number[]): [number, number] {
   return low === high ? [low - 1, high + 1] : [low, high];
 }
 
-export function ScatterView({ view, projectId, client, selectable = true, selectionScope, sharedSelection }: ScatterViewProps) {
+export function ScatterView({ view, projectId, client, selectable = true, selectionScope, sharedSelection, toolbar }: ScatterViewProps) {
+  ensureChartStyles();
   const resource = view.bindings.data as Ref | undefined;
   const x = String(view.props.x ?? ''), y = String(view.props.y ?? '');
   const scope = selectionScope ?? { kind: 'shared' as const, id: view.id };
@@ -75,36 +97,47 @@ export function ScatterView({ view, projectId, client, selectable = true, select
     const sy = (v: number) => box.height - box.bottom - (v - ys[0]) / (ys[1] - ys[0]) * (box.height - box.top - box.bottom);
     return { complete, missing: plot.points.length - complete.length, sx, sy, xs, ys };
   }, [plot, box.width, box.height]);
-  if (!resource) return <p style={{ padding: 12, fontSize: 12 }}>This view has no table.</p>;
-  const bar: CSSProperties = { display: 'flex', gap: 8, alignItems: 'center', padding: '6px 12px', fontSize: 12, borderBottom: '1px solid var(--color-divider, #e8ebe9)', flexWrap: 'wrap' };
-  const control: CSSProperties = { font: 'inherit', fontSize: 12, border: '1px solid var(--color-control-border, #c3c9c6)', borderRadius: 6, padding: '2px 8px', background: 'var(--color-surface, #fff)', color: 'inherit' };
-  const count = !plot ? 'Reading points…' : plot.downsampled ? `${plot.points.length.toLocaleString()} of ${plot.originalPoints.toLocaleString()} points, every ${Math.ceil(plot.originalPoints / plot.points.length)}th` : `${plot.points.length.toLocaleString()} points`;
+  if (!resource) return <p style={{ padding: 14, fontSize: 12.5, color: 'var(--color-muted, #596560)' }}>This view has no table.</p>;
+  const count = !plot ? 'Reading points…' : plot.downsampled ? `${plot.points.length.toLocaleString()} of ${plot.originalPoints.toLocaleString()} points (every ${Math.ceil(plot.originalPoints / plot.points.length)}th)` : `${plot.points.length.toLocaleString()} points`;
   const any = chosen.size > 0;
-  return <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-    <div style={bar} role="toolbar" aria-label="Scatter">
-      <span>{count}{placed?.missing ? ` · ${placed.missing} without both values` : ''}</span>
-      {any && <span>· {chosen.size} selected</span>}
-      {any && selectable && <button style={control} onClick={() => publish(new Set())}>Clear selection</button>}
-    </div>
-    {failure && <div role="alert" style={{ ...bar, color: 'var(--color-failed, #b23b37)' }}>{failure}<button style={control} onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
-    {placed && <div ref={frame} style={{ flex: 1, minHeight: 0, position: 'relative' }}><svg viewBox={`0 0 ${box.width} ${box.height}`} width={box.width} height={box.height} style={{ position: 'absolute', inset: 0, display: 'block' }} role="img"
+  const barControls = <>
+    <span className="rho-chart-meta" data-toolbar-lead="">
+      <strong>{y}</strong><span>by</span><strong>{x}</strong><span>· {count}{placed?.missing ? ` · ${placed.missing} missing` : ''}</span>
+      {any && <span className="rho-chart-sel">{chosen.size} selected</span>}
+    </span>
+    {any && selectable && <button className="rho-chart-btn" onClick={() => publish(new Set())}>Clear selection</button>}
+  </>;
+  const ticks = [0.25, 0.5, 0.75];
+  return <div className="rho-chart">
+    {toolbar ? toolbar(barControls) : <div className="rho-chart-bar" role="toolbar" aria-label="Scatter">{barControls}</div>}
+    {failure && <div role="alert" className="rho-chart-alert"><span>{failure}</span><button className="rho-chart-btn" onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
+    {placed && <div ref={frame} className="rho-chart-stage"><svg viewBox={`0 0 ${box.width} ${box.height}`} width={box.width} height={box.height} style={{ position: 'absolute', inset: 0, display: 'block' }} role="img"
       aria-label={`${y} by ${x}: ${placed.complete.length} points${any ? `, ${chosen.size} selected` : ''}`}>
-      <line x1={box.left} y1={box.height - box.bottom} x2={box.width - box.right} y2={box.height - box.bottom} stroke="var(--color-control-border, #c3c9c6)" />
-      <line x1={box.left} y1={box.top} x2={box.left} y2={box.height - box.bottom} stroke="var(--color-control-border, #c3c9c6)" />
-      {placed.complete.length > 0 && <g fontSize={11} fill="var(--color-muted, #545e63)">
+      {ticks.map(t => {
+        const gx = box.left + t * (box.width - box.left - box.right);
+        const gy = box.top + t * (box.height - box.top - box.bottom);
+        return <g key={t} stroke="var(--color-divider, #edf0ee)" strokeDasharray="2 3">
+          <line x1={gx} y1={box.top} x2={gx} y2={box.height - box.bottom} />
+          <line x1={box.left} y1={gy} x2={box.width - box.right} y2={gy} />
+        </g>;
+      })}
+      <line x1={box.left} y1={box.height - box.bottom} x2={box.width - box.right} y2={box.height - box.bottom} stroke="var(--color-hairline-strong, #bcc8c1)" />
+      <line x1={box.left} y1={box.top} x2={box.left} y2={box.height - box.bottom} stroke="var(--color-hairline-strong, #bcc8c1)" />
+      {placed.complete.length > 0 && <g fontSize={11} fill="var(--color-muted, #596560)">
         <text x={box.left} y={box.height - box.bottom + 16} textAnchor="start">{format(placed.xs[0])}</text>
         <text x={box.width - box.right} y={box.height - box.bottom + 16} textAnchor="end">{format(placed.xs[1])}</text>
         <text x={box.left - 6} y={box.height - box.bottom} textAnchor="end">{format(placed.ys[0])}</text>
         <text x={box.left - 6} y={box.top + 10} textAnchor="end">{format(placed.ys[1])}</text>
-        <text x={(box.left + box.width - box.right) / 2} y={box.height - 6} textAnchor="middle">{x}</text>
-        <text x={14} y={(box.top + box.height - box.bottom) / 2} textAnchor="middle" transform={`rotate(-90 14 ${(box.top + box.height - box.bottom) / 2})`}>{y}</text>
+        <text x={(box.left + box.width - box.right) / 2} y={box.height - 6} textAnchor="middle" fontWeight={600} fill="var(--color-ink, #202927)">{x}</text>
+        <text x={14} y={(box.top + box.height - box.bottom) / 2} textAnchor="middle" fontWeight={600} fill="var(--color-ink, #202927)" transform={`rotate(-90 14 ${(box.top + box.height - box.bottom) / 2})`}>{y}</text>
       </g>}
       {placed.complete.map(p => {
         const on = chosen.has(p.key);
-        return <g key={p.key} data-entity={p.key} data-selected={on || undefined} style={{ cursor: selectable ? 'pointer' : 'default' }}
+        return <g key={p.key} className="rho-chart-pt" data-entity={p.key} data-selected={on || undefined} style={{ cursor: selectable ? 'pointer' : 'default' }}
           onClick={() => { if (!selectable) return; const next = new Set(chosen); if (on) next.delete(p.key); else next.add(p.key); publish(next); }}>
+          <title>{`${p.key}: ${x}=${format(p.x)}, ${y}=${format(p.y)}`}</title>
           <circle cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={9} fill="transparent" />
-          <circle cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={on ? 5.5 : 3.5} fill={on ? 'var(--color-accent-strong, #2347b8)' : 'var(--color-accent, #3a68f0)'} fillOpacity={any && !on ? 0.3 : 0.8} stroke={on ? 'var(--color-surface, #fff)' : 'none'} strokeWidth={1.5} />
+          <circle className="rho-chart-dot" cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={on ? 5.5 : 3.5} fill={on ? 'var(--color-accent-strong, #164e3c)' : 'var(--color-accent, #1e6b52)'} fillOpacity={any && !on ? 0.25 : 0.8} stroke={on ? 'var(--color-surface, #fff)' : 'none'} strokeWidth={1.5} />
         </g>;
       })}
     </svg></div>}

@@ -36,16 +36,15 @@ export interface HtmlViewProps {
 }
 
 const styles = `
-.rho-html{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--surface,#fff)}
+.rho-html{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--color-surface,#fff)}
 .rho-html-frame{flex:1 1 auto;width:100%;min-height:0;border:0;background:#fff;color-scheme:light}
-.rho-html-note{margin:0;padding:6px 14px;border-bottom:1px solid var(--divider,#eceef1);color:var(--text-muted,#5f6873);font:12.5px/1.45 var(--font-ui,system-ui,sans-serif)}
-.rho-html-wait{padding:24px 32px;color:var(--text-muted,#5f6873);font:14px/1.5 var(--font-ui,system-ui,sans-serif)}
-.rho-html-modes{display:inline-flex;border:1px solid var(--border,#d9dde3);border-radius:7px;overflow:hidden;margin-right:6px}
-.rho-html-modes button{border:0;background:transparent;font:500 12.5px/1 var(--font-ui,system-ui,sans-serif);color:var(--text-muted,#5f6873);padding:6px 11px;cursor:pointer}
-.rho-html-modes button[aria-pressed=true]{background:var(--surface-muted,#f4f5f7);color:var(--text,#1f2328)}
-.rho-html-modes button+button{border-left:1px solid var(--border,#d9dde3)}
+.rho-html-note{margin:0;padding:5px 12px;border-bottom:1px solid var(--color-divider,#edf0ee);background:var(--color-well,#f3f5f5);color:var(--color-muted,#596560);font:12px/1.45 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif)}
+.rho-html-wait{padding:20px 28px;color:var(--color-muted,#596560);font:13.5px/1.5 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif)}
+.rho-html-modes{display:inline-flex;padding:2px;border:0;border-radius:7px;background:var(--color-well,#f3f5f5)}
+.rho-html-modes button{min-height:22px;border:0;border-radius:5px;background:transparent;font:500 11.5px/1.3 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);color:var(--color-muted,#596560);padding:1px 9px;cursor:pointer}
+.rho-html-modes button[aria-pressed=true]{background:var(--color-surface,#fff);color:var(--color-ink,#202927);font-weight:600;box-shadow:0 1px 2px rgba(20,30,25,.1)}
 .rho-html-modes button:disabled{opacity:.45;cursor:default}
-.rho-html-bar{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:8px 12px;border-bottom:1px solid var(--divider,#eceef1)}
+.rho-html-bar{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-height:36px;padding:4px 10px;border-bottom:1px solid var(--color-divider,#edf0ee);background:var(--color-surface,#fff)}
 .rho-html-source{height:100%;display:flex;flex-direction:column;min-height:0}.rho-html-source>*{flex:1 1 auto;min-height:0}.rho-html-source>.rho-html-bar,.rho-html-source>.rho-html-note{flex:none}
 `;
 let injected = false;

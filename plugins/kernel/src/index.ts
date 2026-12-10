@@ -143,7 +143,7 @@ export const kernelLimits = { maxCells: 500, maxSessions: 8, maxQueued: 16, maxC
   // at most completeItems names and counts the rest; one that has not answered within
   // completeTimeoutMs is interrupted and the answer is timeout.
   completeItems: 200, completeTimeoutMs: 2000, completeLineChars: 4096,
-  inspectRows: 50, inspectColumns: 50, inspectChildren: 200, inspectCellChars: 120, inspectTextBytes: 16 * 1024, inspectSortRows: 1000000, inspectTimeoutMs: 10000, inspectGiveUpMs: 5000, inspectForkShare: 0.25, inspectForkStartMs: 2000, inspectPictureBytes: 1024 * 1024,
+  inspectRows: 50, inspectColumns: 50, inspectChildren: 200, inspectCellChars: 120, inspectTextBytes: 16 * 1024, inspectSortRows: 1000000, inspectTimeoutMs: 10000, inspectGiveUpMs: 5000, inspectForkShare: 0.25, inspectForkStartMs: 2000, inspectPictureBytes: 1024 * 1024, maxInspectedFigures: 24,
   maxPlaces: 16, remoteStartTimeoutMs: 90000, remoteCheckTimeoutMs: 60000, remoteListTimeoutMs: 30000, remoteSignalTimeoutMs: 15000, remoteEntries: 500, remoteListBytes: 1024 * 1024, remoteCopyBytes: 64 * 1024 * 1024, remoteCopyTimeoutMs: 600000, maxCopies: 500,
   serverctlReadMs: 15000, serverctlSessionS: 7 * 24 * 3600, serverSkillBytes: 256 * 1024,
   // Checkpoints and resident local supervision: automatic checkpoints on stop stay within
@@ -228,6 +228,21 @@ interface Live {
   forks: string | null; forkGone: { cell: CellRecord; problem: string } | null;
   // On Windows an R session answers on a named pipe of its own (answerPipe), closed once it has.
   pipe?: net.Server; answering?: net.Socket; answersClosed?: Promise<void>;
+  // Cached figure descriptions of inspected plot variables for the current session state, keyed by
+  // (sessionId, afterCell, name, path), so cursor ticks reuse the same immutable sha256 without
+  // re-running svglite/matplotlib on every UI event.
+  inspectedFigures?: Map<string, { sha256: string; describer?: string; marks?: number; bound?: number } | { problem: string }>;
+}
+interface InspectedFigureEntry {
+  sha256: string;
+  expression: string;
+  language: Language;
+  sessionId: string;
+  afterCell: number;
+  describer?: string;
+  marks?: number;
+  bound?: number;
+  at: string;
 }
 const markStart = '\x1eRHO:';
 // The SHA-256 of a file's bytes, read in chunks.
@@ -1365,17 +1380,30 @@ export class KernelHost {
     }
     const busy = () => live.record.state === 'starting' ? 'The session is starting.' : live.current || live.queue.length ? 'A cell is running in the session; the value can be read when it ends.' : null;
     if (busy()) return answer('busy', { problem: busy() });
+    const cacheKey = `${live.record.sessionId}:${live.record.cells}:${input.name}:${JSON.stringify(input.path ?? [])}`;
+    const cachedFigure = live.inspectedFigures?.get(cacheKey);
     const reading = live.lookups.then(() => {
       if (busy() || live.stopping || live.record.state === 'ended') return answer(live.record.state === 'ended' ? 'ended' : 'busy', { problem: busy() ?? 'The session ended.' });
       return new Promise<ReturnType<typeof answer>>(resolve => {
         const lookId = id('i-'), limits = this.limits;
         let told = false;
-        const tell = (msg: any) => { if (!told) { told = true; resolve(answer(msg.state, { problem: msg.problem, object: msg.object })); } };
+        const tell = (msg: any) => {
+          if (told) return;
+          told = true;
+          if (msg.state === 'shown' && msg.object && typeof msg.object === 'object') {
+            void this.attachInspectedFigure(live, input, cacheKey, msg.object).then(
+              () => resolve(answer(msg.state, { problem: msg.problem, object: msg.object })),
+              () => resolve(answer(msg.state, { problem: msg.problem, object: msg.object })),
+            );
+            return;
+          }
+          resolve(answer(msg.state, { problem: msg.problem, object: msg.object }));
+        };
         const slow = setTimeout(() => this.signal(live, 'SIGINT'), limits.inspectTimeoutMs);
         const giveUp = setTimeout(() => tell({ state: 'timeout', problem: 'Reading the value took too long; the session has not answered yet.' }), limits.inspectTimeoutMs + limits.inspectGiveUpMs);
         // The session stays held until it answers, whatever the caller was told.
         live.looking = { id: lookId, done: msg => { clearTimeout(slow); clearTimeout(giveUp); if (live.looking?.id === lookId) live.looking = null; tell(msg); void this.pump(live); } };
-        this.writeRunner(live, JSON.stringify({ op: 'inspect', id: lookId, ...this.question(input) }) + '\n');
+        this.writeRunner(live, JSON.stringify({ op: 'inspect', id: lookId, ...this.question(input, !!cachedFigure) }) + '\n');
       });
     });
     live.lookups = reading.catch(() => {});
@@ -1419,10 +1447,76 @@ export class KernelHost {
     return reading;
   }
   // What a reading asks its session, or the session's fork.
-  private question(input: InspectInput) {
+  private question(input: InspectInput, skipFigure = false) {
     const limits = this.limits;
-    return { name: input.name, path: input.path ?? [], offset: input.offset ?? 0, limit: Math.min(input.limit ?? limits.inspectRows, 200), sort: input.sort ?? null, picture: !!input.picture,
+    return { name: input.name, path: input.path ?? [], offset: input.offset ?? 0, limit: Math.min(input.limit ?? limits.inspectRows, 200), sort: input.sort ?? null, picture: !!input.picture, ...(skipFigure ? { skipFigure: true } : {}),
       limits: { maxColumns: limits.inspectColumns, maxChildren: limits.inspectChildren, maxCellChars: limits.inspectCellChars, maxText: limits.inspectTextBytes, maxSortRows: limits.inspectSortRows, maxPicture: limits.inspectPictureBytes } };
+  }
+  private async attachInspectedFigure(live: Live, input: InspectInput, cacheKey: string, object: Record<string, any>) {
+    live.inspectedFigures ??= new Map();
+    const figFile = typeof object.figureFile === 'string' ? object.figureFile : null;
+    delete object.figureFile;
+    if (figFile) {
+      try {
+        const bytes = await fs.readFile(figFile);
+        if (bytes.length > this.limits.maxFigureBytes) {
+          const problem = `The figure record takes ${(bytes.length / 1048576).toFixed(1)} MB, more than the ${(this.limits.maxFigureBytes / 1048576).toFixed(0)} MB limit.`;
+          delete object.figure;
+          object.figureProblem = problem;
+          live.inspectedFigures.set(cacheKey, { problem });
+          return;
+        }
+        const sha256 = digest(bytes);
+        const plotsDir = await this.plots();
+        await atomicBytes(path.join(plotsDir, `inspected-${sha256.slice(0, 32)}.figure.json`), bytes);
+        const raw = (object.figure && typeof object.figure === 'object' ? object.figure : {}) as Record<string, unknown>;
+        const summary = {
+          sha256,
+          ...(typeof raw.describer === 'string' ? { describer: raw.describer } : {}),
+          ...(typeof raw.marks === 'number' ? { marks: Math.max(0, Math.floor(raw.marks)) } : {}),
+          ...(typeof raw.bound === 'number' ? { bound: Math.max(0, Math.floor(raw.bound)) } : {}),
+        };
+        const indexPath = path.join(await this.folder(), 'inspected-figures.json');
+        const prev = await readJson<InspectedFigureEntry[]>(indexPath, []);
+        const entry: InspectedFigureEntry = {
+          ...summary,
+          expression: String(object.expression ?? input.name),
+          language: live.record.language,
+          sessionId: live.record.sessionId,
+          afterCell: live.record.cells,
+          at: now(),
+        };
+        const merged = [entry, ...prev.filter(e => e.sha256 !== sha256)];
+        const keep = merged.slice(0, this.limits.maxInspectedFigures);
+        const drop = merged.slice(this.limits.maxInspectedFigures);
+        await atomicJson(indexPath, keep);
+        for (const old of drop) await fs.rm(path.join(plotsDir, `inspected-${old.sha256.slice(0, 32)}.figure.json`), { force: true }).catch(() => {});
+        object.figure = summary;
+        live.inspectedFigures.set(cacheKey, summary);
+      } catch (error) {
+        delete object.figure;
+        object.figureProblem = error instanceof Error ? error.message : 'The figure record could not be kept.';
+      } finally {
+        await fs.rm(figFile, { force: true }).catch(() => {});
+      }
+      return;
+    }
+    if (typeof object.figureProblem === 'string' && object.figureProblem) {
+      delete object.figure;
+      live.inspectedFigures.set(cacheKey, { problem: object.figureProblem });
+      return;
+    }
+    delete object.figure;
+    const cached = live.inspectedFigures.get(cacheKey);
+    if (cached && object.picture) {
+      if ('sha256' in cached) {
+        const exists = await fs.stat(path.join(await this.plots(), `inspected-${cached.sha256.slice(0, 32)}.figure.json`)).catch(() => null);
+        if (exists) object.figure = cached;
+        else live.inspectedFigures.delete(cacheKey);
+      } else {
+        object.figureProblem = cached.problem;
+      }
+    }
   }
   // One reading of the fork a session made when this cell started. The reading is left as a file
   // in the cell's folder and the fork answers in another; null says the cell ended meanwhile.
@@ -1605,6 +1699,23 @@ export class KernelHost {
       const stat = await fs.stat(file).catch(() => null);
       if (!stat || stat.size > this.limits.maxFigureBytes) { problem ??= 'The figure record is no longer kept.'; continue; }
       return { cell: { cellId: cell.cellId, number: cell.number, by: cell.by, purpose: cell.purpose, code: cell.code, language: cell.language, endedAt: cell.endedAt, sessionId: cell.sessionId }, output: structuredClone(saved), bytes: await fs.readFile(file) };
+    }
+    // Also resolve plot variables described during kernel.inspect (cached under inspected-*.figure.json)
+    // so Variables -> ObjectView supports interactive hover, brushing, Table linking and Agent selection.
+    const inspectedList = await readJson<InspectedFigureEntry[]>(path.join(await this.folder(), 'inspected-figures.json'), []);
+    const inspected = inspectedList.find(e => e.sha256 === sha256);
+    if (inspected) {
+      const file = path.join(await this.plots(), `inspected-${sha256.slice(0, 32)}.figure.json`);
+      const stat = await fs.stat(file).catch(() => null);
+      if (stat && stat.size <= this.limits.maxFigureBytes) {
+        const lastCell = [...this.cells].reverse().find(c => c.sessionId === inspected.sessionId && (inspected.afterCell === 0 || c.number <= inspected.afterCell));
+        return {
+          cell: { cellId: lastCell?.cellId ?? ('k-' + sha256.slice(0, 16)), number: inspected.afterCell, by: lastCell?.by ?? 'browser:local', purpose: `Inspect ${inspected.expression}`, code: lastCell?.code ?? inspected.expression, language: inspected.language, endedAt: inspected.at, sessionId: inspected.sessionId },
+          output: { path: `${inspected.language === 'python' ? 'Python' : 'R'} object ${inspected.expression}`, sha256, figure: { describer: inspected.describer ?? 'ggplot', marks: inspected.marks ?? 0, bound: inspected.bound ?? 0 } },
+          bytes: await fs.readFile(file),
+        };
+      }
+      problem ??= 'The inspected figure record is no longer kept.';
     }
     // A file a cell saved but could not describe says why; one no cell saved is simply a picture.
     requireThat(false, 'not_found', problem ?? 'No Notebook cell saved a figure as this file with these bytes: it is a picture only.', problem ? { saved: true } : {});

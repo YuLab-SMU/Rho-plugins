@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './ui-icons.js';
 import { languageName, languages, latestCheckpoints, latestSessions, useKernel, useRelations, type Cell, type NotebookNames, type Session } from './ui-notebook.js';
 import { useShownNotebook } from './ui-notebook-target.js';
@@ -35,7 +35,7 @@ function sizeText(v: Variable, language: Language) {
 export const bytesText = (bytes: number) => !bytes ? '' : bytes < 1024 ? bytes + ' B' : bytes < 1024 ** 2 ? (bytes / 1024).toFixed(bytes < 10240 ? 1 : 0) + ' KB' : bytes < 1024 ** 3 ? (bytes / 1024 ** 2).toFixed(1) + ' MB' : (bytes / 1024 ** 3).toFixed(2) + ' GB';
 type Sort = { by: 'name' | 'type' | 'bytes'; descending: boolean };
 
-export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onCell?: (cellId: string, notebook?: string | null) => void; onSessions?: () => void; notebooks?: NotebookNames; notebook?: string | null }) {
+export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, notebooks, notebook: givenNotebook, toolbar }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onCell?: (cellId: string, notebook?: string | null) => void; onSessions?: () => void; notebooks?: NotebookNames; notebook?: string | null; toolbar?: (controls: ReactNode) => ReactNode }) {
   const projectId = snapshot.project.id;
   const { read, off, problem, again } = useKernel(client, projectId, snapshot.cursor);
   const shownNotebook = useShownNotebook();
@@ -105,15 +105,17 @@ export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, 
   const canSaveNow = !!session && session.state === 'idle' && !session.place && (all.length + omittedCount) > 0;
   const toggleRow = (name: string) => setOpen(open.includes(name) ? open.filter(n => n !== name) : [...open, name]);
 
+  const headControls = <><div className="nb-env-lead" data-toolbar-lead="">
+    <NotebookPick sessions={read.sessions} checkpoints={read.checkpoints} shown={notebook} names={notebooks} />
+    {available.length > 1 && <div className="nb-tabs" role="group" aria-label="Session">{available.map(l => <button key={l} aria-pressed={l === shown} onClick={() => setChosen(l)}>{languageName[l]}</button>)}</div>}
+    {(session || coldSaved) && (onSessions
+      ? <button className={'nb-env-state ' + stateKind} title="Show the sessions" onClick={onSessions}><span className="nb-dot" aria-hidden="true" />{state}</button>
+      : <span className={'nb-env-state ' + stateKind}><span className="nb-dot" aria-hidden="true" />{state}</span>)}
+  </div>
+  {(session || coldSaved) && <div className="nb-env-find" role="search"><Icon name="search" size={13} /><input type="search" placeholder="Find" aria-label="Find a value by name" value={query} spellCheck={false} onChange={event => setQuery(event.target.value)} /></div>}</>;
+
   return <div className="nb-pane nb-env" data-rho-view-state={session || coldSaved ? 'ready' : 'empty'} ref={pane}>
-    <header className="nb-env-head">
-      <NotebookPick sessions={read.sessions} checkpoints={read.checkpoints} shown={notebook} names={notebooks} />
-      {available.length > 1 && <div className="nb-tabs" role="group" aria-label="Session">{available.map(l => <button key={l} aria-pressed={l === shown} onClick={() => setChosen(l)}>{languageName[l]}</button>)}</div>}
-      {(session || coldSaved) && (onSessions
-        ? <button className={'nb-env-state ' + stateKind} title="Show the sessions" onClick={onSessions}><span className="nb-dot" aria-hidden="true" />{state}</button>
-        : <span className={'nb-env-state ' + stateKind}><span className="nb-dot" aria-hidden="true" />{state}</span>)}
-      {(session || coldSaved) && <div className="nb-env-find" role="search"><Icon name="search" size={13} /><input type="search" placeholder="Find" aria-label="Find a value by name" value={query} spellCheck={false} onChange={event => setQuery(event.target.value)} /></div>}
-    </header>
+    {toolbar ? toolbar(headControls) : <header className="nb-env-head">{headControls}</header>}
     {actProblem && <p className="inline-error" role="alert">{actProblem}</p>}
     {coldSaved && shown && <div className="nb-env-saved-bar" role="region" aria-label="Saved checkpoint">
       <span><strong>{all.length + omittedCount} saved {all.length + omittedCount === 1 ? 'value' : 'values'}</strong>{coldSaved.bytes ? <small> · {bytesText(coldSaved.bytes)} on disk · saved at {clock(Date.parse(coldSaved.createdAt))} · restores on next {languageName[shown]} cell</small> : <small> · saved at {clock(Date.parse(coldSaved.createdAt))} · restores on next {languageName[shown]} cell</small>}</span>

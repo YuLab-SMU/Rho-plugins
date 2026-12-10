@@ -33,9 +33,13 @@ function Inked({ code, language, box }: { code: string; language: Language; box:
 // the names the live session offers as they are typed. Elsewhere, and if that editor cannot be
 // made, it is a plain text box with the page's highlighting under it. Shift+Enter, or Enter with
 // Ctrl or Cmd, runs what is written; Escape leaves it where the notebook gives a way to.
-export function CodeBox({ handle, value, onChange, language, label, placeholder, wrap, lines, onRun, onCancel, complete, onReady, focusAt }: {
+export function CodeBox({ handle, value, onChange, language, label, placeholder, wrap, lines, onRun, onCancel, onEnter, onHistory, onClear, complete, onReady, focusAt }: {
   handle?: Ref<CodeBoxHandle>; value: string; onChange: (text: string) => void; language: Language; label: string; placeholder?: string; wrap?: boolean; lines?: number;
-  onRun?: () => void; onCancel?: () => void; complete?: (line: string) => Promise<Completions | null>;
+  onRun?: () => void; onCancel?: () => boolean | void;
+  onEnter?: (value: string, cursor: number) => boolean;
+  onHistory?: (direction: 'up' | 'down', value: string, cursor: number) => boolean;
+  onClear?: () => void;
+  complete?: (line: string) => Promise<Completions | null>;
   // Told once the box can be typed in; focusAt takes the keyboard then, at that point of the page.
   onReady?: () => void; focusAt?: { x: number; y: number } | true;
 }) {
@@ -43,7 +47,8 @@ export function CodeBox({ handle, value, onChange, language, label, placeholder,
   const host = useRef<HTMLDivElement>(null), box = useRef<PageBox | null>(null), area = useRef<HTMLTextAreaElement>(null);
   const [ready, setReady] = useState(false), [plain, setPlain] = useState(!editor);
   // What the editor calls is read when it calls, so the editor is made once.
-  const now = useRef({ onChange, onRun, onCancel, complete, onReady }); now.current = { onChange, onRun, onCancel, complete, onReady };
+  const now = useRef({ onChange, onRun, onCancel, onEnter, onHistory, onClear, complete, onReady });
+  now.current = { onChange, onRun, onCancel, onEnter, onHistory, onClear, complete, onReady };
   const written = useRef(value), wanted = useRef<{ x: number; y: number } | true | null>(focusAt ?? null);
   useImperativeHandle(handle, () => ({
     focus(at) { if (box.current) box.current.focus(at); else if (area.current) area.current.focus(); else wanted.current = at ?? true; },
@@ -54,7 +59,11 @@ export function CodeBox({ handle, value, onChange, language, label, placeholder,
     let gone = false, made: PageBox | null = null;
     editor(host.current, { language, value: written.current, label, placeholder, wrap: !!wrap,
       onChange: text => { written.current = text; now.current.onChange(text); },
-      onRun: () => now.current.onRun?.(), ...(onCancel ? { onCancel: () => now.current.onCancel?.() } : {}),
+      onRun: () => now.current.onRun?.(),
+      ...(onCancel ? { onCancel: () => now.current.onCancel?.() } : {}),
+      ...(onEnter ? { onEnter: (text, cursor) => !!now.current.onEnter?.(text, cursor) } : {}),
+      ...(onHistory ? { onHistory: (dir, text, cursor) => !!now.current.onHistory?.(dir, text, cursor) } : {}),
+      ...(onClear ? { onClear: () => now.current.onClear?.() } : {}),
       complete: line => now.current.complete?.(line) ?? Promise.resolve(null),
     }).then(b => {
       if (gone) { b.destroy(); return; }
@@ -80,7 +89,15 @@ export function CodeBox({ handle, value, onChange, language, label, placeholder,
       onChange={event => { written.current = event.target.value; onChange(event.target.value); }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey || event.shiftKey)) { event.preventDefault(); onRun?.(); }
+        const el = event.currentTarget;
+        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); onRun?.(); }
+        else if (event.key === 'Enter' && !event.shiftKey && !event.altKey && onEnter) {
+          if (onEnter(el.value, el.selectionStart)) event.preventDefault();
+        }
+        else if (event.key === 'Enter' && event.shiftKey && !onEnter) { event.preventDefault(); onRun?.(); }
+        else if (event.key === 'ArrowUp' && onHistory && el.selectionStart === el.selectionEnd && onHistory('up', el.value, el.selectionStart)) event.preventDefault();
+        else if (event.key === 'ArrowDown' && onHistory && el.selectionStart === el.selectionEnd && onHistory('down', el.value, el.selectionStart)) event.preventDefault();
+        else if (event.key.toLowerCase() === 'l' && event.ctrlKey && !event.metaKey && onClear) { event.preventDefault(); onClear(); }
         else if (event.key === 'Escape' && onCancel) { event.preventDefault(); onCancel(); }
       }} />
   </div>;

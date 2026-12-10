@@ -643,7 +643,7 @@ inspect <- function(msg) {
   }
   if (is.null(shot)) grDevices::pdf(NULL)
   mine <- grDevices::dev.cur()
-  on.exit({ if (mine %in% grDevices::dev.list()) grDevices::dev.off(mine); if (before %in% grDevices::dev.list()) grDevices::dev.set(before); if (!is.null(shot)) unlink(shot) }, add = TRUE)
+  on.exit({ own_devices <<- FALSE; if (mine %in% grDevices::dev.list()) grDevices::dev.off(mine); if (before %in% grDevices::dev.list()) grDevices::dev.set(before); if (!is.null(shot)) unlink(shot) }, add = TRUE)
   tryCatch({
     if (!exists(msg$name, envir = globalenv(), inherits = FALSE)) return(reply(list(state = "missing", problem = paste(msg$name, "is not in the session."))))
     x <- get(msg$name, envir = globalenv(), inherits = FALSE); code <- sym(msg$name); trail <- list()
@@ -661,6 +661,29 @@ inspect <- function(msg) {
       bytes <- if (file.exists(shot)) file.info(shot)$size else 0
       if (bytes > msg$limits$maxPicture) object$pictureProblem <- sprintf("Its drawing takes %s as a picture, more than the %s a reading keeps.", bytes_text(bytes), bytes_text(msg$limits$maxPicture))
       else if (bytes > 0) object$picture <- list(data = jsonlite::base64_enc(readBin(shot, "raw", bytes)), width = 1008, height = 720)
+    }
+    # When inspecting a plot variable (e.g. a ggplot2/patchwork object) in an idle local session,
+    # also describe its bound marks via loaded figure extensions so Variables -> ObjectView can
+    # render a live interactive figure with hover, brushing, Table linking and Agent selection.
+    if (isTRUE(msg$picture) && !isTRUE(msg$skipFigure) && !forked && !is.null(object$picture) && length(extensions) > 0L) {
+      fig_file <- tempfile("rho-inspect-", fileext = ".figure.json")
+      own_devices <<- TRUE
+      described <- NULL
+      for (env in extensions) {
+        if (!is.function(env$describe_page)) next
+        described <- tryCatch(env$describe_page(x, shot %||% fig_file, 7, 5, into = fig_file), error = function(e) list(problem = conditionMessage(e)))
+        if (!is.null(described)) break
+      }
+      own_devices <<- FALSE
+      if (!is.null(described$problem)) {
+        object$figureProblem <- as.character(described$problem)[1]
+        unlink(fig_file)
+      } else if (!is.null(described) && file.exists(fig_file)) {
+        object$figureFile <- fig_file
+        object$figure <- Filter(Negate(is.null), list(describer = described$describer, marks = described$marks, bound = described$bound))
+      } else {
+        unlink(fig_file)
+      }
     }
     reply(list(state = "shown", object = object))
   }, interrupt = function(e) reply(list(state = "timeout", problem = "Reading the value took too long and was stopped.")),

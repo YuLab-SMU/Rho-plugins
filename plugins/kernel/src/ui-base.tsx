@@ -23,6 +23,7 @@ export interface Inspected {
     name: string; expression: string; kind: 'table' | 'model' | 'vector' | 'list' | 'function' | 'value' | 'other';
     type: string; size: string; bytes: number; facts: { label: string; value: string }[]; trail: { index: number; name: string }[];
     picture?: { data: string; width: number; height: number }; pictureProblem?: string;
+    figure?: { sha256: string; describer?: string; marks?: number; bound?: number }; figureProblem?: string;
     children?: { items: { expression: string; index: number; name: string; size: string; summary: string; type: string }[]; offset: number; total: number };
     table?: {
       columns: { missing: number; name: string; numeric: boolean; summary: string; type: string; values: string[] }[];
@@ -76,7 +77,10 @@ export interface Completions { from: number; items: ReadonlyArray<{ label: strin
 // Escape when given onCancel. The page owns how it looks and its keys beyond those.
 export interface CodeBoxOptions {
   language: string; value: string; label: string; placeholder?: string; wrap?: boolean;
-  onChange(value: string): void; onRun?(): void; onCancel?(): void;
+  onChange(value: string): void; onRun?(): void; onCancel?(): boolean | void;
+  onEnter?(value: string, cursor: number): boolean;
+  onHistory?(direction: 'up' | 'down', value: string, cursor: number): boolean;
+  onClear?(): void;
   complete?(line: string): Promise<Completions | null>;
 }
 export interface CodeBox {

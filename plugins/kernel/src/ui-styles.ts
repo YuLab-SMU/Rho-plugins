@@ -109,9 +109,9 @@ const styles = `/* The Notebook: cells in the order they ran beside the live ses
 .nb-compose-foot { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 2px 5px 5px 5px; }
 .nb-compose-foot small { margin-left: auto; padding: 0 8px; overflow: hidden; color: var(--color-meta); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
 .nb-compose-foot > button { flex: none; min-height: 26px; padding: 2px 11px 2px 9px; gap: 5px; border-radius: 6px; font-size: 12.5px; font-weight: 600; }
-.nb-tabs { display: inline-flex; flex: none; padding: 2px; border-radius: 8px; background: var(--color-well); }
-.nb-tabs button { min-height: 0; padding: 3px 10px; border: 0; border-radius: 6px; background: none; color: var(--color-muted); font-size: 12px; font-weight: 600; box-shadow: none; }
-.nb-tabs button[aria-pressed="true"] { background: var(--color-surface); color: var(--color-ink); box-shadow: 0 1px 2px rgb(0 0 0 / 10%); }
+.nb-tabs { display: inline-flex; flex: none; padding: 2px; border-radius: 7px; background: var(--color-well); }
+.nb-tabs button { min-height: 22px; padding: 1px 9px; border: 0; border-radius: 5px; background: none; color: var(--color-muted); font-size: 11.5px; font-weight: 500; box-shadow: none; }
+.nb-tabs button[aria-pressed="true"] { background: var(--color-surface); color: var(--color-ink); font-weight: 600; box-shadow: 0 1px 2px rgba(20, 30, 25, 0.1); }
 
 /* The sessions, the variables of one and the latest plots, beside the cells. */
 .nb-rail { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 22px; max-height: calc(100vh - 32px); overflow-y: auto; padding-bottom: 8px; }
@@ -262,12 +262,14 @@ button.nb-cell-link:hover { background: var(--color-hover); text-decoration: und
 
 /* The values of a session as an environment pane: a table of them by kind, each unfolding in place. */
 .nb-env { gap: 8px; padding: 10px 12px; container-type: inline-size; }
-.nb-env-head { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; }
-.nb-env-state { display: inline-flex; align-items: center; gap: 7px; min-width: 0; min-height: 0; padding: 2px 4px; border: 0; border-radius: 6px; background: none; color: var(--color-muted); font: 600 12px var(--font-ui); text-align: left; }
+.nb-env-head { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.nb-env-lead { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.nb-env-state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 24px; padding: 2px 6px; border: 0; border-radius: 6px; background: none; color: var(--color-muted); font: 500 12px var(--font-ui); text-align: left; white-space: nowrap; }
 button.nb-env-state:hover { background: var(--color-hover); color: var(--color-ink); }
-.nb-env-find { display: flex; align-items: center; gap: 5px; flex: 0 1 11rem; min-width: 6rem; margin-left: auto; padding: 0 8px; border: 1px solid var(--color-hairline); border-radius: 7px; color: var(--color-meta); }
+.nb-env-find { display: flex; align-items: center; gap: 5px; flex: 0 1 10.5rem; min-width: 6rem; padding: 0 8px; border: 1px solid var(--color-control-border, var(--color-hairline)); border-radius: 6px; background: var(--color-surface); color: var(--color-meta); }
+.nb-env-head .nb-env-find { margin-left: auto; }
 .nb-env-find:focus-within { border-color: var(--color-accent); }
-.nb-env-find input { flex: 1; width: auto; min-width: 0; height: 26px; min-height: 26px; padding: 0; border: 0; outline: 0; background: none; box-shadow: none; font-size: 12.5px; }
+.nb-env-find input { flex: 1; width: auto; min-width: 0; height: 24px; min-height: 24px; padding: 0; border: 0; outline: 0; background: none; box-shadow: none; font-size: 12px; }
 .nb-env-total { margin: 0; color: var(--color-meta); font-size: 11.5px; }
 .nb-env-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; }
 .nb-env-name-head { width: 34%; } th.nb-env-type { width: 6.5rem; } th.nb-env-bytes { width: 4.8rem; }
@@ -341,16 +343,19 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 /* The console form: one transcript of prompts and what they printed, the prompt under it. */
 .nb-form button { padding: 2px 9px; }
 .nb-console { display: flex; flex-direction: column; min-height: 100%; color: var(--color-ink); font: 12.5px/1.5 var(--font-mono); cursor: text; }
-.nbc-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; padding: 5px 14px; border-bottom: 1px solid var(--color-divider); background: var(--color-surface); color: var(--color-muted); font: 12px/1.6 var(--font-ui); cursor: default; }
-.nbc-bar-session { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.nbc-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; padding: 5px 14px; border-bottom: 1px solid var(--color-divider); background: var(--color-surface); color: var(--color-muted); font: 12px/1.6 var(--font-ui); cursor: default; }
+.nbc-bar-lead { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-width: 0; font: 12px/1.4 var(--font-ui); color: var(--color-muted); }
+.nbc-bar-session { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .nbc-bar-session.idle .nb-dot { background: var(--color-verified); }
 .nbc-bar-session.busy .nb-dot { background: var(--color-accent); animation: pulse 1.6s ease-out infinite; }
 .nbc-bar-session.starting .nb-dot { background: var(--color-amber); }
 .nbc-bar-session.off .nb-dot { background: none; border: 1.5px solid var(--color-control-border); }
-.nbc-bar .text-button { min-height: 0; padding: 0 2px; color: var(--color-meta); font-size: 12px; font-weight: 600; }
-.nbc-bar .text-button:hover:not(:disabled) { color: var(--color-accent-strong); background: none; }
+.nbc-bar .text-button, .nbc-bar-lead .text-button { min-height: 0; padding: 0 2px; color: var(--color-meta); font-size: 12px; font-weight: 500; }
+.nbc-bar .text-button:hover:not(:disabled), .nbc-bar-lead .text-button:hover:not(:disabled) { color: var(--color-accent-strong); background: none; }
 .nbc-bar .nbc-stop:hover:not(:disabled) { color: var(--color-failed); }
-.nbc-clear { margin-left: auto; }
+.nbc-bar .nbc-clear { margin-left: auto; }
+.shell-header-slot .nbc-clear { order: 1; }
+.shell-header-slot .nb-form { order: 2; }
 .nbc-log { display: flex; flex-direction: column; padding: 8px 14px 0; }
 .nbc-quiet { margin: 2px 0 6px; color: var(--color-meta); font: 12px/1.5 var(--font-ui); }
 .nbc-quiet .text-button { min-height: 0; padding: 0; color: var(--color-accent-strong); font-size: 12px; font-weight: 600; }
@@ -378,9 +383,13 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .nbc-mark.problem { color: var(--color-amber-text); }
 .nbc-prompt-row { display: flex; flex-direction: column; gap: 2px; padding: 4px 14px 14px; }
 .nbc-prompt-line { display: flex; align-items: flex-start; gap: 0; min-width: 0; }
-.nbc-prompt-line .nb-lang-switch { margin: 1px 8px 0 0; }
+.nbc-prompt-line .nb-lang-switch { margin: -2px 8px 0 0; }
 .nbc-prompt-row.python .nbc-prompt { color: var(--color-hue-clay-ink); }
 .nbc-prompt-line textarea { flex: 1; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; outline: 0; resize: none; overflow: hidden; background: none; box-shadow: none; color: var(--color-ink); font: inherit; white-space: pre; }
+.nbc-prompt-line .nb-editor { flex: 1; min-width: 0; --nb-pad: 0; font: inherit; }
+.nbc-prompt-line .nb-editor.cm .cm-editor { max-height: 36vh; font: inherit; }
+.nbc-prompt-line .nb-editor.cm .cm-content { padding: 0; }
+.nbc-prompt-line .nb-editor.cm .cm-scroller { font: inherit; line-height: 1.5; }
 .nbc-busy { flex: none; margin-left: 10px; color: var(--color-accent); font: 600 12px/1.6 var(--font-ui); white-space: nowrap; }
 /* The language chip a cell carries, at the line where code is written: small, in its language's colour. */
 .nb-lang-switch { display: inline-flex; flex: none; align-items: center; gap: 3px; min-height: 0; padding: 0 5px 0 7px; border: 0; border-radius: 6px; background: none; box-shadow: none; color: var(--color-muted); font: 600 12px/24px var(--font-ui); }
@@ -600,11 +609,26 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .flow-inner > summary { width: fit-content; color: var(--color-accent-strong); font-size: 12px; font-weight: 600; cursor: pointer; }
 .flow-inner[open] > summary { margin-bottom: 6px; }
 .nb-body > .flow-inner { padding-left: 12px; }
-/* A value of a live session: where in it, what it is and when it was read, then its facts and a page of it. */
-.ov { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 16px; container-type: inline-size; }
+/* A value of a live session: compact single-row toolbar in the shell header, full-bleed data table below. */
+.ov { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px 14px; container-type: inline-size; }
+.ov.ov-is-table { gap: 0; padding: 0; overflow: hidden; }
+.ov.ov-is-table .ov-note { margin: 8px 12px; }
+.ov.ov-is-table .ov-section { flex: 1; min-height: 0; gap: 0; }
+.ov.ov-is-table .ov-table-scroll { width: 100%; flex: 1; min-height: 0; max-height: none; border: 0; border-radius: 0; }
+.ov.ov-is-table .ov-pager { padding: 6px 12px; border-top: 1px solid var(--color-divider); background: var(--color-surface); }
+.ov.ov-is-table .ov-small { padding: 4px 12px 6px; margin: 0; }
 .ov.stale .ov-section, .ov.stale .ov-facts, .ov.stale .ov-value { opacity: .62; }
+.ov-bar-lead { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
+.ov-bar-meta { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; color: var(--color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ov-bar-meta > svg { flex: none; color: var(--color-meta); }
+.ov-bar-meta strong { font-weight: 600; color: var(--color-ink); }
+.ov-bar-when { color: var(--color-meta); }
+.ov-bar-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.ov-use-btn { display: inline-flex; align-items: center; min-height: 26px; padding: 2px 9px; border: 1px solid var(--color-control-border, var(--color-hairline)); border-radius: 6px; background: var(--color-surface); color: var(--color-ink); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.ov-use-btn:hover { background: var(--color-hover); border-color: var(--color-hairline-strong); }
 .ov-head { display: flex; flex-direction: column; gap: 4px; }
-.ov-trail { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px; min-width: 0; font-size: 16px; font-weight: 650; }
+.ov-trail { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px; min-width: 0; font-size: 15px; font-weight: 650; }
+.ov-trail.ov-trail-inline { flex-wrap: nowrap; font-size: 12.5px; font-weight: 600; }
 .ov-trail > span { display: inline-flex; align-items: baseline; gap: 2px; min-width: 0; }
 .ov-crumb { min-height: 0; padding: 0 2px; border: 0; background: none; color: var(--color-accent-strong); font: inherit; overflow-wrap: anywhere; text-align: left; }
 .ov-crumb:hover:not(:disabled) { text-decoration: underline; background: none; }
@@ -614,39 +638,41 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .ov-meta > svg { margin-right: -6px; }
 .ov-meta > span:first-of-type { color: var(--color-ink); font-weight: 600; }
 .ov-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 2px; }
-.ov-expression { max-width: 100%; overflow: hidden; padding: 2px 7px; border-radius: 6px; background: var(--color-well); color: var(--color-ink); font: 12px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
-.ov-actions button { min-height: 28px; padding: 3px 11px; font-size: 12.5px; }
+.ov-expression { max-width: 180px; overflow: hidden; padding: 2px 7px; border-radius: 5px; background: var(--color-well); color: var(--color-ink); font: 11.5px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.ov-actions button { min-height: 26px; padding: 2px 10px; font-size: 12px; }
 .ov-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; padding: 7px 10px; border-radius: 8px; background: var(--color-amber-soft); color: var(--color-amber-text); font-size: 12.5px; }
 .ov-note.problem { background: color-mix(in srgb, var(--color-failed) 8%, var(--color-surface)); color: var(--color-failed-strong); }
 .ov-note .text-button { min-height: 0; padding: 0; color: inherit; font-weight: 600; text-decoration: underline; }
-.ov-empty { color: var(--color-meta); font-size: 13px; }
+.ov-empty { padding: 14px; color: var(--color-meta); font-size: 13px; }
 
-/* Facts: short label over value, as many to a row as fit. */
-.ov-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 8px 16px; margin: 0; }
+/* Facts: compact chips for non-table values (models, vectors, lists). */
+.ov-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 6px 14px; margin: 0; }
 .ov-facts > div { min-width: 0; }
-.ov-facts dt { color: var(--color-meta); font-size: 11.5px; }
-.ov-facts dd { margin: 0; overflow-wrap: anywhere; color: var(--color-ink); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.ov-facts dt { color: var(--color-meta); font-size: 11px; }
+.ov-facts dd { margin: 0; overflow-wrap: anywhere; color: var(--color-ink); font-size: 13px; font-variant-numeric: tabular-nums; }
 .ov-value { margin: 4px 0; font: 22px/1.3 var(--font-mono); overflow-wrap: anywhere; }
 
 .ov-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .ov-section > h3 { color: var(--color-meta); font-size: 11.5px; font-weight: 650; letter-spacing: .3px; text-transform: uppercase; }
 .ov-small { color: var(--color-meta); font-size: 12px; }
 
-/* The table scrolls both ways inside its own box; its header and row labels stay in sight. */
-.ov-table-scroll { width: fit-content; max-width: 100%; max-height: min(62vh, 640px); overflow: auto; border: 1px solid var(--color-hairline); border-radius: 8px; }
-.ov-table { border-collapse: separate; border-spacing: 0; font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.ov-table th, .ov-table td { padding: 5px 10px; border-bottom: 1px solid var(--color-divider); text-align: left; white-space: nowrap; vertical-align: top; }
+/* The table scrolls both ways inside its own box; aligned visually with rho.table. */
+.ov-table-scroll { width: fit-content; max-width: 100%; max-height: min(62vh, 640px); overflow: auto; border: 1px solid var(--color-hairline); border-radius: 8px; scrollbar-width: thin; }
+.ov-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ov-table th, .ov-table td { padding: 5px 10px; border-bottom: 1px solid var(--color-divider); border-right: 1px solid var(--color-divider); text-align: left; white-space: nowrap; vertical-align: middle; }
+.ov-table th:last-child, .ov-table td:last-child { border-right: 0; }
 .ov-table .num { text-align: right; }
-.ov-table thead th { position: sticky; top: 0; z-index: 2; background: var(--color-surface); border-bottom-color: var(--color-hairline-strong); font-weight: 400; }
+.ov-table thead th { position: sticky; top: 0; z-index: 2; padding: 6px 10px; background: var(--color-well); border-bottom: 1px solid var(--color-hairline-strong); font-weight: 400; vertical-align: top; }
 .ov-table thead th.num .ov-col { justify-content: flex-end; margin-left: auto; }
-.ov-table td { color: var(--color-ink); font-family: var(--font-mono); }
-.ov-rowlabel { position: sticky; left: 0; z-index: 1; background: var(--color-surface); color: var(--color-meta); font-weight: 400; font-size: 12px; }
-.ov-table thead .ov-rowlabel { z-index: 3; }
-.ov-col { display: flex; align-items: center; gap: 4px; min-height: 0; padding: 0; border: 0; background: none; color: var(--color-ink); font-family: inherit; font-size: 12.5px; font-weight: 600; }
+.ov-table tbody tr:nth-child(even) td, .ov-table tbody tr:nth-child(even) th.ov-rowlabel { background: #f9fbfa; }
+.ov-table td { color: var(--color-ink); font-family: var(--font-mono); font-size: 12px; background: var(--color-surface); }
+.ov-rowlabel { position: sticky; left: 0; z-index: 1; background: var(--color-surface); color: var(--color-meta); font-weight: 400; font-size: 11.5px; border-right: 1px solid var(--color-hairline) !important; text-align: right !important; }
+.ov-table thead .ov-rowlabel { z-index: 3; background: var(--color-well); }
+.ov-col { display: flex; align-items: center; gap: 4px; min-height: 0; padding: 0; border: 0; background: none; color: var(--color-ink); font-family: inherit; font-size: 12px; font-weight: 600; }
 .ov-col:hover { color: var(--color-accent-strong); background: none; }
-.ov-col-name { font-weight: 600; }
-.ov-col-meta { display: block; color: var(--color-meta); font-size: 11px; font-weight: 400; }
-.ov-table tbody tr:hover td, .ov-table tbody tr:hover th { background: var(--color-hover); }
+.ov-col-name { font-weight: 600; color: var(--color-ink); }
+.ov-col-meta { display: block; color: var(--color-meta); font-size: 10.5px; font-weight: 400; line-height: 1.35; }
+.ov-table tbody tr:hover td, .ov-table tbody tr:hover th.ov-rowlabel { background: var(--color-hover); }
 
 .ov-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--color-meta); font-size: 12px; }
 .ov-pager .text-button { min-height: 0; padding: 2px 0; color: var(--color-accent-strong); font-size: 12px; font-weight: 600; }
@@ -670,6 +696,9 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .ov-fold > summary { padding: 3px 0; color: var(--color-meta); font-size: 12px; font-weight: 650; letter-spacing: .3px; text-transform: uppercase; cursor: pointer; }
 .ov-fold[open] > summary { margin-bottom: 6px; }
 .ov-picture { display: block; max-width: min(100%, 760px); height: auto; margin: 2px 0 10px; border: 1px solid var(--color-hairline); border-radius: 8px; background: #fff; }
+.ov-figure { max-width: min(100%, 760px); margin: 2px 0 10px; }
+.ov-figure .fig { margin: 0; max-width: 100% !important; }
+.ov-figure .fig-canvas { border: 1px solid var(--color-hairline); background: #fff; }
 .ov-text { margin: 0; max-height: 26em; overflow: auto; padding: 9px 12px; border-radius: 8px; background: var(--color-well); font: 12.5px/1.45 var(--font-mono); white-space: pre; }
 
 @container (max-width: 520px) {

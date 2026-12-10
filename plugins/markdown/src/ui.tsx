@@ -43,44 +43,44 @@ let loading: Promise<Renderer> | null = null;
 const loadRenderer = () => loading ??= Promise.all([import('./render.js'), import('katex/dist/katex.min.css')]).then(([module]) => module, error => { loading = null; throw error; });
 
 const styles = `
-.rho-md{height:100%;overflow:auto;background:var(--surface,#fff);color:var(--text,#1f2328)}
-.rho-md-page{max-width:760px;margin:0 auto;padding:28px 32px 56px;font:15px/1.65 var(--font-ui,system-ui,sans-serif);overflow-wrap:break-word}
+.rho-md{height:100%;overflow:auto;background:var(--color-surface,#fff);color:var(--color-ink,#202927)}
+.rho-md-page{max-width:740px;margin:0 auto;padding:24px 28px 48px;font:14.5px/1.68 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);overflow-wrap:break-word}
 .rho-md-page>:first-child{margin-top:0}
-.rho-md-page h1,.rho-md-page h2,.rho-md-page h3,.rho-md-page h4{line-height:1.3;font-weight:650;margin:1.6em 0 .6em}
-.rho-md-page h1{font-size:1.75em}.rho-md-page h2{font-size:1.35em;padding-bottom:.25em;border-bottom:1px solid var(--divider,#eceef1)}.rho-md-page h3{font-size:1.12em}.rho-md-page h4{font-size:1em}
+.rho-md-page h1,.rho-md-page h2,.rho-md-page h3,.rho-md-page h4{line-height:1.3;font-weight:650;margin:1.5em 0 .55em;color:var(--color-ink,#202927)}
+.rho-md-page h1{font-size:1.65em}.rho-md-page h2{font-size:1.3em;padding-bottom:.25em;border-bottom:1px solid var(--color-divider,#edf0ee)}.rho-md-page h3{font-size:1.1em}.rho-md-page h4{font-size:1em}
 .rho-md-page p,.rho-md-page ul,.rho-md-page ol,.rho-md-page blockquote,.rho-md-page table,.rho-md-page pre,.rho-md-page figure{margin:0 0 1em}
 .rho-md-page ul,.rho-md-page ol{padding-left:1.5em}.rho-md-page li+li{margin-top:.25em}
-.rho-md-page .task-list-item{list-style:none;margin-left:-1.4em;padding-left:1.4em;text-indent:-1.4em}.rho-md-page .task-list-item :is(ul,ol,pre,blockquote,table){text-indent:0}.rho-md-page .task-list-item label{display:inline;gap:0;font-weight:inherit}.rho-md-page .task-list-item input{display:inline-block;width:.9em;margin:0 .5em 0 0;padding:0;vertical-align:-1px;text-indent:0}
-.rho-md-page a{color:var(--accent,#0b6bcb);text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px}
+.rho-md-page .task-list-item{list-style:none;margin-left:-1.4em;padding-left:1.4em;text-indent:-1.4em}.rho-md-page .task-list-item :is(ul,ol,pre,blockquote,table){text-indent:0}.rho-md-page .task-list-item label{display:inline;gap:0;font-weight:inherit}.rho-md-page .task-list-item input{display:inline-block;width:.95em;margin:0 .5em 0 0;padding:0;vertical-align:-1px;text-indent:0;accent-color:var(--color-accent,#1e6b52)}
+.rho-md-page a{color:var(--color-accent-strong,#164e3c);text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px}
 .rho-md-page a[data-rho-outside]{color:inherit;text-decoration:none;cursor:default}
-.rho-md-page blockquote{padding:.1em 1em;border-left:3px solid var(--border,#d9dde3);color:var(--text-muted,#5f6873)}
-.rho-md-page code{font:.88em/1.5 var(--font-mono,ui-monospace,monospace);background:var(--surface-muted,#f4f5f7);padding:.1em .35em;border-radius:4px}
-.rho-md-page pre.rho-md-code{background:var(--surface-muted,#f4f5f7);border:1px solid var(--divider,#eceef1);border-radius:8px;padding:12px 14px;overflow-x:auto}
-.rho-md-page pre.rho-md-code code{background:none;padding:0;font-size:13px;white-space:pre}
-.rho-md-page table{border-collapse:collapse;display:block;overflow-x:auto;max-width:100%;font-variant-numeric:tabular-nums}
-.rho-md-page th,.rho-md-page td{border:1px solid var(--border,#d9dde3);padding:5px 12px}
-.rho-md-page th{background:var(--surface-muted,#f4f5f7);font-weight:600}
+.rho-md-page blockquote{padding:.15em 1em;border-left:3px solid var(--color-hairline-strong,#bcc8c1);color:var(--color-muted,#596560)}
+.rho-md-page code{font:.87em/1.5 var(--font-mono,ui-monospace,Menlo,Consolas,monospace);background:var(--color-well,#f3f5f5);padding:.1em .35em;border-radius:4px}
+.rho-md-page pre.rho-md-code{background:var(--color-well,#f3f5f5);border:1px solid var(--color-divider,#edf0ee);border-radius:8px;padding:12px 14px;overflow-x:auto}
+.rho-md-page pre.rho-md-code code{background:none;padding:0;font-size:12.5px;white-space:pre}
+.rho-md-page table{border-collapse:collapse;display:block;overflow-x:auto;max-width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+.rho-md-page th,.rho-md-page td{border:1px solid var(--color-hairline,#e1e6e3);padding:5px 11px}
+.rho-md-page th{background:var(--color-well,#f3f5f5);font-weight:600;color:var(--color-muted,#596560)}
 .rho-md-page img{display:block;max-width:100%;height:auto;margin:.25em 0;border-radius:6px}
-.rho-md-page img:not([src]){min-height:80px;background:var(--surface-muted,#f4f5f7)}
-.rho-md-image-note{display:inline-block;color:var(--text-muted,#5f6873);font-size:.9em;border:1px dashed var(--border,#d9dde3);border-radius:6px;padding:4px 10px}
-.rho-md-page hr{border:0;border-top:1px solid var(--divider,#eceef1);margin:2em 0}
+.rho-md-page img:not([src]){min-height:80px;background:var(--color-well,#f3f5f5)}
+.rho-md-image-note{display:inline-block;color:var(--color-muted,#596560);font-size:.9em;border:1px dashed var(--color-hairline-strong,#bcc8c1);border-radius:6px;padding:4px 10px}
+.rho-md-page hr{border:0;border-top:1px solid var(--color-divider,#edf0ee);margin:1.8em 0}
 .rho-md-page .katex-display{overflow-x:auto;overflow-y:hidden;padding:.25em 0}
 .rho-md-nobreak{white-space:nowrap}
-.rho-md-note{max-width:760px;margin:0 auto;padding:24px 32px;color:var(--text-muted,#5f6873);font:14px/1.5 var(--font-ui,system-ui,sans-serif)}
-.rho-md-modes{display:inline-flex;border:1px solid var(--border,#d9dde3);border-radius:7px;overflow:hidden;margin-right:6px}
-.rho-md-modes button{border:0;background:transparent;font:500 12.5px/1 var(--font-ui,system-ui,sans-serif);color:var(--text-muted,#5f6873);padding:6px 11px;cursor:pointer}
-.rho-md-modes button[aria-pressed=true]{background:var(--surface-muted,#f4f5f7);color:var(--text,#1f2328)}
-.rho-md-modes button+button{border-left:1px solid var(--border,#d9dde3)}
-.rho-md-bar{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:8px 12px;border-bottom:1px solid var(--divider,#eceef1)}
+.rho-md-note{max-width:740px;margin:0 auto;padding:20px 28px;color:var(--color-muted,#596560);font:13.5px/1.5 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif)}
+.rho-md-modes{display:inline-flex;padding:2px;border:0;border-radius:7px;background:var(--color-well,#f3f5f5)}
+.rho-md-modes button{min-height:22px;border:0;border-radius:5px;background:transparent;font:500 11.5px/1.3 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);color:var(--color-muted,#596560);padding:1px 9px;cursor:pointer}
+.rho-md-modes button[aria-pressed=true]{background:var(--color-surface,#fff);color:var(--color-ink,#202927);font-weight:600;box-shadow:0 1px 2px rgba(20,30,25,.1)}
+.rho-md-bar{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-height:36px;padding:4px 10px;border-bottom:1px solid var(--color-divider,#edf0ee);background:var(--color-surface,#fff)}
 .rho-md-source{height:100%;display:flex;flex-direction:column;min-height:0}.rho-md-source>*{flex:1 1 auto;min-height:0}.rho-md-source>.rho-md-bar,.rho-md-source>.rho-md-note{flex:none}
 .rho-md-page .task-list-item input:not(:disabled){cursor:pointer}
-.rho-md-tools{display:flex;flex-wrap:wrap;gap:2px;margin-right:auto}
-.rho-md-tools button{min-width:30px;height:28px;border:0;border-radius:6px;background:transparent;color:var(--text-muted,#5f6873);font:600 12.5px/1 var(--font-ui,system-ui,sans-serif);cursor:pointer;padding:0 7px}
-.rho-md-tools button:hover{background:var(--surface-muted,#f4f5f7);color:var(--text,#1f2328)}
+.rho-md-tools{display:inline-flex;align-items:center;flex-wrap:wrap;gap:1px}
+.rho-md-bar .rho-md-tools{margin-right:auto}
+.rho-md-tools button{min-width:26px;min-height:24px;height:24px;border:0;border-radius:5px;background:transparent;color:var(--color-muted,#596560);font:600 12px/1 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);cursor:pointer;padding:0 6px}
+.rho-md-tools button:hover{background:var(--color-hover,#eef2ef);color:var(--color-ink,#202927)}
 .rho-md-tools button:disabled{opacity:.4;cursor:default}
 .rho-md-tools .rho-md-tool-i{font-style:italic;font-family:Georgia,serif}
-.rho-md-tools .rho-md-tool-sep{width:1px;margin:6px 4px;background:var(--divider,#eceef1)}
-@media (max-width:600px){.rho-md-page{padding:20px 16px 40px;font-size:15px}}
+.rho-md-tools .rho-md-tool-sep{width:1px;height:14px;margin:0 3px;background:var(--color-hairline,#e1e6e3)}
+@media (max-width:600px){.rho-md-page{padding:18px 16px 36px;font-size:14.5px}}
 `;
 let injected = false;
 function injectStyles() {
@@ -183,13 +183,13 @@ export function MarkdownView(props: MarkdownViewProps) {
     <button aria-pressed={showSource} onClick={() => setMode('source')}>{editable ? 'Edit' : 'Source'}</button>
   </div>;
   const tools: Array<[FormatCommand, string, string] | null> = [['bold', 'B', 'Bold'], ['italic', 'I', 'Italic'], null, ['h1', 'H1', 'Heading 1'], ['h2', 'H2', 'Heading 2'], null, ['bullet', '•', 'Bulleted list'], ['number', '1.', 'Numbered list'], ['task', '☐', 'To-do']];
-  const toolbar = editable && <div className="rho-md-tools" role="toolbar" aria-label="Format">
+  const toolbar = editable && <div className="rho-md-tools" data-toolbar-lead="" role="toolbar" aria-label="Format">
     {tools.map((tool, i) => tool ? <button key={tool[0]} className={'rho-md-tool-' + tool[1].toLowerCase()} title={tool[2]} aria-label={tool[2]} onMouseDown={event => event.preventDefault()} onClick={() => format(tool[0])}>{tool[1]}</button> : <span key={'sep' + i} className="rho-md-tool-sep" aria-hidden="true" />)}
   </div>;
-  const header = props.headerTarget ? createPortal(modes, props.headerTarget) : null;
+  const header = props.headerTarget ? createPortal(<>{showSource && toolbar}{modes}</>, props.headerTarget) : null;
   if (!binding?.documentId) return <p className="rho-md-note">This view has no document bound.</p>;
   if (showSource) return <div className="rho-md-source">
-    {header}{(toolbar || !header) && <div className="rho-md-bar">{toolbar}{!header && modes}</div>}
+    {header}{!header && <div className="rho-md-bar">{toolbar}{modes}</div>}
     {large && <p className="rho-md-note">This document is larger than {Math.round((renderer?.markdownLimits.maxRenderBytes ?? 0) / 1024)} KB, so it shows as its source.</p>}
     <DocumentEditorView view={props.view} projectId={props.projectId} client={props.client} active={props.active} documentVersion={doc?.version} documentRevision={doc?.revision}
       principalId={props.principalId} contextTarget={props.contextTarget} headerTarget={props.headerTarget} maxUnconfirmedBytes={maxUnconfirmedBytes}

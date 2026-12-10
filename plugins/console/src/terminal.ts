@@ -29,7 +29,7 @@ export { commandLimits, type CommandScreen, type TerminalCommand, type TerminalC
 //
 // The commands run in a terminal whose shell marks them are recorded in the project's state
 // folder, with what they printed, within the limits of terminal-commands.ts (commandLimits).
-export const terminalLimits = { maxTerminals: 4, scrollbackBytes: 1024 * 1024, maxReadBytes: 256 * 1024, maxWriteBytes: 64 * 1024, maxWaitMs: 25000, maxCols: 500, maxRows: 300, closeGraceMs: 2000,
+export const terminalLimits = { maxTerminals: 8, scrollbackBytes: 1024 * 1024, maxReadBytes: 256 * 1024, maxWriteBytes: 64 * 1024, maxWaitMs: 25000, maxCols: 500, maxRows: 300, closeGraceMs: 2000,
   screenScrollback: 2000, screenLines: 60, maxScreenLines: 500, quietMs: 400, ...commandLimits };
 export type TerminalLimits = typeof terminalLimits;
 

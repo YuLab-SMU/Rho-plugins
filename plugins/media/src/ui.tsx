@@ -21,7 +21,7 @@ export interface MediaViewProps {
 }
 type Loaded = { url: string; bytes: number; mimeType: string } | { problem: string };
 
-const message = { padding: '12px 14px', margin: 0, fontSize: 13, color: 'var(--text-muted, #8b939d)' } as const;
+const message = { padding: '12px 14px', margin: 0, fontSize: 13, color: 'var(--color-muted, #596560)' } as const;
 
 export function MediaView(props: MediaViewProps) {
   const resource = props.view.bindings.data as Ref | undefined;

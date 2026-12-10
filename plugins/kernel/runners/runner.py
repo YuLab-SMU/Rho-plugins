@@ -675,6 +675,17 @@ def describe_value(value, msg, name, code, trail):
     out['facts'] = facts
     return out
 
+def figure_of(value):
+    mfig = sys.modules.get('matplotlib.figure')
+    if mfig is None: return None
+    Figure = getattr(mfig, 'Figure', None)
+    if Figure is None: return None
+    if isinstance(value, Figure): return value
+    for attr in ('figure', 'fig'):
+        candidate = getattr(value, attr, None)
+        if isinstance(candidate, Figure): return candidate
+    return None
+
 def inspect_value(msg):
     reply = lambda answer: emit({'id': msg['id'], 'kind': 'inspected', **answer})
     try:
@@ -686,7 +697,42 @@ def inspect_value(msg):
             if not p or step >= len(p[0]): return reply({'state': 'missing', 'problem': f'That part is no longer in {code}.'})
             value, code = p[1](step), p[2](code, step)
             trail.append({'index': step, 'name': p[0][step]})
-        reply({'state': 'shown', 'object': describe_value(value, msg, name, code, trail)})
+        obj = describe_value(value, msg, name, code, trail)
+        if msg.get('picture'):
+            fig = figure_of(value)
+            if fig is not None:
+                shot = os.path.join(tempfile.gettempdir(), f"rho-py-inspect-{os.getpid()}-{msg['id']}.png")
+                try:
+                    fig.savefig(shot, dpi=144, bbox_inches='tight')
+                    size = os.path.getsize(shot) if os.path.isfile(shot) else 0
+                    max_pic = msg['limits'].get('maxPicture', 4 * 1024 * 1024)
+                    if size > max_pic:
+                        obj['pictureProblem'] = f'Its drawing takes {size / 1048576:.1f} MB as a picture, more than the {max_pic / 1048576:.1f} MB a reading keeps.'
+                    elif size > 0:
+                        w, h = fig.get_size_inches()
+                        with open(shot, 'rb') as f:
+                            obj['picture'] = {'data': base64.b64encode(f.read()).decode('ascii'), 'width': int(w * 144), 'height': int(h * 144)}
+                except Exception as error:
+                    obj['pictureProblem'] = f'{type(error).__name__}: {error}'
+                finally:
+                    if os.path.isfile(shot):
+                        try: os.remove(shot)
+                        except OSError: pass
+                if obj.get('picture') and not msg.get('skipFigure') and extensions:
+                    fig_file = os.path.join(tempfile.gettempdir(), f"rho-py-inspect-{os.getpid()}-{msg['id']}.figure.json")
+                    described = describe(fig, fig_file, bbox_inches='tight')
+                    if described and described.get('problem'):
+                        obj['figureProblem'] = str(described['problem'])[:500]
+                        if os.path.isfile(fig_file):
+                            try: os.remove(fig_file)
+                            except OSError: pass
+                    elif described and os.path.isfile(fig_file):
+                        obj['figureFile'] = fig_file
+                        obj['figure'] = {'describer': described.get('describer', 'matplotlib'), 'marks': int(described.get('marks') or 0), 'bound': int(described.get('bound') or 0)}
+                    elif os.path.isfile(fig_file):
+                        try: os.remove(fig_file)
+                        except OSError: pass
+        reply({'state': 'shown', 'object': obj})
     except KeyboardInterrupt:
         reply({'state': 'timeout', 'problem': 'Reading the value took too long and was stopped.'})
     except Exception as error:

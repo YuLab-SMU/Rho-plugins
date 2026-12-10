@@ -29,6 +29,8 @@ const styles = `/* A figure whose marks are bound to their rows. */
 .fig-tip dd { margin: 0; font-family: var(--font-mono); font-size: 11.5px; overflow-wrap: anywhere; }
 .fig-hint { margin: 0; color: var(--color-meta); font-size: 12px; line-height: 1.4; }
 .fig-hint b { color: var(--color-ink); font-weight: 600; }
+.fig-hint-link { display: inline; padding: 0; min-height: 0; border: 0; background: transparent; color: var(--color-accent-strong); font: inherit; font-weight: 550; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.fig-hint-link:hover { color: var(--color-accent); }
 
 /* Marks an Agent pointed to, with its note. */
 .fig-marks { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -38,14 +40,22 @@ const styles = `/* A figure whose marks are bound to their rows. */
 .fig-mark-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fig-mark-chip strong { font-weight: 650; white-space: nowrap; }
 
-/* What is selected: the rows behind it, and asking about it. */
+/* What is selected: sleek single-row bar that links to the real Table component instead of popping a duplicate table. */
 .fig-sel { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--color-hairline); background: var(--color-well); line-height: 1.4; }
+.fig-sel.compact { padding: 7px 10px; background: var(--color-surface); border-color: var(--color-hairline-strong); box-shadow: 0 1px 2px rgba(20, 30, 25, .04); }
 .fig-sel.agent { border-color: var(--color-amber-line); background: var(--color-amber-soft); }
 .fig-sel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-.fig-sel-head h4 { margin: 0; font-size: 13px; font-weight: 650; color: var(--color-ink); }
-.fig-sel-head p { margin: 0; flex: 1 1 12rem; min-width: 0; color: var(--color-meta); font-size: 12px; }
-.fig-sel-actions { display: flex; gap: 6px; margin-left: auto; }
-.fig-sel-note { margin: 0; font-size: 13px; color: var(--color-ink); }
+.fig-sel-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; flex: 1 1 12rem; min-width: 0; }
+.fig-sel-dot { flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--color-accent); }
+.fig-sel.agent .fig-sel-dot { background: var(--color-amber-text); }
+.fig-sel-head h4 { margin: 0; font-size: 12.5px; font-weight: 650; color: var(--color-ink); white-space: nowrap; }
+.fig-sel-head p { margin: 0; min-width: 0; color: var(--color-meta); font-size: 12px; }
+.fig-sel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-left: auto; }
+.fig-sel-actions button { min-height: 26px; padding: 2px 9px; border-radius: 6px; font-size: 12px; font-weight: 550; line-height: 1.3; white-space: nowrap; cursor: pointer; }
+.fig-sel-table { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--color-control-border); background: var(--color-surface); color: var(--color-ink); }
+.fig-sel-table:hover { background: var(--color-hover); border-color: var(--color-hairline-strong); }
+.fig-sel-table.linked { border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-hairline)); background: var(--color-accent-soft); color: var(--color-accent-strong); }
+.fig-sel-note { margin: 0; padding-top: 2px; font-size: 12.5px; color: var(--color-ink); }
 .fig-table-wrap { overflow: auto; max-height: 240px; border-radius: 6px; border: 1px solid var(--color-hairline); background: var(--color-surface); }
 .fig-table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: 12px; }
 .fig-table th, .fig-table td { padding: 4px 10px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--color-hairline); }

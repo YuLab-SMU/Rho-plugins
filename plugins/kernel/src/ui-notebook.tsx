@@ -578,78 +578,68 @@ function ConsoleMark({ session, edge, who }: { session: Session; edge: 'start' |
   return <p className={'nbc-mark ended' + (session.ending === 'stopped' ? '' : ' problem')}>{name} session ended at {at(session.endedAt!)} · {endedHow(session, who)}.</p>;
 }
 // The sessions above the console: their state, Interrupt while a cell runs, Stop, and Clear.
-function ConsoleBar({ sessions, asking, onInterrupt, onStop, onClear, place, onSessions }: { sessions: Partial<Record<Language, Session>>; asking: string; onInterrupt: (language: Language) => void; onStop: (session: Session) => void; onClear?: () => void; place?: React.ReactNode; onSessions?: () => void }) {
+function ConsoleBar({ sessions, asking, onInterrupt, onStop, onClear, place, onSessions, toolbar }: { sessions: Partial<Record<Language, Session>>; asking: string; onInterrupt: (language: Language) => void; onStop: (session: Session) => void; onClear?: () => void; place?: React.ReactNode; onSessions?: () => void; toolbar?: Toolbar }) {
   const live = languages.filter(l => sessions[l] && sessions[l]!.state !== 'ended');
   const state = (text: string) => onSessions ? <button className="text-button nbc-bar-state" title="Show the sessions" onClick={onSessions}>{text}</button> : text;
-  return <div className="nbc-bar">
-    {!live.length && <span className="nbc-bar-session off"><span className="nb-dot" aria-hidden="true" />{state('No live session · the first cell starts one')}</span>}
-    {live.map(l => { const s = sessions[l]!; return <span key={l} className={'nbc-bar-session ' + s.state}>
-      <span className="nb-dot" aria-hidden="true" />{state([versionOf(s), whereOf(s), s.state === 'busy' ? 'running' : s.state].filter(Boolean).join(' · '))}
-      {s.state === 'busy' && <button className="text-button" disabled={asking.startsWith('interrupt:')} onClick={() => onInterrupt(l)}>Interrupt</button>}
-      {!onSessions && <button className="text-button nbc-stop" disabled={asking === 'stop:' + s.sessionId} title={`End the ${languageName[l]} session; its values are gone`} onClick={() => onStop(s)}>Stop</button>}
-    </span>; })}
-    {place}
+  const content = <>
+    <div className="nbc-bar-lead" data-toolbar-lead="">
+      {!live.length && <span className="nbc-bar-session off"><span className="nb-dot" aria-hidden="true" />{state('No live session')}</span>}
+      {live.map(l => { const s = sessions[l]!; return <span key={l} className={'nbc-bar-session ' + s.state}>
+        <span className="nb-dot" aria-hidden="true" />{state([versionOf(s), whereOf(s), s.state === 'busy' ? 'running' : s.state].filter(Boolean).join(' · '))}
+        {s.state === 'busy' && <button className="text-button" disabled={asking.startsWith('interrupt:')} onClick={() => onInterrupt(l)}>Interrupt</button>}
+        {!onSessions && <button className="text-button nbc-stop" disabled={asking === 'stop:' + s.sessionId} title={`End the ${languageName[l]} session; its values are gone`} onClick={() => onStop(s)}>Stop</button>}
+      </span>; })}
+      {place}
+    </div>
     {onClear && <button className="text-button nbc-clear" title="Clear the console (Ctrl+L); the sessions keep their values" onClick={onClear}>Clear</button>}
-  </div>;
+  </>;
+  return toolbar ? <>{toolbar(content)}</> : <div className="nbc-bar">{content}</div>;
 }
 
-// The prompt: Enter runs finished code and goes on to another line in unfinished code, as a
-// console does; Shift+Enter adds a line and ⌘/Ctrl+Enter runs whatever is there. ↑ and ↓ bring
-// back what the person ran; Esc interrupts the running cell; Ctrl+L clears the view.
-function ConsolePrompt({ language, setLanguage, draft, setDraft, note, problem, busy, running, input, history, onRun, onInterrupt, onClear, own }: {
+// The prompt: uses CodeBox for live R/Python autocompletion, syntax highlighting and matching
+// brackets. Enter runs finished code (or accepts an open completion) and goes on to another line
+// in unfinished code; Shift+Enter adds a line and ⌘/Ctrl+Enter runs whatever is there; ↑ and ↓
+// step through history when no completion menu is open; Esc interrupts; Ctrl+L clears the view.
+function ConsolePrompt({ language, setLanguage, draft, setDraft, note, problem, busy, running, input, history, onRun, onInterrupt, onClear, own, complete }: {
   own?: boolean;
   language: Language; setLanguage: (l: Language) => void; draft: string; setDraft: (text: string) => void; note: string; problem: string; busy: boolean; running: boolean;
-  input: React.RefObject<HTMLTextAreaElement | null>; history: Array<{ code: string; language: Language }>; onRun: (code: string) => void; onInterrupt: () => void; onClear: () => void;
+  input: React.RefObject<CodeBoxHandle | null>; history: Array<{ code: string; language: Language }>; onRun: (code: string) => void; onInterrupt: () => void; onClear: () => void;
+  complete?: (line: string) => Promise<Completions | null>;
 }) {
   const [back, setBack] = useState<{ at: number; kept: string } | null>(null);
   const lines = draft.split('\n').length, [first, rest] = prompts[language];
-  // Where the caret goes once the new text is in the box, before the next key arrives.
-  const caret = useRef<number | null>(null);
-  useLayoutEffect(() => { const el = input.current; if (el && caret.current !== null) { el.selectionStart = el.selectionEnd = Math.min(caret.current, el.value.length); caret.current = null; } }, [draft]);
   const recall = (at: number) => {
     const kept = back?.kept ?? draft;
-    if (at >= history.length) { setBack(null); caret.current = kept.length; setDraft(kept); return; }
+    if (at >= history.length) { setBack(null); setDraft(kept); return; }
     const item = history[at]!;
-    setBack({ at, kept }); setLanguage(item.language); caret.current = item.code.length; setDraft(item.code);
+    setBack({ at, kept }); setLanguage(item.language); setDraft(item.code);
   };
   // A command brought back and not yet changed moves through the history from any line.
   const browsing = !!back && history[back.at]?.code === draft;
-  const send = () => { const code = draft.replace(/\s+$/, ''); if (code.trim()) { setBack(null); onRun(code); } };
-  function keys(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-    const el = event.currentTarget;
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); send(); return; }
-    if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
-      if (!unfinished(draft, language) && el.selectionStart === draft.length) { event.preventDefault(); send(); return; }
-      // Another line, indented as the one before it, and further after a block's header.
-      event.preventDefault();
-      const before = draft.slice(0, el.selectionStart), line = before.split('\n').at(-1)!, indent = line.match(/^\s*/)![0] + (/[:{(\[]\s*$/.test(line) ? (language === 'python' ? '    ' : '  ') : '');
-      caret.current = before.length + 1 + indent.length;
-      setDraft(before + '\n' + indent + draft.slice(el.selectionEnd));
-      return;
+  const send = (text = draft) => { const code = text.replace(/\s+$/, ''); if (code.trim()) { setBack(null); onRun(code); } };
+  const onEnter = (value: string, cursor: number) => {
+    if (!unfinished(value, language) && cursor === value.length) { send(value); return true; }
+    return false;
+  };
+  const onHistory = (direction: 'up' | 'down', value: string, cursor: number) => {
+    if (direction === 'up' && (browsing || !value.slice(0, cursor).includes('\n')) && history.length) {
+      recall(Math.max(0, (back?.at ?? history.length) - 1));
+      return true;
     }
-    // A closing bracket typed on an empty line goes back one step of indentation.
-    if ('}])'.includes(event.key) && event.key.length === 1 && !event.metaKey && !event.ctrlKey) {
-      const before = draft.slice(0, el.selectionStart), line = before.split('\n').at(-1)!;
-      if (line.length && !line.trim()) {
-        event.preventDefault();
-        const kept = before.slice(0, before.length - Math.min(line.length, language === 'python' ? 4 : 2)) + event.key;
-        caret.current = kept.length; setDraft(kept + draft.slice(el.selectionEnd));
-        return;
-      }
+    if (direction === 'down' && back && (browsing || !value.slice(cursor).includes('\n'))) {
+      recall(back.at + 1);
+      return true;
     }
-    if (event.key === 'ArrowUp' && (browsing || !draft.slice(0, el.selectionStart).includes('\n')) && history.length) { event.preventDefault(); recall(Math.max(0, (back?.at ?? history.length) - 1)); return; }
-    if (event.key === 'ArrowDown' && back && (browsing || !draft.slice(el.selectionEnd).includes('\n'))) { event.preventDefault(); recall(back.at + 1); return; }
-    if (event.key === 'Escape' && running) { event.preventDefault(); onInterrupt(); return; }
-    if (event.key.toLowerCase() === 'l' && event.ctrlKey && !event.metaKey) { event.preventDefault(); onClear(); }
-  }
+    return false;
+  };
+  const onCancel = () => { if (!running) return false; onInterrupt(); return true; };
   return <div className={'nbc-prompt-row ' + language}>
     {note && <p className="nbc-quiet">{note}</p>}
     <div className="nbc-prompt-line">
       <LanguageChip language={language} own={own} onLanguage={l => { setLanguage(l); input.current?.focus(); }} />
       <pre className="nbc-prompt" aria-hidden="true">{[first, ...Array(lines - 1).fill(rest)].join('\n')}</pre>
-      <textarea ref={input} rows={lines} value={draft} spellCheck={false} autoComplete="off" autoCapitalize="off" aria-label={`${languageName[language]} prompt`}
-        onChange={event => { setBack(null); setDraft(event.target.value); }} onKeyDown={keys} />
+      <CodeBox handle={input} value={draft} onChange={text => { setBack(null); setDraft(text); }} language={language} lines={lines} label={`${languageName[language]} prompt`}
+        onRun={() => send()} onEnter={onEnter} onHistory={onHistory} onClear={onClear} onCancel={onCancel} complete={complete} />
       {busy && <span className="nbc-busy">Sending…</span>}
     </div>
     {problem && <p className="inline-error" role="alert">{problem}</p>}
@@ -764,9 +754,9 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   const [cleared, setCleared] = useState(0);
   const [askProblem, setAskProblem] = useState('');
   const pending = useRef<{ code: string; language: Language; changeId: string } | null>(null);
-  // The console's prompt is a text box; the notebook's new cell is a code box.
-  const input = useRef<HTMLTextAreaElement>(null), newCell = useRef<CodeBoxHandle>(null);
-  const toInput = () => requestAnimationFrame(() => { if (newCell.current) { newCell.current.focus(); newCell.current.scrollIntoView(); } else { input.current?.focus(); input.current?.scrollIntoView({ block: 'nearest' }); } });
+  // Both the console's prompt and the notebook's new cell are code boxes with live completion.
+  const input = useRef<CodeBoxHandle>(null), newCell = useRef<CodeBoxHandle>(null);
+  const toInput = () => requestAnimationFrame(() => { if (newCell.current) { newCell.current.focus(); newCell.current.scrollIntoView(); } else if (input.current) { input.current.focus(); input.current.scrollIntoView(); } });
   const list = useRef<HTMLOListElement>(null);
   const page = useRef<HTMLDivElement>(null);
   const running = cells.some(c => c.state === 'running');
@@ -946,10 +936,10 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
     const history = cells.filter(c => c.by === me).map(c => ({ code: c.code.replace(/\n+$/, ''), language: c.language }));
     const shownRows = rows.filter(row => row.at > cleared);
     return <div className="nb-console" data-rho-view-state={paneState} ref={page} onPointerDownCapture={mark} onFocusCapture={mark} onMouseUp={event => {
-      if (!composing || window.getSelection()?.toString() || (event.target as HTMLElement).closest('button, a, textarea, summary, img')) return;
-      input.current?.focus({ preventScroll: true });
+      if (!composing || window.getSelection()?.toString() || (event.target as HTMLElement).closest('button, a, textarea, .cm-editor, summary, img')) return;
+      input.current?.focus();
     }}>
-      <ConsoleBar sessions={latest} asking={asking} onInterrupt={l => void interrupt(l)} onStop={session => void stop(session)} onClear={composing ? () => setCleared(rows.at(-1)?.at ?? Date.now()) : undefined} place={composing ? placeChip : undefined} onSessions={linked?.sessions} />
+      <ConsoleBar sessions={latest} asking={asking} onInterrupt={l => void interrupt(l)} onStop={session => void stop(session)} onClear={composing ? () => setCleared(rows.at(-1)?.at ?? Date.now()) : undefined} place={composing ? placeChip : undefined} onSessions={linked?.sessions} toolbar={toolbar} />
       {problem && <p className="inline-error" role="alert">{problem}</p>}
       {askProblem && <p className="inline-error" role="alert">{askProblem}</p>}
       <div className="nbc-log" role="log" aria-label="Console">
@@ -962,7 +952,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
           : <ConsoleMark key={row.key} session={row.session} edge={row.edge} who={who} />)}
       </div>
       {composing && <ConsolePrompt own={!!notebook} language={shownLanguage} setLanguage={setLanguage} draft={draft} setDraft={text => { setDraft(text); if (!text) setNote(''); }} note={note} problem={runProblem} busy={busy} input={input} history={history}
-        running={latest[shownLanguage]?.state === 'busy'} onRun={code => void run(code, shownLanguage)} onInterrupt={() => void interrupt(shownLanguage)} onClear={() => setCleared(rows.at(-1)?.at ?? Date.now())} />}
+        running={latest[shownLanguage]?.state === 'busy'} onRun={code => void run(code, shownLanguage)} onInterrupt={() => void interrupt(shownLanguage)} onClear={() => setCleared(rows.at(-1)?.at ?? Date.now())} complete={completeIn(shownLanguage, notebook ?? undefined)} />}
     </div>;
   }
   if (compact) return <div className={'nb-page compact' + (linked ? ' linked' : '') + (narrow ? '' : ' roomy')} data-rho-view-state={paneState} ref={page} onPointerDownCapture={mark} onFocusCapture={mark}>

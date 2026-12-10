@@ -53,12 +53,12 @@ const agentMarks = StateField.define<DecorationSet>({
 });
 
 const theme = EditorView.theme({
-  '&': { height: '100%', fontSize: '13px', color: 'var(--text, #1f2328)', backgroundColor: 'var(--surface, #fff)' },
+  '&': { height: '100%', fontSize: '13px', color: 'var(--color-ink, #202927)', backgroundColor: 'var(--color-surface, #fff)' },
   '.cm-scroller': { fontFamily: 'var(--font-mono, "JetBrains Mono", ui-monospace, monospace)', fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0', lineHeight: '20px' },
-  '.cm-content': { padding: '8px 0', caretColor: 'var(--text, #1f2328)' },
-  '.cm-gutters': { backgroundColor: 'transparent', border: 'none', color: 'var(--text-muted, #8b939d)' },
+  '.cm-content': { padding: '8px 0', caretColor: 'var(--color-ink, #202927)' },
+  '.cm-gutters': { backgroundColor: 'transparent', border: 'none', color: 'var(--color-meta, #68736f)' },
   '.cm-line': { padding: '0 12px', borderLeft: '2px solid transparent' },
-  '.rho-doc-agent-line': { borderLeftColor: 'var(--agent, #2f6fde)', backgroundColor: 'var(--agent-wash, rgba(47,111,222,0.06))' },
+  '.rho-doc-agent-line': { borderLeftColor: 'var(--color-accent, #1e6b52)', backgroundColor: 'color-mix(in srgb, var(--color-accent, #1e6b52) 7%, transparent)' },
   '&.cm-focused': { outline: 'none' },
 });
 
@@ -66,24 +66,27 @@ const styles = `
 .rho-doc{display:flex;flex-direction:column;height:100%;min-height:0}
 .rho-doc-editor{flex:1;min-height:0;overflow:hidden}
 .rho-doc-message .cm-scroller{font-family:inherit;line-height:19px}
-.rho-doc-band{display:flex;gap:8px;align-items:center;padding:6px 12px;font-size:12px;border-bottom:1px solid var(--border,#e4e7eb);background:var(--surface-muted,#f6f7f9);color:var(--text,#1f2328)}
-.rho-doc-band button,.rho-doc-changes button{font:inherit;font-size:12px;border:1px solid var(--border,#d6dae0);background:var(--surface,#fff);color:inherit;border-radius:6px;padding:2px 8px;cursor:pointer}
+.rho-doc-band{display:flex;gap:8px;align-items:center;padding:5px 12px;font-size:12px;border-bottom:1px solid var(--color-divider,#edf0ee);background:var(--color-well,#f3f5f5);color:var(--color-ink,#202927)}
+.rho-doc-band button,.rho-doc-changes button{font:inherit;font-size:12px;min-height:24px;border:1px solid var(--color-control-border,#cbd3ce);background:var(--color-surface,#fff);color:inherit;border-radius:6px;padding:2px 8px;cursor:pointer}
+.rho-doc-band button:hover,.rho-doc-changes button:hover{background:var(--color-hover,#eef2ef)}
 .rho-doc-band .rho-doc-fill{flex:1}
-.rho-doc-exact{padding:4px 12px;font-size:12px;color:var(--text-muted,#5f6873);border-bottom:1px solid var(--border,#e4e7eb)}
-.rho-doc-changes{padding:12px 16px;font-size:12px;color:var(--text,#1f2328)}
+.rho-doc-save{border:1px solid var(--color-accent,#1e6b52) !important;background:var(--color-accent,#1e6b52) !important;color:#fff !important;font-weight:600 !important;padding:2px 10px !important}
+.rho-doc-save:hover:not(:disabled){background:var(--color-accent-hover,#17553f) !important;border-color:var(--color-accent-hover,#17553f) !important}
+.rho-doc-exact{margin:0;padding:5px 12px;font-size:12px;color:var(--color-muted,#596560);border-bottom:1px solid var(--color-divider,#edf0ee);background:var(--color-well,#f3f5f5)}
+.rho-doc-changes{padding:12px 14px;font-size:12px;color:var(--color-ink,#202927)}
 .rho-doc-changes h3{font-size:12px;font-weight:600;margin:0 0 6px}
 .rho-doc-changes ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
-.rho-doc-changes li{display:flex;flex-direction:column;gap:3px;padding:6px 8px;border-radius:6px;background:var(--surface-muted,#f6f7f9)}
-.rho-doc-changes li.agent{box-shadow:inset 2px 0 0 var(--agent,#2f6fde)}
+.rho-doc-changes li{display:flex;flex-direction:column;gap:3px;padding:7px 9px;border-radius:7px;background:var(--color-well,#f3f5f5)}
+.rho-doc-changes li.agent{box-shadow:inset 2px 0 0 var(--color-accent,#1e6b52)}
 .rho-doc-changes .who{font-weight:600}
-.rho-doc-changes .what{color:var(--text-muted,#5f6873)}
+.rho-doc-changes .what{color:var(--color-muted,#596560)}
 .rho-doc-changes .row{display:flex;gap:6px}
-.rho-doc-highlight{display:flex;flex-direction:row;gap:6px;align-items:center;padding:0 12px;font-size:12px;font-weight:400;white-space:nowrap;color:var(--text-muted,#545e63)}
-.rho-doc-problem{font-size:12px;color:var(--color-failed,#b23b37);white-space:normal}
-.rho-doc-highlight input{width:14px;height:14px;min-width:14px;min-height:0;margin:0;padding:0;accent-color:var(--accent,#3a68f0)}
-.rho-doc-changes pre{margin:4px 0 0;white-space:pre-wrap;font-family:var(--font-mono,ui-monospace,monospace);font-variant-ligatures:none;font-size:11px;max-height:160px;overflow:auto;padding:6px;border-radius:4px;background:var(--surface,#fff)}
-.rho-doc-changes del{background:rgba(207,34,46,.12);text-decoration:none}
-.rho-doc-changes ins{background:rgba(26,127,55,.12);text-decoration:none}
+.rho-doc-highlight{display:inline-flex;flex-direction:row;gap:6px;align-items:center;padding:2px 8px;font-size:12px;font-weight:500;white-space:nowrap;color:var(--color-muted,#596560)}
+.rho-doc-problem{font-size:12px;color:var(--color-failed,#b13f38);white-space:normal}
+.rho-doc-highlight input{width:14px;height:14px;min-width:14px;min-height:0;margin:0;padding:0;accent-color:var(--color-accent,#1e6b52)}
+.rho-doc-changes pre{margin:4px 0 0;white-space:pre-wrap;font-family:var(--font-mono,ui-monospace,monospace);font-variant-ligatures:none;font-size:11px;max-height:160px;overflow:auto;padding:6px;border-radius:5px;background:var(--color-surface,#fff)}
+.rho-doc-changes del{background:rgba(177,63,56,.12);text-decoration:none}
+.rho-doc-changes ins{background:rgba(30,107,82,.14);text-decoration:none}
 `;
 let injected = false;
 function injectStyles() {
@@ -251,7 +254,7 @@ function LiveDocumentView({ view, projectId, client, active, documentVersion, do
   const changes = <Changes sync={sync} me={sync.me} canRevert={!readOnly} />;
   // The header offers what can be done now: Save while text differs from the file, Review with a
   // selection, the highlight switch while there are edits to highlight.
-  const save = saveable && sync.confirmed?.dirty && <button type="button" aria-label="Save document" disabled={!sync.confirmed || !!sync.aside || composing || !sync.confirmed.dirty && !sync.busy}
+  const save = saveable && sync.confirmed?.dirty && <button type="button" className="rho-doc-save" aria-label="Save document" disabled={!sync.confirmed || !!sync.aside || composing || !sync.confirmed.dirty && !sync.busy}
     onClick={() => void sync.save()}>Save</button>;
   return <div className={'rho-doc' + (appearance === 'message' ? ' rho-doc-message' : '')} data-active={active || undefined}>
     {!editable && <p className="rho-doc-exact">This tab can read this document but not edit it.</p>}
