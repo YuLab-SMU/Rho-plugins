@@ -21,8 +21,8 @@ test('package imports stay within their owner and declared dependencies; contrac
     assert.ok(dependencies.every(d => d === '@rho-workspace/plugin-contracts' || !d.startsWith('@rho-workspace/')), owner);
     for (const name of await fs.readdir(path.join(folder, 'src'))) {
       const file = path.join(folder, 'src', name);
-      // Browser entry files (ui.tsx and its ui-*.tsx parts) may use the optional UI peers.
-      const browser = name.startsWith('ui') && name.endsWith('.tsx');
+      // Browser entry files (ui.tsx and its ui-*.ts/.tsx parts) may use the optional UI peers.
+      const browser = name.startsWith('ui') && (name.endsWith('.tsx') || name.endsWith('.ts'));
       // This selected reader mounts only the installed dsh persistence services.
       // Keep the literal-import check below, and do not allow these peers in other entries.
       const nativePeers = owner === 'plugins/agent' && name === 'activity-reader.ts'

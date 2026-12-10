@@ -64,11 +64,12 @@ const names = {
   'requirements.check': 'Check', 'requirements.prepare': 'Install into the project',
   'data.page': 'Page, sort and filter', 'data.compare': 'Compare two tables', 'data.plot': 'Plot two numeric columns',
   'media.describe': 'Describe an image or PDF and check regions',
-  'annotation.decide': 'Record decision', 'annotation.create': 'Create', 'annotation.list': 'List', 'annotation.read': 'Read', 'annotation.reply': 'Reply',
+  'annotation.decide': 'Record decision', 'annotation.create': 'Create', 'annotation.list': 'List', 'annotation.read': 'Read', 'annotation.reply': 'Reply', 'annotation.update': 'Update', 'annotation.delete': 'Delete',
   'context.create': 'Share and read context', 'context.read': 'Share and read context',
   'console.run': 'Run a command', 'console.list': 'List commands', 'console.events': 'Read who ran what', 'console.output': 'Read output', 'console.stop': 'Stop a command',
   'console.terminal.open': 'Open a terminal', 'console.terminal.list': 'List terminals', 'console.terminal.screen': 'Read a terminal\'s screen', 'console.terminal.commands': 'List terminal commands', 'console.terminal.output': 'Read a terminal command\'s output', 'console.terminal.read': 'Read a terminal', 'console.terminal.write': 'Type in a terminal', 'console.terminal.resize': 'Size a terminal', 'console.terminal.close': 'Close a terminal',
   'binding.list': 'Open and close views', 'binding.open': 'Open and close views', 'binding.close': 'Open and close views', 'binding.activity': 'Activity', 'binding.activity.append': 'Activity',
+  'workspace.preview.set': 'Declare Studio preview', 'workspace.preview.clear': 'Clear Studio preview',
 };
 const views = { 'rho.editor': 'Editor', 'rho.object': 'Object', 'rho.table': 'Table', 'rho.scatter': 'Scatter', 'rho.media': 'Media', 'rho.feedback': 'Feedback', 'rho.agent-note': 'Agent note' };
 
