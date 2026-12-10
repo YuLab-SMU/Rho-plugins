@@ -9,7 +9,7 @@ const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, '
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
 export type { TableFormat } from './contract.js';
-export const tableLimits = { maxRows: 100000, maxPageRows: 1000 };
+export const tableLimits = { maxRows: 100000, maxPageRows: 1000, maxCachedTables: 4, maxCachedCells: 2_000_000 };
 // A column a CSV leaves unnamed is named: R's write.csv() and pandas' to_csv() write row names
 // or the index under an empty header, which is "row"; another unnamed column is "column N". A name
 // the header already uses is not taken twice. The row reader names the header the same way.
@@ -39,66 +39,190 @@ export function validateTableDeclaration(d: Declaration) {
     requireThat(f.key === null || f.key?.namespace && f.columns.some(c => c.name === f.key!.column && c.type === 'string'), 'invalid', 'Entity keys require a declared string column and namespace.');
 }
 export const declarationValidator = { kind: 'table', validate: validateTableDeclaration };
+interface CachedTable {
+  resource: Resource;
+  rows: Record<string, any>[];
+  columns: TableFormat['columns'];
+  entityKey: string | null;
+  namespace: string | null;
+  inputs: ResourceRef[];
+  cells: number;
+  view: { key: string; rows: Record<string, any>[] } | null;
+}
+
+class TableCache {
+  private map = new Map<string, CachedTable>();
+  private cells = 0;
+  get(key: string) {
+    const hit = this.map.get(key);
+    if (!hit) return undefined;
+    this.map.delete(key);
+    this.map.set(key, hit);
+    return hit;
+  }
+  delete(key: string) {
+    const prev = this.map.get(key);
+    if (!prev) return;
+    this.map.delete(key);
+    this.cells -= prev.cells;
+  }
+  set(key: string, entry: CachedTable, maxTables: number, maxCells: number) {
+    if (maxTables <= 0 || entry.cells > maxCells) return;
+    this.delete(key);
+    while (this.map.size >= maxTables || (this.map.size > 0 && this.cells + entry.cells > maxCells)) {
+      const oldestKey = this.map.keys().next().value!;
+      this.delete(oldestKey);
+    }
+    this.map.set(key, entry);
+    this.cells += entry.cells;
+  }
+}
+// Shared bounded LRU across per-request Tables instances in one service process.
+// Protected resource: server heap memory; bounded by maxCachedTables (4) and maxCachedCells (2,000,000).
+// Tables exceeding maxCachedCells stay readable without entering the cache; oldest entries evict first.
+const sharedTableCache = new TableCache();
+
 export class Tables {
   async anchor(ref: import('@rho-workspace/plugin-contracts').ResourceRef, entities: string[]) {
-    const data = await this.rows(ref);
+    const data = await this.loadTable(ref);
     requireThat(data.entityKey && Array.isArray(entities) && entities.length > 0 && new Set(entities).size === entities.length && entities.every(id => typeof id === 'string' && data.rows.some(row => row[data.entityKey!] === id)), 'invalid', 'Choose unique stable entity keys present in the exact table version.');
-    return { kind: 'table', resource: ref, namespace: data.namespace, entityKey: data.entityKey, rows: data.rows.filter(row => entities.includes(row[data.entityKey!])) };
+    const wanted = new Set(entities);
+    return { kind: 'table', resource: ref, ...(data.resource?.path ? { path: data.resource.path } : {}), namespace: data.namespace, entityKey: data.entityKey, rows: data.rows.filter(row => wanted.has(row[data.entityKey!])) };
   }
   limits: typeof tableLimits;
-  constructor(public files: Pick<ResourceStore, 'root' | 'bytes' | 'resolve' | 'register'>, limits: Partial<typeof tableLimits> = {}) { this.limits = { ...tableLimits, ...limits }; }
-  async rows(ref: ResourceRef): Promise<{ resource: Resource; rows: Record<string, any>[]; columns: TableFormat['columns']; entityKey: string | null; namespace: string | null }> {
+  private cache: TableCache;
+  constructor(public files: Pick<ResourceStore, 'root' | 'bytes' | 'resolve' | 'register'>, limits: Partial<typeof tableLimits> = {}) {
+    this.limits = { ...tableLimits, ...limits };
+    const customCache = limits.maxCachedTables !== undefined || limits.maxCachedCells !== undefined;
+    this.cache = customCache ? new TableCache() : sharedTableCache;
+  }
+  private async loadTable(ref: ResourceRef): Promise<CachedTable> {
+    const cacheKey = `${this.files.root}\0${ref.id}@${ref.version}`;
+    const hit = this.cache.get(cacheKey);
+    if (hit) {
+      // Re-verify immutable disk bytes & inputs on the caller's store so external modifications still report stale.
+      try {
+        const resolved = await this.files.resolve(ref);
+        for (const input of hit.inputs) await this.files.resolve(input);
+        hit.resource = resolved;
+      } catch (error) {
+        this.cache.delete(cacheKey);
+        throw error;
+      }
+      return hit;
+    }
     const { r, data } = await this.files.bytes(ref);
     requireThat(r.kind === 'table' && typeof r.format === 'object', 'unavailable', 'Typed reads require an explicit table declaration. Historical bytes remain readable.');
     const f = r.format as TableFormat;
     validateTableDeclaration({ path: r.path, kind: 'table', format: f });
+    const cols = f.columns, colCount = cols.length;
+    const nullSets = cols.map(c => c.nullValues.length ? new Set(c.nullValues) : null);
     let rows: Record<string, any>[];
+    let inputs: ResourceRef[] = [];
     if (f.encoding === 'json-rows') {
       const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data));
       requireThat(Array.isArray(parsed.rows) && (!parsed.inputs || Array.isArray(parsed.inputs) && parsed.inputs.length <= 2), 'invalid', 'Invalid declared JSON rows.');
-      for (const input of parsed.inputs ?? []) await this.files.resolve(input);
+      inputs = parsed.inputs ?? [];
+      for (const input of inputs) await this.files.resolve(input);
       rows = parsed.rows;
+      requireThat(rows.length <= this.limits.maxRows, 'limit', 'Table exceeds the row reader budget.', { limit: 'maxRows' });
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        requireThat(row && typeof row === 'object' && !Array.isArray(row) && Object.keys(row).length === colCount, 'condition', 'Rows violate the declared table schema.');
+        for (let j = 0; j < colCount; j++) {
+          const c = cols[j]!;
+          requireThat(Object.prototype.hasOwnProperty.call(row, c.name), 'condition', 'Rows violate the declared table schema.');
+          const v = row[c.name];
+          requireThat(v === null || (typeof v === c.type && (c.type !== 'number' || Number.isFinite(v))), 'condition', 'Rows violate the declared table schema.');
+        }
+      }
     } else {
       const records: string[][] = parse(data, { bom: true, skip_empty_lines: true, max_record_size: 1024 * 1024 });
       const header = records.shift() ?? [];
-      requireThat(canonical(csvColumnNames(header)) === canonical(f.columns.map(c => c.name)), 'condition', 'CSV headers do not match the declared columns.');
+      const namedHeader = csvColumnNames(header);
+      requireThat(namedHeader.length === colCount && namedHeader.every((name, idx) => name === cols[idx]!.name), 'condition', 'CSV headers do not match the declared columns.');
       requireThat(records.length <= this.limits.maxRows, 'limit', 'Table exceeds the row reader budget.', { limit: 'maxRows' });
-      rows = records.map(values => Object.fromEntries(f.columns.map((c, i) => {
-        const value = values[i]!;
-        if (c.nullValues.includes(value)) return [c.name, null];
-        if (c.type === 'number') { requireThat(value.trim() !== '' && Number.isFinite(Number(value)), 'condition', 'A table value violates its declared numeric type.', { column: c.name }); return [c.name, Number(value)]; }
-        if (c.type === 'boolean') { requireThat(['TRUE', 'FALSE', 'true', 'false'].includes(value), 'condition', 'A table value violates its declared boolean type.', { column: c.name }); return [c.name, value.toLowerCase() === 'true']; }
-        return [c.name, value];
-      })));
+      rows = new Array(records.length);
+      for (let i = 0; i < records.length; i++) {
+        const values = records[i]!;
+        requireThat(values.length === colCount, 'condition', 'Rows violate the declared table schema.');
+        const row: Record<string, any> = {};
+        for (let j = 0; j < colCount; j++) {
+          const c = cols[j]!, value = values[j]!, nulls = nullSets[j];
+          if (nulls?.has(value)) { row[c.name] = null; continue; }
+          if (c.type === 'number') {
+            const num = value.trim() === '' ? NaN : Number(value);
+            requireThat(Number.isFinite(num), 'condition', 'A table value violates its declared numeric type.', { column: c.name });
+            row[c.name] = num;
+          } else if (c.type === 'boolean') {
+            requireThat(value === 'TRUE' || value === 'FALSE' || value === 'true' || value === 'false', 'condition', 'A table value violates its declared boolean type.', { column: c.name });
+            row[c.name] = value === 'true' || value === 'TRUE';
+          } else {
+            row[c.name] = value;
+          }
+        }
+        rows[i] = row;
+      }
     }
-    requireThat(rows.length <= this.limits.maxRows, 'limit', 'Table exceeds the row reader budget.', { limit: 'maxRows' });
-    requireThat(rows.every(row => row && canonical(Object.keys(row).sort()) === canonical(f.columns.map(c => c.name).sort()) && f.columns.every(c => row[c.name] === null || typeof row[c.name] === c.type && (c.type !== 'number' || Number.isFinite(row[c.name])))), 'condition', 'Rows violate the declared table schema.');
-    if (f.key) requireThat(rows.every(row => typeof row[f.key!.column] === 'string' && row[f.key!.column].length > 0) && new Set(rows.map(row => row[f.key!.column])).size === rows.length, 'condition', 'Declared entity keys must be nonempty and unique.');
-    return { resource: r, rows, columns: f.columns, entityKey: f.key?.column ?? null, namespace: f.key?.namespace ?? null };
+    if (f.key) {
+      const keyCol = f.key.column, seen = new Set<string>();
+      for (let i = 0; i < rows.length; i++) {
+        const id = rows[i]![keyCol];
+        requireThat(typeof id === 'string' && id.length > 0 && !seen.has(id), 'condition', 'Declared entity keys must be nonempty and unique.');
+        seen.add(id);
+      }
+    }
+    const entry: CachedTable = { resource: r, rows, columns: cols, entityKey: f.key?.column ?? null, namespace: f.key?.namespace ?? null, inputs, cells: rows.length * colCount, view: null };
+    this.cache.set(cacheKey, entry, this.limits.maxCachedTables, this.limits.maxCachedCells);
+    return entry;
+  }
+  async rows(ref: ResourceRef): Promise<{ resource: Resource; rows: Record<string, any>[]; columns: TableFormat['columns']; entityKey: string | null; namespace: string | null }> {
+    const entry = await this.loadTable(ref);
+    return { resource: entry.resource, rows: [...entry.rows], columns: entry.columns, entityKey: entry.entityKey, namespace: entry.namespace };
   }
   async page(ref: ResourceRef, offset: number, limit: number, sort?: any, filter?: any) {
     requireThat(Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(limit) && limit > 0 && limit <= this.limits.maxPageRows, 'limit', 'Table page exceeds the row budget.', { limit: 'maxPageRows', maximum: this.limits.maxPageRows });
-    const table = await this.rows(ref); let rows = table.rows;
+    const table = await this.loadTable(ref);
     if (filter) {
       const col = table.columns.find(c => c.name === filter.column);
       requireThat(col, 'invalid', 'Filter column is unavailable.');
       requireThat(filter.op === 'isNull' || filter.value === null || typeof filter.value === col.type, 'invalid', 'Filter value does not match the column type.');
       requireThat(!['lt', 'gt'].includes(filter.op) || col.type === 'number' && typeof filter.value === 'number', 'invalid', 'Ordered filters require a numeric column and value.');
-      rows = rows.filter(r => filter.op === 'isNull' ? r[col.name] === null : filter.op === 'eq' ? r[col.name] === filter.value : r[col.name] !== null && (filter.op === 'lt' ? r[col.name] < filter.value : r[col.name] > filter.value));
     }
-    if (sort) {
-      requireThat(table.columns.some(c => c.name === sort.column), 'invalid', 'Sort column is unavailable.');
-      rows = [...rows].sort((a, b) => {
-        const x = a[sort.column], y = b[sort.column];
-        const tie = () => table.entityKey ? String(a[table.entityKey]).localeCompare(String(b[table.entityKey])) : 0;
-        if (x === null || y === null) return x === y ? tie() : x === null ? 1 : -1;
-        return (x === y ? 0 : x < y ? -1 : 1) * (sort.direction === 'desc' ? -1 : 1) || tie();
-      });
+    if (sort) requireThat(table.columns.some(c => c.name === sort.column), 'invalid', 'Sort column is unavailable.');
+    let rows: Record<string, any>[];
+    if (!filter && !sort) {
+      rows = table.rows;
+    } else {
+      const viewKey = JSON.stringify([filter ?? null, sort ?? null]);
+      if (table.view?.key === viewKey) {
+        rows = table.view.rows;
+      } else {
+        rows = table.rows;
+        if (filter) {
+          const name = filter.column;
+          rows = rows.filter(r => filter.op === 'isNull' ? r[name] === null : filter.op === 'eq' ? r[name] === filter.value : r[name] !== null && (filter.op === 'lt' ? r[name] < filter.value : r[name] > filter.value));
+        }
+        if (sort) {
+          const name = sort.column, dir = sort.direction === 'desc' ? -1 : 1, keyCol = table.entityKey;
+          rows = [...rows].sort((a, b) => {
+            const x = a[name], y = b[name];
+            if (x === null || y === null) {
+              if (x === y) return keyCol ? String(a[keyCol]).localeCompare(String(b[keyCol])) : 0;
+              return x === null ? 1 : -1;
+            }
+            const cmp = x === y ? 0 : x < y ? -1 : 1;
+            if (cmp !== 0) return cmp * dir;
+            return keyCol ? String(a[keyCol]).localeCompare(String(b[keyCol])) : 0;
+          });
+        }
+        table.view = { key: viewKey, rows };
+      }
     }
     return { resource: publicResource(table.resource), columns: table.columns, total: table.rows.length, filtered: rows.length, offset, nextOffset: Math.min(rows.length, offset + limit), more: offset + limit < rows.length, rows: rows.slice(offset, offset + limit), entityKey: table.entityKey, namespace: table.namespace };
   }
   async compare(left: ResourceRef, right: ResourceRef, options: { leftKey: string; rightKey: string; leftNamespace: string; rightNamespace: string; mapping: 'equal-string'; leftField?: string; rightField?: string; fields?: Array<{ leftField: string; rightField: string }>; join: 'left' | 'inner' | 'full' }) {
-    const a = await this.rows(left), b = await this.rows(right);
+    const a = await this.loadTable(left), b = await this.loadTable(right);
     requireThat(options.mapping === 'equal-string' && a.entityKey && b.entityKey && a.entityKey === options.leftKey && b.entityKey === options.rightKey && a.namespace === options.leftNamespace && b.namespace === options.rightNamespace, 'condition', 'Comparison requires explicit keys and the current input namespaces.');
     const fields = options.fields ?? [{ leftField: options.leftField!, rightField: options.rightField! }];
     requireThat(fields.length > 0 && fields.length <= 16 && new Set(fields.map(f => JSON.stringify([f.leftField, f.rightField]))).size === fields.length, 'invalid', 'Select one to sixteen distinct numeric field pairs.');

@@ -26,26 +26,28 @@ export async function observeTableDom(root: HTMLElement, resource: any, meta: an
   const panel = root.getBoundingClientRect();
   const panelWithinViewport = panel.width > 0 && panel.height > 0 && panel.left >= 0 && panel.right <= innerWidth && panel.top >= 0 && panel.bottom <= innerHeight;
   if (!panelWithinViewport) return invisible('hidden');
-  const rows: { index: number; entityKey: string; columns: string[]; row: any }[] = [];
+  const byIndex = new Map<number, { index: number; entityKey: string; columns: string[]; row: any }>();
   for (const element of rowElements) {
     const index = Number(element.getAttribute('row-index'));
     const row = grid.getDisplayedRowAtIndex(index)?.data;
     if (!row) continue;
-    const columns: string[] = [];
+    let entry = byIndex.get(index);
+    if (!entry) {
+      entry = { index, entityKey: row[meta.entityKey], columns: [], row };
+      byIndex.set(index, entry);
+    }
     for (const cell of element.querySelectorAll<HTMLElement>('.ag-cell[col-id]')) {
       const column = cell.getAttribute('col-id')!, r = cell.getBoundingClientRect();
-      if (!meta.columns.some((c: any) => c.name === column) || !inViewport(r)) continue;
+      if (!meta.columns.some((c: any) => c.name === column) || !inViewport(r) || entry.columns.includes(column)) continue;
       const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       if (!hit || !cell.contains(hit)) continue;
       // Empty cells intentionally render their owner null as the word "empty".
       const expected = row[column] === null ? 'empty' : String(row[column] ?? '');
       if (cell.textContent !== expected) continue;
-      columns.push(column);
+      entry.columns.push(column);
     }
-    if (!columns.includes(meta.entityKey)) continue;
-    const entityKey = row[meta.entityKey];
-    rows.push({ index, entityKey, columns, row });
   }
+  const rows = [...byIndex.values()].filter(r => r.columns.includes(meta.entityKey));
   if (!rows.length) return invisible('hidden');
   rows.sort((a, b) => a.index - b.index);
   // Sticky headers may cover a geometrically in-range buffered row at a page

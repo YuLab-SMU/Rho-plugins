@@ -1,0 +1,86 @@
+// Shared AG Grid theme, density preference, filter value conversion and column width estimation
+// used by both resource-backed TableView and figure-linked FigureTableView.
+import { themeQuartz } from 'ag-grid-community';
+import { formatCell } from './ui-card-model.js';
+
+export type TableColumn = { name: string; type: 'string' | 'number' | 'boolean' };
+export type TableFilter = { column: string; op: 'eq' | 'lt' | 'gt' | 'isNull'; value?: string | number | boolean | null };
+export type Density = 'compact' | 'comfortable';
+
+export const pageRows = 200;
+const densityKey = 'rho.table.density.v1';
+
+export function readDensity(): Density {
+  try { return localStorage.getItem(densityKey) === 'comfortable' ? 'comfortable' : 'compact'; }
+  catch { return 'compact'; }
+}
+
+export function writeDensity(next: Density) {
+  try { localStorage.setItem(densityKey, next); } catch { /* preference only */ }
+}
+
+export const opLabel = { eq: 'is', lt: 'is below', gt: 'is above', isNull: 'is empty' } as const;
+
+const baseThemeParams = {
+  fontFamily: 'var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)',
+  headerFontSize: 12,
+  headerFontWeight: 600,
+  headerTextColor: 'var(--color-muted, #596560)',
+  headerBackgroundColor: 'var(--color-well, #f3f5f5)',
+  backgroundColor: 'var(--color-surface, #ffffff)',
+  oddRowBackgroundColor: '#f9fbfa',
+  foregroundColor: 'var(--color-ink, #202927)',
+  borderColor: 'var(--color-hairline, #e1e6e3)',
+  rowBorder: { style: 'solid' as const, width: 1, color: 'var(--color-divider, #edf0ee)' },
+  columnBorder: { style: 'solid' as const, width: 1, color: 'var(--color-divider, #edf0ee)' },
+  headerColumnBorder: { style: 'solid' as const, width: 1, color: 'var(--color-hairline, #e1e6e3)' },
+  headerColumnBorderHeight: '55%',
+  rowHoverColor: 'var(--color-hover, #eef2ef)',
+  selectedRowBackgroundColor: 'var(--color-selected, #e2eee7)',
+  accentColor: 'var(--color-accent, #1e6b52)',
+  wrapperBorder: false,
+  wrapperBorderRadius: 0,
+};
+
+export const rowHeights: Record<Density, number> = { compact: 32, comfortable: 38 };
+export const themes: Record<Density, ReturnType<typeof themeQuartz.withParams>> = {
+  compact: themeQuartz.withParams({ ...baseThemeParams, fontSize: 12.5, rowHeight: rowHeights.compact, headerHeight: 34, cellHorizontalPaddingScale: 0.65 }),
+  comfortable: themeQuartz.withParams({ ...baseThemeParams, fontSize: 13, rowHeight: rowHeights.comfortable, headerHeight: 38, cellHorizontalPaddingScale: 0.85 }),
+};
+
+// Converts a typed filter value; numbers and booleans are compared as typed.
+export function typedValue(column: TableColumn, raw: string): TableFilter['value'] {
+  if (column.type === 'number') { const n = Number(raw); return raw.trim() === '' || !Number.isFinite(n) ? undefined : n; }
+  if (column.type === 'boolean') return raw === 'true' ? true : raw === 'false' ? false : undefined;
+  return raw;
+}
+
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+function textPx(text: string, font: string) {
+  if (measureCtx === undefined) {
+    measureCtx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+  }
+  if (!measureCtx) return text.length * 8.4;
+  measureCtx.font = font;
+  return measureCtx.measureText(text).width;
+}
+
+export function estimateColWidth(col: TableColumn, sample: Record<string, unknown>[], density: Density, isKey: boolean) {
+  const uiFont = '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const monoFont = 'ui-monospace, Menlo, Consolas, monospace';
+  const headFont = `600 12px ${uiFont}`;
+  const cellFont = col.type === 'number' || col.type === 'boolean'
+    ? `400 12px ${monoFont}`
+    : `400 ${density === 'compact' ? 12.5 : 13}px ${uiFont}`;
+  const pad = density === 'compact' ? 30 : 38;
+  let width = textPx(col.name, headFont) + pad + 10 + (col.type !== 'string' ? 18 : 0) + (isKey ? 34 : 0);
+  const limit = Math.min(sample.length, 30);
+  for (let i = 0; i < limit; i++) {
+    const v = sample[i]?.[col.name];
+    const text = v === null || v === undefined ? 'empty' : typeof v === 'number' ? formatCell(v) : String(v);
+    const w = textPx(text, cellFont) + pad;
+    if (w > width) width = w;
+  }
+  const max = col.type === 'number' ? 200 : 260;
+  return Math.max(76, Math.min(max, Math.ceil(width)));
+}

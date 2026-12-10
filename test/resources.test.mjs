@@ -140,3 +140,60 @@ test('a plot binds one immutable table version and two numeric columns, and neve
   await fs.appendFile(path.join(root, 'points.csv'), '004,d,4\n');
   await assert.rejects(charts.plot(ref(r), 'value', 'value'), { kind: 'stale' });
 });
+
+test('large and wide tables reuse bounded parsed/view caches while re-checking immutable disk bytes', async () => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'rho-wide-'));
+  const files = new Files(root, 'test', {}, [declarationValidator]);
+  let bytesReads = 0, resolveReads = 0;
+  const store = {
+    root: files.root,
+    register: files.register.bind(files),
+    bytes: async r => { bytesReads++; return files.bytes(r); },
+    resolve: async r => { resolveReads++; return files.resolve(r); },
+  };
+  const cols = 60, rowCount = 1500;
+  const header = ['id', ...Array.from({ length: cols - 1 }, (_, i) => `m_${i + 1}`)];
+  const lines = [header.join(',')];
+  for (let i = 0; i < rowCount; i++) {
+    const vals = [`row_${String(i).padStart(5, '0')}`];
+    for (let j = 1; j < cols; j++) vals.push(String(((i * 31 + j * 17) % 1000) / 10));
+    lines.push(vals.join(','));
+  }
+  await fs.writeFile(path.join(root, 'wide.csv'), lines.join('\n') + '\n');
+  const format = {
+    encoding: 'csv',
+    columns: [
+      { name: 'id', type: 'string', nullValues: [] },
+      ...Array.from({ length: cols - 1 }, (_, i) => ({ name: `m_${i + 1}`, type: 'number', nullValues: [''] })),
+    ],
+    key: { column: 'id', namespace: 'wide-rows' },
+  };
+  const wide = await files.register('wide.csv', { operationId: 'wide' }, 'available', {}, { path: 'wide.csv', kind: 'table', format });
+  const tables = new Tables(store, { maxCachedTables: 2, maxCachedCells: 200_000 });
+
+  // First page parses bytes once; subsequent pages (including sorted/filtered) reuse the parsed table and view.
+  const p0 = await tables.page(ref(wide), 0, 200);
+  const p7 = await tables.page(ref(wide), 1400, 200);
+  assert.equal(p0.total, rowCount);
+  assert.equal(p0.columns.length, cols);
+  assert.equal(p7.rows.length, 100);
+  assert.equal(p7.rows.at(-1).id, 'row_01499');
+  assert.equal(bytesReads, 1, 'cached table should not re-parse CSV bytes on subsequent pages');
+  assert.equal(resolveReads, 1, 'cache hit must still verify immutable disk bytes via resolve');
+
+  const s0 = await tables.page(ref(wide), 0, 100, { column: 'm_1', direction: 'desc' }, { column: 'm_2', op: 'gt', value: 50 });
+  const s1 = await tables.page(ref(wide), 100, 100, { column: 'm_1', direction: 'desc' }, { column: 'm_2', op: 'gt', value: 50 });
+  assert.equal(s0.filtered, s1.filtered);
+  assert.ok(s0.rows.at(-1).m_1 >= s1.rows[0].m_1);
+  assert.equal(bytesReads, 1);
+
+  // Oversized cell budget skips caching without blocking reads.
+  const uncached = new Tables(store, { maxCachedTables: 2, maxCachedCells: 1000 });
+  await uncached.page(ref(wide), 0, 50);
+  await uncached.page(ref(wide), 50, 50);
+  assert.equal(bytesReads, 3, 'table exceeding maxCachedCells remains readable without entering the cache');
+
+  // External disk edits still report stale on a cached table.
+  await fs.appendFile(path.join(root, 'wide.csv'), `row_99999,${Array(cols - 1).fill('1').join(',')}\n`);
+  await assert.rejects(tables.page(ref(wide), 0, 50), { kind: 'stale' });
+});
