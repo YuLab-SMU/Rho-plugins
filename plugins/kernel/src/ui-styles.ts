@@ -664,7 +664,7 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .ov-table .num { text-align: right; }
 .ov-table thead th { position: sticky; top: 0; z-index: 2; padding: 6px 10px; background: var(--color-well); border-bottom: 1px solid var(--color-hairline-strong); font-weight: 400; vertical-align: top; }
 .ov-table thead th.num .ov-col { justify-content: flex-end; margin-left: auto; }
-.ov-table tbody tr:nth-child(even) td, .ov-table tbody tr:nth-child(even) th.ov-rowlabel { background: #f9fbfa; }
+.ov-table tbody tr:nth-child(even) td, .ov-table tbody tr:nth-child(even) th.ov-rowlabel { background: var(--color-table-odd, #f9fbfa); }
 .ov-table td { color: var(--color-ink); font-family: var(--font-mono); font-size: 12px; background: var(--color-surface); }
 .ov-rowlabel { position: sticky; left: 0; z-index: 1; background: var(--color-surface); color: var(--color-meta); font-weight: 400; font-size: 11.5px; border-right: 1px solid var(--color-hairline) !important; text-align: right !important; }
 .ov-table thead .ov-rowlabel { z-index: 3; background: var(--color-well); }

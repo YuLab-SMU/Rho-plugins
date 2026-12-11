@@ -43,7 +43,7 @@ const styles = `
 .rho-dc-text.rho-dc-agent{border-left-color:var(--agent,#3a68f0)}
 .rho-dc-text .rho-dc-agent{background:var(--agent-wash,rgba(58,104,240,.08))}
 .rho-dc-text .rho-dc-anchor{text-decoration:underline;text-decoration-color:var(--text-muted,#8b939d);text-underline-offset:3px}
-.rho-dc-text del,.rho-dc-pair del{background:rgba(207,34,46,.12);color:#9d2a2a;text-decoration:line-through}
+.rho-dc-text del,.rho-dc-pair del{background:var(--color-diff-del-bg,rgba(207,34,46,.12));color:var(--color-failed-strong,#9d2a2a);text-decoration:line-through}
 .rho-dc-text ins,.rho-dc-pair ins{background:var(--agent-wash,rgba(58,104,240,.1));text-decoration:none;box-shadow:inset 0 -1px 0 var(--agent,#3a68f0)}
 .rho-dc-note{margin:0;font-size:11.5px;color:var(--text-muted,#5f6873)}
 .rho-dc-cites{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px;color:var(--text-muted,#5f6873)}

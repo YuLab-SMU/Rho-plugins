@@ -70,7 +70,7 @@ const styles = `
 .rho-doc-band button,.rho-doc-changes button{font:inherit;font-size:12px;min-height:24px;border:1px solid var(--color-control-border,#cbd3ce);background:var(--color-surface,#fff);color:inherit;border-radius:6px;padding:2px 8px;cursor:pointer}
 .rho-doc-band button:hover,.rho-doc-changes button:hover{background:var(--color-hover,#eef2ef)}
 .rho-doc-band .rho-doc-fill{flex:1}
-.rho-doc-save{border:1px solid var(--color-accent,#1e6b52) !important;background:var(--color-accent,#1e6b52) !important;color:#fff !important;font-weight:600 !important;padding:2px 10px !important}
+.rho-doc-save{border:1px solid var(--color-accent,#1e6b52) !important;background:var(--color-accent,#1e6b52) !important;color:var(--color-on-accent,#fff) !important;font-weight:600 !important;padding:2px 10px !important}
 .rho-doc-save:hover:not(:disabled){background:var(--color-accent-hover,#17553f) !important;border-color:var(--color-accent-hover,#17553f) !important}
 .rho-doc-exact{margin:0;padding:5px 12px;font-size:12px;color:var(--color-muted,#596560);border-bottom:1px solid var(--color-divider,#edf0ee);background:var(--color-well,#f3f5f5)}
 .rho-doc-changes{padding:12px 14px;font-size:12px;color:var(--color-ink,#202927)}

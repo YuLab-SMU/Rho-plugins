@@ -28,7 +28,7 @@ const baseThemeParams = {
   headerTextColor: 'var(--color-muted, #596560)',
   headerBackgroundColor: 'var(--color-well, #f3f5f5)',
   backgroundColor: 'var(--color-surface, #ffffff)',
-  oddRowBackgroundColor: '#f9fbfa',
+  oddRowBackgroundColor: 'var(--color-table-odd, #f9fbfa)',
   foregroundColor: 'var(--color-ink, #202927)',
   borderColor: 'var(--color-hairline, #e1e6e3)',
   rowBorder: { style: 'solid' as const, width: 1, color: 'var(--color-divider, #edf0ee)' },
