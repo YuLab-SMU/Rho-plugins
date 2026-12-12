@@ -44,9 +44,15 @@ export class LayeredMcp {
     for (const object of objects) { try { if (this.put(object)) kept++; } catch { /* not knowledge this cache may hold */ } }
     return kept;
   }
+  // Inspect cached operation name for a verified contractRef without altering LRU order.
+  operationOf(contractRef: string): string | undefined {
+    const object = this.cache.get(contractRef)?.object;
+    return object?.kind === 'contract' && typeof object.content?.method === 'string' ? object.content.method : undefined;
+  }
   async index(input: any) {
     const role = this.connection.profile === 'layered-presentation' ? 'presentation' : this.connection.methods.includes('binding.activity.append') ? 'adapter' : 'business';
-    return this.ports.invoke('capability.index', { role, query: { after: 0, cursor: input.cursor ?? null, limit: 20, maxBytes: input.maxBytes ?? 16384, ...(input.owner ? { owner: input.owner } : {}), ...(input.search ? { search: input.search } : {}) } });
+    const search = input.search ?? input.query;
+    return this.ports.invoke('capability.index', { role, query: { after: 0, cursor: input.cursor ?? null, limit: 20, maxBytes: input.maxBytes ?? 16384, ...(input.owner ? { owner: input.owner } : {}), ...(search ? { search } : {}) } });
   }
   async resolve(input: any) {
     const knownRefs = (input.knownRefs ?? []).filter((ref: string) => this.get(ref));
@@ -57,13 +63,34 @@ export class LayeredMcp {
   }
   async call(input: any) {
     const record = this.get(input.contractRef), object = record?.object;
-    requireThat(object?.kind === 'contract' && object.content.method === input.operation, 'condition', 'Resolve this complete selected contract first; summary, stale references and partial pages cannot authorize execution.');
-    requireThat(this.connection.methods.includes(input.operation) && (this.connection.profile !== 'layered-presentation' || ['workspace.observe', 'workspace.enhance'].includes(input.operation)), 'scope', 'Selected profile does not grant this operation.');
+    const requestedOp = typeof input.operation === 'string' && input.operation.length > 0 ? input.operation : undefined;
+    const operation = requestedOp ?? (object?.kind === 'contract' ? object.content.method : undefined);
+    const mismatch = object?.kind === 'contract' && requestedOp && object.content.method !== requestedOp;
+    requireThat(
+      object?.kind === 'contract' && operation && object.content.method === operation,
+      'condition',
+      mismatch
+        ? `Contract ${String(input.contractRef).slice(0, 12)}… belongs to "${object.content.method}", not "${requestedOp}". Omit operation or pass "${object.content.method}".`
+        : `Resolve this complete selected contract first${requestedOp ? ` via rho_resolve({ catalogRef, selected: ["${requestedOp}"] })` : ' via rho_resolve'}; summary, stale references and partial pages cannot authorize execution.`,
+    );
+    requireThat(this.connection.methods.includes(operation) && (this.connection.profile !== 'layered-presentation' || ['workspace.observe', 'workspace.enhance'].includes(operation)), 'scope', 'Selected profile does not grant this operation.');
     requireThat(!this.connection.pluginFilter || object.content.owner === 'rho' || this.connection.pluginFilter.includes(object.content.owner), 'scope', 'Selected plugin filter excludes this operation.');
     requireThat(object.content.requiredSkillRefs.every((ref: string) => this.get(ref)?.object.kind === 'skill'), 'condition', 'Relevant complete guidance is missing from the bounded cache. Resolve again without its knownRef.');
-    requireThat(!Object.hasOwn(input.input, 'projectId') && record!.validate!(input.input), 'invalid', 'Input does not match the complete selected contract; project identity is supplied by the private connection.');
-    await this.ports.retain(input.operation, input.input);
-    const result = await this.ports.invoke(input.operation, input.input, input.contractRef);
+    const inputValid = !Object.hasOwn(input.input, 'projectId') && Boolean(record!.validate!(input.input));
+    if (!inputValid) {
+      const errs = (record!.validate!.errors ?? []).slice(0, 3).map((e: any) => {
+        const at = e.instancePath || '/';
+        if (e.keyword === 'required' && e.params?.missingProperty) return `missing required property "${e.params.missingProperty}" at ${at}`;
+        if (e.keyword === 'additionalProperties' && e.params?.additionalProperty) return `unexpected property "${e.params.additionalProperty}" at ${at}`;
+        return `${at}: ${e.message ?? e.keyword}`;
+      });
+      requireThat(false, 'invalid', Object.hasOwn(input.input, 'projectId')
+        ? 'Input does not match the complete selected contract; projectId is injected automatically by the private connection.'
+        : `Input does not match contract "${operation}"${errs.length ? `: ${errs.join('; ')}` : ''}.`,
+      errs.length ? { operation, issues: errs } : { operation });
+    }
+    await this.ports.retain(operation, input.input);
+    const result = await this.ports.invoke(operation, input.input, input.contractRef);
     // A contract the composition no longer offers is not knowledge to keep across messages.
     if (!result.ok && ['stale', 'unavailable', 'scope', 'unauthorized'].includes(result.error.kind)) { this.used -= record!.bytes; this.cache.delete(input.contractRef); await this.ports.forget?.(input.contractRef).catch(() => {}); }
     return result;

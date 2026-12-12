@@ -3,9 +3,9 @@ import { layeredSchemas } from './layered-contract.js';
 // The public MCP entry and its actual tool list share one declaration. Reading
 // this metadata imports no server, connection file or Agent process.
 export const mcpTools = [
-  { name: 'rho_index', description: 'List authorized Rho ops by owner/search; returns catalogRef and contractRefs.', inputSchema: layeredSchemas.McpIndexInput },
+  { name: 'rho_index', description: 'List authorized Rho ops by owner/search (or query); returns catalogRef & contractRefs.', inputSchema: layeredSchemas.McpIndexInput },
   { name: 'rho_resolve', description: 'Fetch contracts for selected ops; contractRef first, knownRefs skip cached.', inputSchema: layeredSchemas.McpResolveInput },
-  { name: 'rho_call', description: 'Call one resolved op. Large replies return ref+preview for rho_read; never repeat a write.', inputSchema: layeredSchemas.McpCallInput },
+  { name: 'rho_call', description: 'Call resolved op by contractRef (+optional operation) & input; never repeat a write.', inputSchema: layeredSchemas.McpCallInput },
   { name: 'rho_read', description: 'Read a retained result ref by JSON pointer/offset or release it.', inputSchema: layeredSchemas.McpReadInput }
 ];
 
@@ -88,7 +88,7 @@ export function buildRhoGraphReadTool(wireMode: 'standard' | 'strict' = 'standar
 }
 
 export function mcpToolsForConnection(connection: { profile?: string; methods?: string[] }, wireMode: 'standard' | 'strict' = 'standard') {
-  const canReadGraph = connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('graph.read');
+  const canReadGraph = process.env.RHO_DISABLE_WORK_GRAPH !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('graph.read');
   return canReadGraph ? [...mcpTools, buildRhoGraphReadTool(wireMode)] : mcpTools;
 }
 

@@ -15,9 +15,66 @@ export interface OpenAnnotationSummary {
   preview: string;
   unread: boolean;
   handedOff: boolean;
+  path?: string;
+  anchorKind?: string;
+  locus?: string;
+  resource?: { id: string; version: string };
+  version?: number;
+  replyTo?: string;
+  messageCount?: number;
 }
 
-// Cold, zero-wakeup, zero-mutation summary of open annotations for Work Graph digests.
+export interface ColdAnnotationThread extends OpenAnnotationSummary {
+  status: string;
+  kind: string;
+  messages: Array<{ id: string; author: string; at: string; text: string; replyTo?: string }>;
+  rows?: Record<string, unknown>[];
+}
+
+function summarizeThreadAnchor(t: any): {
+  path?: string;
+  anchorKind?: string;
+  locus?: string;
+  anchorSummary: string;
+  resource?: { id: string; version: string };
+} {
+  const a = t?.anchor ?? {};
+  const rawPath = String(
+    a.path ?? t?.source?.path ?? t?.source?.source?.path ?? t?.source?.metadata?.path ?? '',
+  ).replace(/^\.?\//, '');
+  const anchorKind = typeof a.kind === 'string' && a.kind ? a.kind : undefined;
+  let locus = '';
+  let fallback = 'file';
+  if (anchorKind === 'document') {
+    fallback = 'doc';
+    if (Array.isArray(a.lines) && a.lines.length >= 2) locus = `L${a.lines[0]}-${a.lines[1]}`;
+  } else if (anchorKind === 'table') {
+    fallback = 'table';
+    if (a.columns?.length) locus = `col:${a.columns[0]}`;
+    else if (a.entities?.length) locus = `rows:${a.entities.slice(0, 2).join(',')}`;
+    else if (a.filter?.column) locus = `filter:${a.filter.column}`;
+  } else if (anchorKind === 'figure') {
+    fallback = 'plot';
+    locus = a.entities?.values?.slice(0, 2).join(',') ?? 'marks';
+  } else if (anchorKind === 'media') {
+    fallback = 'image';
+    locus = 'region';
+  }
+  const anchorSummary = `${rawPath || fallback}${locus ? ' ' + locus : ''}`.trim();
+  const rawRes = a.resource ?? t?.source?.resource;
+  const resource = rawRes && typeof rawRes.id === 'string' && typeof rawRes.version === 'string'
+    ? { id: rawRes.id, version: rawRes.version }
+    : undefined;
+  return {
+    ...(rawPath ? { path: rawPath } : {}),
+    ...(anchorKind ? { anchorKind } : {}),
+    ...(locus ? { locus } : {}),
+    anchorSummary,
+    ...(resource ? { resource } : {}),
+  };
+}
+
+// Cold, zero-wakeup, zero-mutation summary of open annotations for Work Graph digests and reads.
 // Never creates directories or records read receipts.
 export async function readOpenAnnotationSummaries(projectRoot: string): Promise<OpenAnnotationSummary[]> {
   try {
@@ -27,31 +84,77 @@ export async function readOpenAnnotationSummaries(projectRoot: string): Promise<
     const out: OpenAnnotationSummary[] = [];
     for (const t of list) {
       if (!t || t.status === 'resolved') continue;
-      const a = t.anchor ?? {};
-      const aPath = (a.path ?? t.source?.path ?? t.source?.source?.path ?? t.source?.metadata?.path ?? '').split('/').at(-1);
-      const where = a.kind === 'document'
-        ? (Array.isArray(a.lines) ? `${aPath || 'doc'} L${a.lines[0]}-${a.lines[1]}` : (aPath || 'doc'))
-        : a.kind === 'table'
-          ? `${aPath || 'table'} ${a.columns?.length ? `col:${a.columns[0]}` : a.entities?.length ? `rows:${a.entities.slice(0, 2).join(',')}` : a.filter ? `filter:${a.filter.column}` : ''}`.trim()
-          : a.kind === 'figure' ? `${aPath || 'plot'} ${a.entities?.values?.slice(0, 2).join(',') ?? 'marks'}`.trim()
-          : a.kind === 'media' ? `${aPath || 'image'} region` : (aPath || 'file');
       const latest = t.messages?.[t.messages.length - 1];
       const preview = String(latest?.draft?.text ?? '').replace(/\s+/g, ' ').trim();
       if (!preview) continue;
       const reads = Array.isArray(t.reads) ? t.reads : [];
       const hasAgentRead = reads.some((r: any) => typeof r?.principal === 'string' && r.principal.startsWith('agent:') && r.versionRead >= (t.version ?? 1));
       const hasAgentReply = (t.messages ?? []).some((m: any) => typeof m?.author === 'string' && m.author.startsWith('agent:'));
+      const meta = summarizeThreadAnchor(t);
       out.push({
         annotationId: String(t.annotationId),
-        anchorSummary: where,
+        anchorSummary: meta.anchorSummary,
         preview,
         unread: !hasAgentRead && !hasAgentReply && !(latest?.author ?? '').startsWith('agent:'),
         handedOff: !!t.handoff,
+        ...(meta.path ? { path: meta.path } : {}),
+        ...(meta.anchorKind ? { anchorKind: meta.anchorKind } : {}),
+        ...(meta.locus ? { locus: meta.locus } : {}),
+        ...(meta.resource ? { resource: meta.resource } : {}),
+        ...(typeof t.version === 'number' ? { version: t.version } : {}),
+        ...(typeof latest?.id === 'string' ? { replyTo: latest.id } : {}),
+        messageCount: Array.isArray(t.messages) ? t.messages.length : 0,
       });
     }
     return out;
   } catch {
     return [];
+  }
+}
+
+// Cold, zero-wakeup, zero-mutation detail view of a single annotation thread for Work Graph drill-down.
+export async function readAnnotationThreadCold(projectRoot: string, annotationId: string): Promise<ColdAnnotationThread | null> {
+  try {
+    const resolved = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+    const list = await readJson<any[]>(path.join(resolved, '.rho', 'plugins', 'annotations', 'state.json'), []);
+    if (!Array.isArray(list)) return null;
+    const t = list.find(item => item && String(item.annotationId) === annotationId);
+    if (!t) return null;
+    const rawMessages = Array.isArray(t.messages) ? t.messages : [];
+    const latest = rawMessages[rawMessages.length - 1];
+    const preview = String(latest?.draft?.text ?? '').replace(/\s+/g, ' ').trim();
+    const reads = Array.isArray(t.reads) ? t.reads : [];
+    const hasAgentRead = reads.some((r: any) => typeof r?.principal === 'string' && r.principal.startsWith('agent:') && r.versionRead >= (t.version ?? 1));
+    const hasAgentReply = rawMessages.some((m: any) => typeof m?.author === 'string' && m.author.startsWith('agent:'));
+    const meta = summarizeThreadAnchor(t);
+    const messages = rawMessages.slice(-16).map((m: any) => ({
+      id: String(m.id ?? ''),
+      author: String(m.author ?? ''),
+      at: String(m.at ?? ''),
+      text: String(m.draft?.text ?? '').slice(0, 4096),
+      ...(typeof m.replyTo === 'string' ? { replyTo: m.replyTo } : {}),
+    }));
+    const rows = Array.isArray(t.source?.rows) ? t.source.rows.slice(0, 12) : undefined;
+    return {
+      annotationId: String(t.annotationId),
+      anchorSummary: meta.anchorSummary,
+      preview,
+      unread: !hasAgentRead && !hasAgentReply && !(latest?.author ?? '').startsWith('agent:'),
+      handedOff: !!t.handoff,
+      status: String(t.status ?? 'open'),
+      kind: String(t.kind ?? 'note'),
+      ...(meta.path ? { path: meta.path } : {}),
+      ...(meta.anchorKind ? { anchorKind: meta.anchorKind } : {}),
+      ...(meta.locus ? { locus: meta.locus } : {}),
+      ...(meta.resource ? { resource: meta.resource } : {}),
+      ...(typeof t.version === 'number' ? { version: t.version } : {}),
+      ...(typeof latest?.id === 'string' ? { replyTo: latest.id } : {}),
+      messageCount: rawMessages.length,
+      messages,
+      ...(rows?.length ? { rows } : {}),
+    };
+  } catch {
+    return null;
   }
 }
 export interface AnnotationSources {

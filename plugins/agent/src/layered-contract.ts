@@ -134,10 +134,12 @@ export const layeredSchemas: Record<string, any> = {
 
 Object.assign(layeredSchemas.McpIndexInput.properties, {
   owner: { type: 'string', minLength: 1, maxLength: 128 },
-  search: { type: 'string', minLength: 1, maxLength: 128 }
+  search: { type: 'string', minLength: 1, maxLength: 128 },
+  query: { type: 'string', minLength: 1, maxLength: 128 }
 });
 layeredSchemas.McpIndexInput.required = [];
 layeredSchemas.McpResolveInput.required = ['catalogRef', 'selected'];
+layeredSchemas.McpCallInput.required = ['contractRef', 'input'];
 layeredSchemas.McpCallInput.properties.maxBytes = { type: 'integer', minimum: 1024, maximum: 65536 };
 layeredSchemas.McpReadInput = {
   type: 'object', additionalProperties: false,

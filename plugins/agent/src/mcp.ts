@@ -120,7 +120,7 @@ const baseValidators = Object.fromEntries(baseTools.map(t => [t.name, ajv.compil
 const graphStandardValidator = ajv.compile(buildRhoGraphReadTool('standard').inputSchema);
 
 const pkgVersion = await fs.readFile(new URL('../package.json', import.meta.url), 'utf8').then(t => String(JSON.parse(t).version ?? '0.5.0')).catch(() => '0.5.0');
-const hasGraphGrant = () => connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('graph.read');
+const hasGraphGrant = () => process.env.RHO_DISABLE_WORK_GRAPH !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('graph.read');
 const hasSkillsGrant = () => connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('skill.list') && connection.methods.includes('skill.read');
 const legacyWorkGraphUri = 'skill://rho/layered-work-graph/SKILL.md';
 const skillUri = (owner: string, name: string) => `skill://${owner}/${name}/SKILL.md`;
@@ -250,11 +250,22 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       };
     }
     const validate = baseValidators[request.params.name];
-    requireThat(validate && validate(rawInput), 'invalid', 'Use the selected discovery, call or result-page schema.');
+    if (!validate || !validate(rawInput)) {
+      const schemaProps = Object.keys(baseTools.find(t => t.name === request.params.name)?.inputSchema?.properties ?? {});
+      const errs = (validate?.errors ?? []).slice(0, 3).map((e: any) => {
+        if (e.keyword === 'additionalProperties' && e.params?.additionalProperty) return `unknown field "${e.params.additionalProperty}"`;
+        if (e.keyword === 'required' && e.params?.missingProperty) return `missing required field "${e.params.missingProperty}"`;
+        return `${e.instancePath || '/'}: ${e.message ?? e.keyword}`;
+      });
+      requireThat(false, 'invalid', `Invalid arguments for ${request.params.name}${errs.length ? ` (${errs.join('; ')})` : ''}.${schemaProps.length ? ` Allowed fields: ${schemaProps.join(', ')}.` : ''}`, { tool: request.params.name, allowedFields: schemaProps, issues: errs });
+    }
+    const callOp = request.params.name === 'rho_call'
+      ? (typeof rawInput.operation === 'string' && rawInput.operation ? rawInput.operation : (layer.operationOf(String(rawInput.contractRef ?? '')) ?? 'unknown'))
+      : '';
     const result = request.params.name === 'rho_index' ? await layer.index(rawInput)
       : request.params.name === 'rho_resolve' ? await layer.resolve(rawInput)
       : request.params.name === 'rho_read' ? { apiVersion: '2.0', ok: true, value: await results.read(rawInput as any) }
-      : await results.deliver(String(rawInput.operation), () => layer.call(rawInput), rawInput.maxBytes as number | undefined);
+      : await results.deliver(callOp, () => layer.call(rawInput), rawInput.maxBytes as number | undefined);
     return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: !result.ok };
   } catch (e) {
     const error = e instanceof Fault ? { kind: e.kind, message: e.message, details: e.details } : { kind: 'unknown', message: 'Delivery outcome unknown. Observe the original write identity; do not mint a replacement.' };

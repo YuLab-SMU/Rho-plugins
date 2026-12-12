@@ -201,5 +201,22 @@ test('sticky notes v2: draftless text, read receipts, handoff/resolve, extended 
     }, 'browser:local');
     const mediaProj = projectMediaNote(mediaNote, { resource: { id: imgRef.id, version: '7'.repeat(64) }, path: 'results/volcano.png' });
     assert.equal(mediaProj?.state, 'projected');
+
+    // Cold zero-wakeup summary & thread reader preserve full relative path, resource version, expectedVersion & replyTo.
+    const { readOpenAnnotationSummaries, readAnnotationThreadCold } = await import('../plugins/annotations/dist/index.js');
+    const summaries = await readOpenAnnotationSummaries(root);
+    const tableSummary = summaries.find(s => s.annotationId === 'note-rows-1' || s.anchorKind === 'table');
+    assert.ok(tableSummary, `expected table open annotation summary in ${JSON.stringify(summaries)}`);
+    assert.ok(tableSummary.path?.includes('/'), `expected project-relative path with directory, got ${tableSummary.path}`);
+    assert.ok(tableSummary.anchorSummary.includes(tableSummary.path), `anchorSummary must preserve relative path: ${tableSummary.anchorSummary}`);
+    assert.ok(tableSummary.resource?.id && tableSummary.resource?.version, 'summary preserves bound resource id & version');
+    assert.ok(typeof tableSummary.version === 'number' && tableSummary.version >= 1);
+    assert.ok(typeof tableSummary.replyTo === 'string' && tableSummary.replyTo.length === 64);
+
+    const coldThread = await readAnnotationThreadCold(root, tableSummary.annotationId);
+    assert.ok(coldThread);
+    assert.equal(coldThread.annotationId, tableSummary.annotationId);
+    assert.equal(coldThread.resource?.version, tableSummary.resource?.version);
+    assert.ok(coldThread.messages.length >= 1);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
