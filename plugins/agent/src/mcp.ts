@@ -59,9 +59,9 @@ async function invoke(method: string, input: Record<string, unknown> = {}, contr
 const connection = { ...c, profile: c.profile ?? 'layered-business' };
 const cacheEntries = Number(process.env.RHO_KNOWLEDGE_CACHE_ENTRIES ?? 128), cacheBytes = Number(process.env.RHO_KNOWLEDGE_CACHE_BYTES ?? 4194304);
 
-async function knowledgeStore(descriptor: string, who: { projectId: string; externalSessionId: string }) {
+async function knowledgeStore(descriptor: string, who: { projectId: string; profile: string }) {
   const owner = await fs.realpath(path.dirname(descriptor));
-  const directory = await stateDirectory(owner, 'mcp-knowledge-' + digest(canonical([who.projectId, who.externalSessionId])));
+  const directory = await stateDirectory(owner, 'mcp-knowledge-' + digest(canonical([who.projectId, who.profile])));
   const file = (ref: string) => { requireThat(/^[a-f0-9]{64}$/.test(ref), 'condition', 'A retained body is named by its own content digest.'); return path.join(directory, ref + '.json'); };
   const kept = async () => {
     const names = (await fs.readdir(directory)).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
@@ -98,7 +98,7 @@ async function knowledgeStore(descriptor: string, who: { projectId: string; exte
     }
   };
 }
-const knowledge = await knowledgeStore(descriptor, c);
+const knowledge = await knowledgeStore(descriptor, connection);
 const layer = new LayeredMcp(connection, { invoke, retain: (method, input) => retainAgentIntent(descriptor, c, method, input, Number(process.env.RHO_MAX_AGENT_INTENTS ?? 256)), remember: object => knowledge.remember(object), forget: ref => knowledge.forget(ref) }, cacheEntries, cacheBytes);
 layer.seed(await knowledge.load());
 const results = new ResultPages(path.dirname(descriptor), digest(c.projectId + ':' + c.externalSessionId + ':' + c.token), async operation => {
@@ -233,10 +233,18 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       requireThat(hasGraphGrant(), 'scope', 'Selected connection does not authorize graph.read.');
       const normalized = normalizeGraphReadInput(rawInput);
       requireThat(!Object.hasOwn(normalized, 'projectId') && graphStandardValidator(normalized), 'invalid', 'Input does not match the graph.read contract.');
-      const result = await results.deliver('graph.read', () => invoke('graph.read', normalized), 262144);
-      const topology = result.ok && typeof result.value?.topology === 'string' ? result.value.topology + '\n\n' : '';
+      const explicitLimit = typeof normalized.limit === 'number' ? normalized.limit : 0;
+      const graphMaxBytes = explicitLimit > 50 ? Math.min(262144, explicitLimit * 1024) : 16384;
+      const result = await results.deliver('graph.read', () => invoke('graph.read', normalized), graphMaxBytes);
+      let text: string;
+      if (result.ok && result.value && typeof result.value === 'object' && typeof result.value.topology === 'string') {
+        const { topology, ...restValue } = result.value as Record<string, unknown>;
+        text = topology + '\n\n' + JSON.stringify({ ...result, value: restValue });
+      } else {
+        text = JSON.stringify(result);
+      }
       return {
-        content: [{ type: 'text', text: topology + JSON.stringify(result) }],
+        content: [{ type: 'text', text }],
         ...(result.ok && result.value && typeof result.value === 'object' ? { structuredContent: result.value } : {}),
         isError: !result.ok
       };

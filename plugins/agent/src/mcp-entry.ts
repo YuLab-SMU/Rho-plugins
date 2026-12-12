@@ -3,10 +3,10 @@ import { layeredSchemas } from './layered-contract.js';
 // The public MCP entry and its actual tool list share one declaration. Reading
 // this metadata imports no server, connection file or Agent process.
 export const mcpTools = [
-  { name: 'rho_index', description: 'Discover optional Rho workspace capabilities alongside your native tools. Core managed execution is chosen only when needed. Select owner or search to page authorized operations. No full schemas are loaded.', inputSchema: layeredSchemas.McpIndexInput },
-  { name: 'rho_resolve', description: 'Fetch complete guidance and contracts only for selected operations. Follow whole-object pages; knownRefs reuse bodies you still hold.', inputSchema: layeredSchemas.McpResolveInput },
-  { name: 'rho_call', description: 'Call one resolved authorized operation. Large replies return an immutable result reference for rho_read; never repeat a write to retrieve its output.', inputSchema: layeredSchemas.McpCallInput },
-  { name: 'rho_read', description: 'Inspect a retained result by JSON pointer, page containers or text, or explicitly release it. Text offsets count UTF-16 units. Reading never invokes the original operation.', inputSchema: layeredSchemas.McpReadInput }
+  { name: 'rho_index', description: 'List authorized Rho ops by owner/search; returns catalogRef and contractRefs.', inputSchema: layeredSchemas.McpIndexInput },
+  { name: 'rho_resolve', description: 'Fetch contracts for selected ops; contractRef first, knownRefs skip cached.', inputSchema: layeredSchemas.McpResolveInput },
+  { name: 'rho_call', description: 'Call one resolved op. Large replies return ref+preview for rho_read; never repeat a write.', inputSchema: layeredSchemas.McpCallInput },
+  { name: 'rho_read', description: 'Read a retained result ref by JSON pointer/offset or release it.', inputSchema: layeredSchemas.McpReadInput }
 ];
 
 export const graphReadAnnotations = {
@@ -20,48 +20,14 @@ export const graphReadInputSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    mode: {
-      type: 'string',
-      enum: ['overview', 'node', 'support', 'search'],
-      description: 'Read mode. Auto-inferred when omitted: nodeId->node, claimId/path->support, query->search, otherwise overview.'
-    },
-    nodeId: {
-      type: 'string',
-      maxLength: 256,
-      description: 'Node ID to expand in mode=node (w, l:..., t:..., a:..., v:..., s:...).'
-    },
-    claimId: {
-      type: 'string',
-      maxLength: 256,
-      description: 'Stable claim ID from project-notes.md (e.g. c:l:c2:9f3b1a04) for mode=support.'
-    },
-    path: {
-      type: 'string',
-      maxLength: 1024,
-      description: 'Project-relative path or @sourceId/... path for mode=support.'
-    },
-    query: {
-      type: 'string',
-      minLength: 1,
-      maxLength: 200,
-      description: 'Chinese/English keyword, code symbol, or file substring for mode=search.'
-    },
-    before: {
-      type: 'string',
-      format: 'date-time',
-      description: 'Optional ISO-8601 timestamp cutoff for historical point-in-time inspection.'
-    },
-    limit: {
-      type: 'integer',
-      minimum: 1,
-      maximum: 200,
-      description: 'Maximum child items or search hits returned per page (default 50).'
-    },
-    cursor: {
-      type: 'string',
-      maxLength: 512,
-      description: 'Opaque cursor token from a previous response nextCursor.'
-    }
+    mode: { type: 'string', enum: ['overview', 'node', 'support', 'search'] },
+    nodeId: { type: 'string', maxLength: 256, description: 'Node ID (w, l:..., t:..., a:..., s:...).' },
+    claimId: { type: 'string', maxLength: 256, description: 'Claim ID for support.' },
+    path: { type: 'string', maxLength: 1024, description: 'File path for support.' },
+    query: { type: 'string', minLength: 1, maxLength: 200, description: 'Search keyword/path.' },
+    before: { type: 'string', format: 'date-time', description: 'ISO-8601 cutoff.' },
+    limit: { type: 'integer', minimum: 1, maximum: 200 },
+    cursor: { type: 'string', maxLength: 512 }
   }
 };
 
@@ -114,8 +80,8 @@ export function normalizeGraphReadInput(raw: Record<string, unknown> | null | un
 export function buildRhoGraphReadTool(wireMode: 'standard' | 'strict' = 'standard') {
   return {
     name: 'rho_graph_read',
-    title: 'Read Project Layered Work Graph',
-    description: 'Read-only progressive disclosure projection of project work lines, multi-client sessions (Claude Code, Codex, ACP, Notebook, Terminal), artifact snapshots, and project-notes claims with staleness verification. Pass {} first on project entry/handoff for overview; pass claimId or path for provenance support; pass nodeId to expand a layer; pass query for bilingual/code search.',
+    title: 'Read Work Graph',
+    description: 'Read-only project work graph: lines, sessions, lineage, stale claims. {} overview; claimId/path support; nodeId expand; query search.',
     annotations: graphReadAnnotations,
     inputSchema: normalizeGraphReadWireSchema(wireMode)
   };

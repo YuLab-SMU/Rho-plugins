@@ -14,7 +14,7 @@ export class ClaudeAcpConversation extends AcpConversation {
       sessionMeta: { claudeCode: { options: { ...(o.limits.maxAgentTurns !== undefined ? { maxTurns: o.limits.maxAgentTurns } : {}), promptSuggestions: false,
         ...(o.model ? { model: o.model } : {}), ...(o.settingSources ? { settingSources: o.settingSources } : {}),
         ...(o.plugins?.length ? { plugins: o.plugins.map(p => ({ type: 'local', path: p, skipMcpDiscovery: true })) } : {}),
-        allowedTools: [...new Set([...['rho_index', 'rho_resolve', 'rho_call', 'rho_read'].map(x => 'mcp__rho__' + x), ...(o.allowedTools ?? [])])]
+        allowedTools: [...new Set([...['rho_index', 'rho_resolve', 'rho_call', 'rho_read', 'rho_graph_read'].map(x => 'mcp__rho__' + x), ...(o.allowedTools ?? [])])]
       } } }
     });
   }

@@ -39,3 +39,50 @@ test('result retention exhaustion refuses the next operation before it is invoke
   await assert.rejects(pages.deliver('action.submit', async () => { executed++; return { ok: true }; }), { kind: 'limit' }); assert.equal(executed, 1);
   assert.equal((await pages.read({ ref: first.result.ref, path: '/value', maxBytes: 4096 })).value.length, 2000);
 });
+
+test('oversized kernel.run replies attach bounded inline preview and missing pointers report availableKeys', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rho-results-preview-')); t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const pages = new ResultPages(root, 'preview', async () => {});
+  const bigPlot = 'iVBORw0KGgo=' + 'A'.repeat(24000);
+  const reply = {
+    apiVersion: '2.0',
+    ok: true,
+    value: {
+      cell: {
+        cellId: 'k-0123456789abcdef',
+        state: 'done',
+        language: 'r',
+        defined: ['fit', 'summary_df'],
+        files: [{ path: 'results/summary.csv', how: 'wrote' }],
+        outputs: [
+          { kind: 'stdout', text: 'slope = 1.672\np_value = 0.00042\n' },
+          { kind: 'plot', data: bigPlot },
+        ],
+      },
+      session: { sessionId: 's1', language: 'r' },
+    },
+  };
+  const delivered = await pages.deliver('kernel.run', async () => reply, 16384);
+  assert.equal(delivered.complete, false);
+  assert.ok(Buffer.byteLength(JSON.stringify(delivered)) < 2500, 'paged envelope + preview stays compact');
+  assert.equal(delivered.result.preview.kind, 'kernel-cell');
+  assert.equal(delivered.result.preview.state, 'done');
+  assert.equal(delivered.result.preview.plotCount, 1);
+  assert.match(delivered.result.preview.textTail, /p_value = 0\.00042/);
+  assert.deepEqual(delivered.result.preview.defined, ['fit', 'summary_df']);
+
+  // Missing JSON pointer reports availableKeys (for objects) and arrayLength (for arrays).
+  await assert.rejects(
+    pages.read({ ref: delivered.result.ref, path: '/value/cell/nonexistent' }),
+    err => err.kind === 'not_found'
+      && err.details?.missingKey === 'nonexistent'
+      && Array.isArray(err.details?.availableKeys)
+      && err.details.availableKeys.includes('outputs'),
+  );
+  await assert.rejects(
+    pages.read({ ref: delivered.result.ref, path: '/value/cell/outputs/99' }),
+    err => err.kind === 'not_found'
+      && err.details?.type === 'array'
+      && err.details?.arrayLength === 2,
+  );
+});

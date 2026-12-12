@@ -10,6 +10,82 @@ const shape = (value: any) => value === null ? { type: 'null' } : Array.isArray(
 const escaped = (key: string) => key.replaceAll('~', '~0').replaceAll('/', '~1');
 const splitSurrogate = (s: string, n: number) => n > 0 && n < s.length && /[\uD800-\uDBFF]/.test(s[n - 1]!) && /[\uDC00-\uDFFF]/.test(s[n]!);
 
+const clipTail = (text: string, maxChars: number): string => {
+  if (maxChars <= 0 || !text) return '';
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  if (splitSurrogate(text, start)) start++;
+  return '…' + text.slice(start);
+};
+
+function summarizeCell(cell: any, maxTextChars: number): Record<string, unknown> {
+  const outputs: any[] = Array.isArray(cell.outputs) ? cell.outputs : [];
+  const textParts: string[] = [];
+  let plotCount = 0;
+  for (const out of outputs) {
+    if (!out || typeof out !== 'object') continue;
+    if (out.kind === 'plot') { plotCount++; continue; }
+    if (typeof out.text === 'string' && out.text) textParts.push(out.text);
+  }
+  const combined = textParts.join('');
+  const textTail = clipTail(combined, maxTextChars);
+  const defined = Array.isArray(cell.defined) ? cell.defined.slice(0, 16) : [];
+  const files = Array.isArray(cell.files) ? cell.files.slice(0, 12).map((f: any) => ({ path: f.path, how: f.how })) : [];
+  return {
+    ...(typeof cell.cellId === 'string' ? { cellId: cell.cellId } : {}),
+    ...(typeof cell.state === 'string' ? { state: cell.state } : {}),
+    ...(typeof cell.language === 'string' ? { language: cell.language } : {}),
+    ...(cell.problem ? { problem: String(cell.problem).slice(0, 200) } : {}),
+    ...(defined.length ? { defined } : {}),
+    ...(files.length ? { files } : {}),
+    ...(plotCount > 0 ? { plotCount } : {}),
+    ...(textTail ? { textTail, textTruncated: combined.length > maxTextChars } : {}),
+  };
+}
+
+function buildResultPreview(result: any, budgetBytes: number): Record<string, unknown> | undefined {
+  if (budgetBytes < 128 || !result || typeof result !== 'object' || !result.ok) return undefined;
+  const val = result.value;
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return undefined;
+  if (val.cell && typeof val.cell === 'object') {
+    let maxText = Math.min(1200, Math.max(120, budgetBytes - 320));
+    while (maxText >= 0) {
+      const preview = { kind: 'kernel-cell', ...summarizeCell(val.cell, maxText) };
+      if (bytes(preview) <= budgetBytes) return preview;
+      if (maxText === 0) break;
+      maxText = Math.floor(maxText / 2);
+    }
+    return undefined;
+  }
+  if (Array.isArray(val.cells) && val.cells.length > 0) {
+    const last = val.cells[val.cells.length - 1];
+    let maxText = Math.min(800, Math.max(120, budgetBytes - 360));
+    while (maxText >= 0) {
+      const preview = {
+        kind: 'kernel-cells',
+        cellCount: val.cells.length,
+        ...(typeof val.omitted === 'number' ? { omitted: val.omitted } : {}),
+        lastCell: last && typeof last === 'object' ? summarizeCell(last, maxText) : null,
+      };
+      if (bytes(preview) <= budgetBytes) return preview;
+      if (maxText === 0) break;
+      maxText = Math.floor(maxText / 2);
+    }
+    return undefined;
+  }
+  const keys = Object.keys(val);
+  const fields: Record<string, unknown>[] = [];
+  for (const key of keys.slice(0, 20)) {
+    const child = val[key];
+    const entry: Record<string, unknown> = { key, path: '/value/' + escaped(key), ...shape(child) };
+    if (bytes(child) <= 120) entry.value = child;
+    const trial = { kind: 'object-summary', totalKeys: keys.length, fields: [...fields, entry] };
+    if (bytes(trial) > budgetBytes) break;
+    fields.push(entry);
+  }
+  return fields.length ? { kind: 'object-summary', totalKeys: keys.length, fields } : undefined;
+}
+
 // Exact observed replies, scoped to one private connection. This stores no action
 // plan and cannot execute or replay anything. Capacity is reserved before a call;
 // retained replies are removed only by an explicit release, including after restart.
@@ -31,8 +107,20 @@ export class ResultPages {
       const record = { operation, result }, size = bytes(record) + 1, ref = digest(JSON.stringify(record));
       requireThat(size <= this.limits.maxResultBytes, 'limit', 'The operation replied, but its result exceeds the retained-response budget. Observe the original request; do not execute a replacement.', { limit: 'maxResultBytes', maximum: this.limits.maxResultBytes, observedReply: true });
       await atomicJson(path.join(directory, ref + '.json'), record);
-      return { apiVersion: result.apiVersion ?? '2.0', ok: result.ok, ...(result.error ? { error: { kind: result.error.kind, message: String(result.error.message).slice(0, 240) } } : {}),
-        result: { ref, bytes: size, ...shape(result) }, complete: false };
+      const envelope: any = {
+        apiVersion: result.apiVersion ?? '2.0',
+        ok: result.ok,
+        ...(result.error ? { error: { kind: result.error.kind, message: String(result.error.message).slice(0, 240) } } : {}),
+        result: { ref, bytes: size, ...shape(result) },
+        complete: false,
+      };
+      const previewBudget = Math.min(1536, maxBytes - bytes(envelope) - 48);
+      const preview = buildResultPreview(result, previewBudget);
+      if (preview) {
+        const candidate = { ...envelope, result: { ...envelope.result, preview } };
+        if (bytes(candidate) < maxBytes) return candidate;
+      }
+      return envelope;
     });
   }
   async read(input: { ref: string; path?: string; offset?: number; limit?: number; maxBytes?: number; release?: boolean }) {
@@ -55,7 +143,22 @@ export class ResultPages {
     for (const part of pointer === '' ? [] : pointer.slice(1).split('/')) {
       requireThat(!/~(?![01])/.test(part), 'invalid', 'Invalid JSON pointer escape.');
       const key = part.replaceAll('~1', '/').replaceAll('~0', '~');
-      requireThat(value !== null && typeof value === 'object' && Object.hasOwn(value, key), 'not_found', 'Result field is unavailable.'); value = value[key];
+      if (value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) {
+        const details: Record<string, unknown> = { path: pointer, missingKey: key };
+        if (Array.isArray(value)) {
+          details.type = 'array';
+          details.arrayLength = value.length;
+        } else if (value !== null && typeof value === 'object') {
+          const allKeys = Object.keys(value);
+          details.type = 'object';
+          details.availableKeys = allKeys.slice(0, 20);
+          if (allKeys.length > 20) details.totalKeys = allKeys.length;
+        } else {
+          details.type = value === null ? 'null' : typeof value;
+        }
+        requireThat(false, 'not_found', 'Result field is unavailable.', details);
+      }
+      value = value[key];
     }
     const result: any = { ref: input.ref, path: pointer, ...shape(value), offset, next: null, complete: true };
     const fits = (candidate: any) => bytes(candidate) + 64 <= maxBytes;
