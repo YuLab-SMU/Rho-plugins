@@ -39,8 +39,94 @@ export interface PendingSave {
   contentDigest: string; at: string; change?: DocumentChange;
 }
 export type DocumentResult = DocumentState & { receipt?: DocumentReceipt };
+export interface PeekedDocument {
+  text: string;
+  modifiedAt: number | null;
+  source: 'buffer' | 'merged' | 'disk';
+  dirty: boolean;
+}
 export interface TextEdit { from: number; to: number; insert: string }
 export interface DocumentPaths { resolve(relative: string, missing?: boolean): Promise<{ file: string; relative: string }> }
+
+// Cold, zero-wakeup, zero-mutation effective document reader shared by live HTTP and cold CLI.
+// Respects unsaved shared buffers while preventing a clean buffer from shadowing external native disk edits.
+export async function peekDocument(
+  projectRoot: string,
+  relative: string,
+  options: { paths?: DocumentPaths; maxBufferBytes?: number; maxRecordBytes?: number } = {},
+): Promise<PeekedDocument | null> {
+  if (relative.split(/[\\/]/).some(p => ['.rho', '.git'].includes(p))) return null;
+  const maxBufferBytes = options.maxBufferBytes ?? documentLimits.maxBufferBytes;
+  const maxRecordBytes = options.maxRecordBytes ?? documentLimits.maxRecordBytes;
+  let file: string;
+  let normalized: string;
+  try {
+    if (options.paths) {
+      ({ file, relative: normalized } = await options.paths.resolve(relative, true));
+    } else {
+      const realRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+      file = await confined(realRoot, relative, true);
+      normalized = path.relative(realRoot, file).split(path.sep).join('/');
+    }
+  } catch {
+    return null;
+  }
+
+  const realRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+  const docsDir = path.join(realRoot, '.rho', 'plugins', 'documents');
+  const id = digest(normalized);
+  const recordFile = path.join(docsDir, id + '.json');
+
+  let doc: DocumentState | null = null;
+  try {
+    const st = await fs.stat(recordFile);
+    if (st.size <= maxRecordBytes) doc = await readJson<DocumentState | null>(recordFile, null);
+  } catch { /* no buffer record on disk */ }
+
+  let diskText: string | null = null;
+  let diskDigest: string | null = null;
+  let diskMtimeMs: number | null = null;
+  try {
+    const st = await fs.stat(file);
+    if (st.isFile() && st.size <= maxBufferBytes) {
+      const bytes = await fs.readFile(file);
+      diskDigest = digest(bytes);
+      diskText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      diskMtimeMs = st.mtimeMs;
+    }
+  } catch { /* file missing, unreadable, or non-UTF8 */ }
+
+  if (!doc || typeof doc.content !== 'string') {
+    if (diskText === null) return null;
+    return { text: diskText, modifiedAt: diskMtimeMs, source: 'disk', dirty: false };
+  }
+
+  const ackMs = Date.parse(doc.acknowledgedAt);
+  const bufModifiedAt = Number.isFinite(ackMs) ? ackMs : diskMtimeMs;
+
+  if (!doc.dirty) {
+    if (diskText !== null && diskDigest !== doc.diskDigest) {
+      return { text: diskText, modifiedAt: diskMtimeMs, source: 'disk', dirty: false };
+    }
+    return { text: doc.content, modifiedAt: bufModifiedAt, source: 'buffer', dirty: false };
+  }
+
+  if (diskText === null || diskDigest === doc.diskDigest) {
+    return { text: doc.content, modifiedAt: bufModifiedAt, source: 'buffer', dirty: true };
+  }
+
+  try {
+    const baseText = await fs.readFile(path.join(docsDir, id + '.base'), 'utf8');
+    if (digest(baseText) === doc.diskDigest) {
+      const merged = mergeText(baseText, doc.content, diskText, mergeLimits);
+      if (merged !== null) {
+        const mergedAt = Math.max(bufModifiedAt ?? 0, diskMtimeMs ?? 0) || null;
+        return { text: merged, modifiedAt: mergedAt, source: 'merged', dirty: true };
+      }
+    }
+  } catch { /* missing base: keep unsaved buffer text as canonical in-app draft */ }
+  return { text: doc.content, modifiedAt: bufModifiedAt, source: 'buffer', dirty: true };
+}
 // The author of text a buffer adopted from its file on disk. Who wrote those bytes is not
 // observed here, so it is never attributed to a person or an Agent.
 export const diskAuthor = 'disk';
@@ -109,6 +195,11 @@ export class Documents {
     if (relative.split('/').some(p => ['.rho', '.git'].includes(p))) return null;
     const { relative: normalized } = await this.source(relative);
     try { return await this.read(digest(normalized)); } catch (e: any) { if (e.code === 'ENOENT') return null; throw e; }
+  }
+  // Effective read-only text of a project document across both shared unsaved buffers and
+  // external native disk edits, without creating directories or mutating document state.
+  async peek(relative: string): Promise<PeekedDocument | null> {
+    return peekDocument(this.root, relative, { paths: this.paths, maxBufferBytes: this.limits.maxBufferBytes, maxRecordBytes: this.limits.maxRecordBytes });
   }
   async open(relative: string, author: string) {
     requireThat(!relative.split('/').some(p => ['.rho', '.git'].includes(p)), 'scope', 'Internal state is not an editable document.');

@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Documents } from '@rho-workspace/plugin-documents';
+import { Documents, peekDocument } from '@rho-workspace/plugin-documents';
 
 test('shared Unicode buffer, stale concurrency, undo groups, disk conflict and recovery', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'rho-document-'));
@@ -169,4 +169,41 @@ test('the Claude Code hook refuses a native edit only of a file with unsaved tex
   await writeFile(path.join(plain, 'a.R'), 'x\n');
   assert.equal(ask(edit(plain, path.join(plain, 'a.R'))).out, null);
   await assert.rejects(stat(path.join(plain, '.rho')), { code: 'ENOENT' });
+});
+
+test('peekDocument resolves unsaved buffers, external native disk edits over clean buffers, and non-mutating 3-way merges', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'rho-document-peek-'));
+  const notes = path.join(root, 'project-notes.md');
+  await writeFile(notes, 'line 1\nline 2\nline 3\n');
+  // Pure cold disk read creates no .rho directory.
+  const cold = await peekDocument(root, 'project-notes.md');
+  assert.equal(cold.text, 'line 1\nline 2\nline 3\n');
+  assert.equal(cold.source, 'disk');
+  await assert.rejects(stat(path.join(root, '.rho')), { code: 'ENOENT' });
+
+  // Open a clean buffer, then modify the file externally via native tools: clean buffer must NOT shadow disk.
+  const docs = new Documents(root);
+  const opened = await docs.open('project-notes.md', 'browser:local');
+  assert.equal(opened.dirty, false);
+  await writeFile(notes, 'line 1\nline 2 external\nline 3\n');
+  const afterExternal = await peekDocument(root, 'project-notes.md');
+  assert.equal(afterExternal.text, 'line 1\nline 2 external\nline 3\n');
+  assert.equal(afterExternal.source, 'disk');
+  assert.equal(afterExternal.dirty, false);
+
+  // Follow disk, make an unsaved buffer edit at top, and also edit bottom on disk: peekDocument merges without mutating record.
+  const synced = await docs.open('project-notes.md', 'browser:local');
+  await docs.edit(synced.id, synced.version, [{ from: 0, to: 6, insert: 'line 1 buffer' }], 'edit-1', 'browser:local');
+  const dirtyOnly = await peekDocument(root, 'project-notes.md');
+  assert.equal(dirtyOnly.text, 'line 1 buffer\nline 2 external\nline 3\n');
+  assert.equal(dirtyOnly.source, 'buffer');
+  assert.equal(dirtyOnly.dirty, true);
+
+  await writeFile(notes, 'line 1\nline 2 external\nline 3 disk\n');
+  const merged = await peekDocument(root, 'project-notes.md');
+  assert.equal(merged.text, 'line 1 buffer\nline 2 external\nline 3 disk\n');
+  assert.equal(merged.source, 'merged');
+  assert.equal(merged.dirty, true);
+  // Stored document record was NOT mutated by peekDocument.
+  assert.equal((await docs.read(synced.id)).content, 'line 1 buffer\nline 2 external\nline 3\n');
 });

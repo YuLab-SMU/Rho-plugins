@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { KernelHost, kernelLimits, inspectKernelLeases, stopDetachedKernelLease } from '@rho-workspace/plugin-kernel';
+import { KernelHost, kernelLimits, inspectKernelLeases, stopDetachedKernelLease, readKernelHistory, readKernelSnapshotCold } from '@rho-workspace/plugin-kernel';
 
 const rscript = process.env.RHO_RSCRIPT ?? 'Rscript';
 async function project() { return fs.mkdtemp(path.join(tmpdir(), 'rho-kernel-')); }
@@ -1160,4 +1160,106 @@ test('cold lease inspection, onProcessChange, orderly detached stop and ephemera
     await fs.rm(stateDir, { recursive: true, force: true }).catch(() => {});
     await fs.rm(root, { recursive: true, force: true }).catch(() => {});
   }
+});
+
+test('request identity receipts survive maxCells & maxEndedSessions eviction and reject cross-notebook changeId reuse', async t => {
+  const root = await project();
+  const host = new KernelHost(root, { rscript, limits: { maxCells: 2, maxEndedSessions: 1, maxReceipts: 16 } });
+  t.after(async () => { await host.close({ detach: false }); await fs.rm(root, { recursive: true, force: true }); });
+  const code = "with open('count.txt', 'a') as f:\n    f.write('x')\n";
+  const original = await host.run({ language: 'python', code, changeId: 'req-a', by: 'agent:a', waitMs: 20000 });
+  assert.equal(original.cell.state, 'done');
+  // Immediate idempotent retry returns the same cellId without executing again.
+  const repeated = await host.run({ language: 'python', code, changeId: 'req-a', by: 'agent:a', waitMs: 20000 });
+  assert.equal(repeated.cell.cellId, original.cell.cellId);
+  // Same changeId + code targeting a different notebook must conflict rather than returning the original notebook's cell.
+  await assert.rejects(
+    host.run({ language: 'python', code, notebook: 'nb-other', changeId: 'req-a', by: 'agent:a', waitMs: 20000 }),
+    e => e.kind === 'conflict',
+  );
+  // Evict original cell from cells[] (maxCells = 2) and also evict its ended session (maxEndedSessions = 1).
+  await host.run({ language: 'python', code: 'b = 2', changeId: 'req-b', by: 'agent:a', waitMs: 20000 });
+  await host.run({ language: 'python', code: 'c = 3', changeId: 'req-c', by: 'agent:a', waitMs: 20000 });
+  const waitEnded = async (sessionId) => {
+    for (let i = 0; i < 100; i++) {
+      if ((await host.read(1)).sessions.find(s => s.sessionId === sessionId)?.state === 'ended') return;
+      await new Promise(r => setTimeout(r, 25));
+    }
+    throw new Error('session did not end');
+  };
+  await host.stop(original.session.sessionId, 'browser:local', { save: false });
+  await waitEnded(original.session.sessionId);
+  const s2 = await host.run({ language: 'python', code: 'd = 4', changeId: 'req-d', by: 'agent:a', waitMs: 20000 });
+  await host.stop(s2.session.sessionId, 'browser:local', { save: false });
+  await waitEnded(s2.session.sessionId);
+  await host.run({ language: 'python', code: 'e = 5', changeId: 'req-e', by: 'agent:a', waitMs: 20000 });
+  // Re-submitting original changeId after both cell and session eviction must NOT re-execute and must return valid cell + session.
+  const afterEviction = await host.run({ language: 'python', code, changeId: 'req-a', by: 'agent:a', waitMs: 20000 });
+  assert.equal(afterEviction.cell.cellId, original.cell.cellId);
+  assert.equal(afterEviction.cell.state, 'done');
+  assert.equal(afterEviction.session.sessionId, original.session.sessionId);
+  assert.equal(afterEviction.session.state, 'ended');
+  assert.equal((await fs.readFile(path.join(root, 'count.txt'), 'utf8')).length, 1, 'evicted cell must never execute twice');
+  // Re-submitting evicted changeId with different code must conflict.
+  await assert.rejects(
+    host.run({ language: 'python', code: 'z = 9', changeId: 'req-a', by: 'agent:a', waitMs: 20000 }),
+    e => e.kind === 'conflict',
+  );
+  // Retained & cold history readers expose full retained cells without truncating to 200.
+  const retained = await host.retainedCells();
+  assert.equal(retained.cells.length, 2);
+  assert.ok(retained.omitted >= 3);
+  const cold = await readKernelHistory(root);
+  assert.equal(cold.cells.length, 2);
+});
+
+test('with keepSessions, queued cells never execute on passive kernel.read after host restart', async t => {
+  const root = await project();
+  const first = new KernelHost(root, { rscript, keepSessions: true });
+  let second;
+  t.after(async () => {
+    await second?.close({ detach: false }).catch(() => {});
+    await first.close({ detach: false }).catch(() => {});
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const init = await first.run({ language: 'python', code: 'x = 1', changeId: 'q-init', by: 'agent:a', waitMs: 20000 });
+  const slow = await first.run({
+    language: 'python',
+    code: "import time\ntime.sleep(1.2)\nwith open('done.txt', 'w') as f:\n    f.write('finished')\n",
+    changeId: 'q-slow',
+    by: 'agent:a',
+    waitMs: 0,
+  });
+  const queued = await first.run({
+    language: 'python',
+    code: "with open('second.txt', 'a') as f:\n    f.write('ran')\n",
+    changeId: 'q-second',
+    by: 'agent:a',
+    waitMs: 0,
+  });
+  assert.equal(slow.cell.state, 'running');
+  assert.equal(queued.cell.state, 'queued');
+  await first.close({ detach: true });
+  // Wait for the already-running cell to finish inside the detached supervisor.
+  for (let i = 0; i < 60; i++) {
+    if (await fs.access(path.join(root, 'done.txt')).then(() => true, () => false)) break;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  assert.equal(await fs.readFile(path.join(root, 'done.txt'), 'utf8'), 'finished');
+  assert.equal(await fs.access(path.join(root, 'second.txt')).then(() => true, () => false), false, 'queued cell did not run while detached');
+
+  // Cold read never executes queued work.
+  const coldSnap = await readKernelSnapshotCold(root);
+  assert.equal(coldSnap.cells.find(c => c.cellId === queued.cell.cellId)?.state, 'not-run');
+
+  // Reattaching and reading completes the running cell on the same Python PID without running the queued cell.
+  second = new KernelHost(root, { rscript, keepSessions: true });
+  const snap = await second.read();
+  assert.equal(snap.sessions.find(s => s.sessionId === init.session.sessionId)?.pid, init.session.pid);
+  const doneSlow = await settled(second, slow.cell.cellId, 10000);
+  assert.equal(doneSlow.state, 'done');
+  await new Promise(r => setTimeout(r, 400));
+  assert.equal(await fs.access(path.join(root, 'second.txt')).then(() => true, () => false), false, 'kernel.read must never dispatch queued cells');
+  const queuedAfter = (await second.read(1, queued.cell.cellId)).cells[0];
+  assert.equal(queuedAfter.state, 'not-run');
 });

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { ConsoleRunner, consoleLimits } from '@rho-workspace/plugin-console';
+import { ConsoleRunner, consoleLimits, readConsoleCommandsCold, readTerminalCommandsCold } from '@rho-workspace/plugin-console';
 
 // Windows has no /bin/sh; these run under Git for Windows' sh, as Core's own checks do, and a
 // test of its own runs the default cmd.exe. There pwd -W names the folder as Windows does.
@@ -598,3 +598,27 @@ for (const shell of one(shells.filter(sideways))) {
     await assert.rejects(fs.stat(path.join(home, 'machine_history')));
   });
 }
+
+test('console request identity receipts survive maxRecords eviction without re-running commands', async t => {
+  const root = await project();
+  const runner = new ConsoleRunner(root, { shell: sh, limits: { maxRecords: 2, maxReceipts: 16 } });
+  t.after(async () => { await runner.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const cmd = 'printf x >> hits.txt';
+  const a = await runner.run({ command: cmd, changeId: 'cmd-a', by: 'browser:local' });
+  await ended(runner, a.commandId);
+  const b = await runner.run({ command: 'echo b', changeId: 'cmd-b', by: 'browser:local' });
+  await ended(runner, b.commandId);
+  const c = await runner.run({ command: 'echo c', changeId: 'cmd-c', by: 'browser:local' });
+  await ended(runner, c.commandId);
+  // cmd-a was evicted from commands.json (maxRecords = 2); re-submitting must return original commandId without running again.
+  const replay = await runner.run({ command: cmd, changeId: 'cmd-a', by: 'browser:local' });
+  assert.equal(replay.commandId, a.commandId);
+  assert.equal((await fs.readFile(path.join(root, 'hits.txt'), 'utf8')).length, 1);
+  await assert.rejects(
+    runner.run({ command: 'echo different', changeId: 'cmd-a', by: 'browser:local' }),
+    e => e.kind === 'conflict',
+  );
+  assert.equal((await runner.retainedCommands()).length, 2);
+  assert.equal((await readConsoleCommandsCold(root)).length, 2);
+  assert.deepEqual(await readTerminalCommandsCold(root), []);
+});

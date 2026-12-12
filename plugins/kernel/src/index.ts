@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { atomicBytes, atomicJson, confined, digest, now, readJson, requireThat, stateDirectory, timelineLabel, type TimelineEvent } from '@rho-workspace/plugin-contracts';
+import { atomicBytes, atomicJson, canonical, confined, digest, now, readJson, requireThat, stateDirectory, timelineLabel, type TimelineEvent } from '@rho-workspace/plugin-contracts';
 import { ownGroup, signalGroup, type GroupSignal } from './process-group.js';
 import { checkCommand, copyCommand, listCommand, readCheck, readCopy, readList, sessionCommand, signalCommand, Ssh, type Copy, type Place, type PlaceCheck, type Transport } from './places.js';
 import { Serverctl } from './servers.js';
@@ -103,6 +103,28 @@ export interface CellRecord {
   // The earlier cell it was run in place of.
   replaces?: string;
 }
+export interface KernelRunReceipt {
+  by: string;
+  changeId: string;
+  requestDigest: string;
+  cellId: string;
+  sessionId: string;
+  language: Language;
+  notebook?: string;
+  replaces?: string;
+  purpose: string | null;
+  queuedAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  state: typeof cellStates[number];
+  number: number;
+  bytes: number;
+  interrupt: Asked | null;
+  problem: string | null;
+  program?: string | null;
+  version?: string | null;
+  session?: SessionRecord;
+}
 export type Completion = { label: string; type: typeof completionTypes[number] };
 export type InspectInput = { language: Language; notebook?: string; name: string; path?: number[]; offset?: number; limit?: number; sort?: { column: number; descending: boolean }; picture?: boolean };
 // The protected resources are this machine's processes and memory, and the project's state
@@ -138,7 +160,7 @@ export const lineageLimits = { files: 32 };
 // after serverctlReadMs; a session through serverctl lasts at most serverctlSessionS, serverctl's
 // own limit for a command, after which serverctl ends it; a server's skill is read up to
 // serverSkillBytes.
-export const kernelLimits = { maxCells: 500, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
+export const kernelLimits = { maxCells: 500, maxReceipts: 4096, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
   // Completing a line: a line of at most completeLineChars is asked of the session, which gives
   // at most completeItems names and counts the rest; one that has not answered within
   // completeTimeoutMs is interrupted and the answer is timeout.
@@ -352,6 +374,130 @@ export async function inspectKernelLeases(projectRoot: string): Promise<KernelLe
   return summaries;
 }
 
+interface PersistedKernelState {
+  sessions: SessionRecord[];
+  cells: CellRecord[];
+  receipts?: KernelRunReceipt[];
+  programs?: Partial<Record<Language, string>>;
+  checkpoints?: CheckpointRecord[];
+  supervisorSeqs?: Record<string, number>;
+}
+
+const runRequestDigest = (input: {
+  language: Language;
+  code: string;
+  notebook?: string;
+  replaces?: string;
+  place?: string;
+  interpreter?: string;
+}) => digest(canonical({
+  language: input.language,
+  code: input.code,
+  notebook: input.notebook ?? null,
+  replaces: input.replaces ?? null,
+  place: input.place ?? null,
+  interpreter: input.interpreter ?? null,
+}));
+
+const sessionSummarySnapshot = (session: SessionRecord): SessionRecord => ({
+  ...structuredClone(session),
+  variables: [],
+  variablesOmitted: 0,
+});
+
+const fallbackSessionRecord = (cell: Pick<CellRecord, 'sessionId' | 'language' | 'notebook' | 'by' | 'queuedAt' | 'endedAt' | 'number' | 'program' | 'version'>): SessionRecord => ({
+  sessionId: cell.sessionId,
+  language: cell.language,
+  state: 'ended',
+  version: cell.version ?? null,
+  pid: null,
+  startedAt: cell.queuedAt,
+  startedBy: cell.by,
+  endedAt: cell.endedAt ?? cell.queuedAt,
+  ending: 'stopped',
+  stop: null,
+  problem: null,
+  variables: [],
+  variablesOmitted: 0,
+  variablesAt: null,
+  cells: cell.number,
+  place: null,
+  host: null,
+  program: cell.program ?? null,
+  ...(cell.notebook ? { notebook: cell.notebook } : {}),
+});
+
+// Cold, zero-wakeup, zero-mutation read of all retained Notebook history on disk.
+// Never creates directories, connects to supervisor sockets, or dispatches queued cells.
+export async function readKernelHistory(projectRoot: string): Promise<{
+  sessions: SessionRecord[];
+  cells: CellRecord[];
+  checkpoints: CheckpointRecord[];
+  omitted: number;
+}> {
+  const resolvedRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+  const stateFile = path.join(resolvedRoot, '.rho', 'plugins', 'kernel', 'state.json');
+  const state = await readJson<PersistedKernelState | null>(stateFile, null);
+  if (!state) return { sessions: [], cells: [], checkpoints: [], omitted: 0 };
+  const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+  const cells = Array.isArray(state.cells) ? state.cells : [];
+  const checkpoints = Array.isArray(state.checkpoints) ? state.checkpoints : [];
+  const receipts = Array.isArray(state.receipts) ? state.receipts : [];
+  const leases = await inspectKernelLeases(resolvedRoot).catch(() => [] as KernelLeaseSummary[]);
+  const liveLeaseIds = new Set(leases.filter(l => l.supervisorAlive || l.runnerAlive).map(l => l.sessionId));
+  const projectedSessions = sessions.map(s => {
+    if (s.state === 'ended' || liveLeaseIds.has(s.sessionId)) return structuredClone(s);
+    const saved = checkpoints.find(c => c.language === s.language && (c.notebook ?? null) === (s.notebook ?? null));
+    return {
+      ...structuredClone(s),
+      state: 'ended' as const,
+      endedAt: s.endedAt ?? now(),
+      ending: 'rho-closed' as const,
+      variables: [],
+      variablesOmitted: 0,
+      problem: saved && saved.autoRestore
+        ? 'Rho closed while this session ran; its saved checkpoint can be restored.'
+        : 'Rho closed while this session ran; its variables are gone.',
+    };
+  });
+  const projectedCells = cells.map(c => {
+    if (ended(c.state)) return structuredClone(c);
+    if (c.state === 'queued') {
+      return {
+        ...structuredClone(c),
+        state: 'not-run' as const,
+        endedAt: c.endedAt ?? now(),
+        problem: 'Rho closed before this cell ran.',
+      };
+    }
+    if (liveLeaseIds.has(c.sessionId)) return structuredClone(c);
+    return {
+      ...structuredClone(c),
+      state: 'unknown' as const,
+      endedAt: c.endedAt ?? now(),
+      problem: 'Rho closed while this cell ran; how it ended was not observed.',
+    };
+  });
+  return {
+    sessions: projectedSessions,
+    cells: projectedCells,
+    checkpoints: structuredClone(checkpoints),
+    omitted: Math.max(0, receipts.length - cells.length),
+  };
+}
+
+// Cold, schema-compatible kernel.read view when no live KernelHost or supervisor lease is active.
+export async function readKernelSnapshotCold(projectRoot: string, limit = 200, cellId?: string) {
+  const history = await readKernelHistory(projectRoot);
+  const cells = cellId ? history.cells.filter(c => c.cellId === cellId) : history.cells.slice(-limit);
+  return {
+    sessions: [...history.sessions].reverse(),
+    cells,
+    omitted: cellId ? 0 : Math.max(0, history.cells.length - limit),
+    checkpoints: history.checkpoints,
+  };
+}
+
 // Orderly stop of a detached local kernel supervisor identified by its lease file:
 // prefers authenticated socket `stop`, falls back to signaling supervisor + runner group,
 // and cleans up the lease file and Unix socket once exited.
@@ -455,6 +601,7 @@ const sessionName = (language: Language, notebook?: string | null) => `${languag
 export class KernelHost {
   private sessions: SessionRecord[] | null = null;
   private cells: CellRecord[] = [];
+  private receipts: KernelRunReceipt[] = [];
   private checkpoints: CheckpointRecord[] = [];
   private supervisorSeqs: Record<string, number> = {};
   private live = new Map<string, Live>();
@@ -538,21 +685,72 @@ export class KernelHost {
       live.supervised.socket.write(JSON.stringify({ op: 'ack', seq: live.supervised.seq }) + '\n');
     }
   }
+  private upsertReceipt(cell: CellRecord, requestDigest?: string) {
+    const existing = this.receipts.find(r => r.changeId === cell.changeId && r.by === cell.by);
+    const session = this.sessions?.find(s => s.sessionId === cell.sessionId);
+    const digestVal = requestDigest ?? existing?.requestDigest ?? runRequestDigest({
+      language: cell.language,
+      code: cell.code,
+      notebook: cell.notebook,
+      replaces: cell.replaces,
+    });
+    const next: KernelRunReceipt = {
+      by: cell.by,
+      changeId: cell.changeId,
+      requestDigest: digestVal,
+      cellId: cell.cellId,
+      sessionId: cell.sessionId,
+      language: cell.language,
+      ...(cell.notebook ? { notebook: cell.notebook } : {}),
+      ...(cell.replaces ? { replaces: cell.replaces } : {}),
+      purpose: cell.purpose,
+      queuedAt: cell.queuedAt,
+      startedAt: cell.startedAt,
+      endedAt: cell.endedAt,
+      state: cell.state,
+      number: cell.number,
+      bytes: cell.bytes,
+      interrupt: cell.interrupt ? structuredClone(cell.interrupt) : null,
+      problem: cell.problem,
+      ...(cell.program !== undefined ? { program: cell.program } : {}),
+      ...(cell.version !== undefined ? { version: cell.version } : {}),
+      ...(session ? { session: sessionSummarySnapshot(session) } : existing?.session ? { session: existing.session } : {}),
+    };
+    if (existing) Object.assign(existing, next);
+    else this.receipts.push(next);
+    const maxReceipts = Math.max(this.limits.maxReceipts, this.limits.maxCells);
+    while (this.receipts.length > maxReceipts) {
+      const idx = this.receipts.findIndex(r => ended(r.state) && !this.cells.some(c => c.cellId === r.cellId));
+      if (idx < 0) break;
+      this.receipts.splice(idx, 1);
+    }
+  }
+  private sessionFor(cell: Pick<CellRecord, 'sessionId' | 'language' | 'notebook' | 'by' | 'queuedAt' | 'endedAt' | 'number' | 'program' | 'version'>, receipt?: KernelRunReceipt): SessionRecord {
+    const live = this.sessions?.find(s => s.sessionId === cell.sessionId);
+    if (live) return structuredClone(live);
+    if (receipt?.session) return structuredClone(receipt.session);
+    return fallbackSessionRecord(cell);
+  }
   private load() { return this.loading ??= this.readRecord(); }
   private async readRecord() {
     const folder = await this.folder();
-    const state = await readJson<{ sessions: SessionRecord[]; cells: CellRecord[]; programs?: Partial<Record<Language, string>>; checkpoints?: CheckpointRecord[]; supervisorSeqs?: Record<string, number> }>(path.join(folder, 'state.json'), { sessions: [], cells: [] });
+    const state = await readJson<PersistedKernelState>(path.join(folder, 'state.json'), { sessions: [], cells: [] });
     this.programs = state.programs ?? {};
     this.checkpoints = state.checkpoints ?? [];
     this.supervisorSeqs = state.supervisorSeqs ?? {};
     this.sessions = state.sessions; this.cells = state.cells;
+    this.receipts = Array.isArray(state.receipts) ? state.receipts : [];
     let changed = false;
     const root = await fs.realpath(this.root).catch(() => this.root);
     for (const s of state.sessions) if (s.state !== 'ended') {
       const leaseFile = path.join(folder, 'leases', `${s.sessionId}.json`);
       const lease = !s.place ? await readJson<LeaseFile | null>(leaseFile, null) : null;
-      if (lease && (processExists(lease.supervisorPid) || processExists(lease.pid)) && await this.reattachSupervised(s, state.cells, root, lease, leaseFile, this.supervisorSeqs[s.sessionId] ?? 0)) {
-        continue;
+      if (lease && (processExists(lease.supervisorPid) || processExists(lease.pid))) {
+        const reattached = await this.reattachSupervised(s, state.cells, root, lease, leaseFile, this.supervisorSeqs[s.sessionId] ?? 0);
+        if (reattached.ok) {
+          if (reattached.changed) changed = true;
+          continue;
+        }
       }
       if (lease) {
         await fs.rm(leaseFile, { force: true }).catch(() => {});
@@ -566,11 +764,13 @@ export class KernelHost {
         problem: saved && saved.autoRestore ? 'Rho closed while this session ran; its saved checkpoint can be restored.' : 'Rho closed while this session ran; its variables are gone.' });
       for (const c of state.cells) if (c.sessionId === s.sessionId && !ended(c.state)) {
         Object.assign(c, c.state === 'running' ? { state: 'unknown', endedAt: c.endedAt ?? now(), problem: 'Rho closed while this cell ran; how it ended was not observed.' } : { state: 'not-run', endedAt: c.endedAt ?? now(), problem: 'Rho closed before this cell ran.' });
+        this.upsertReceipt(c);
       }
       changed = true;
     }
     for (const c of state.cells) if (!ended(c.state) && ![...this.live.values()].some(l => l.record.sessionId === c.sessionId)) {
       Object.assign(c, c.state === 'running' ? { state: 'unknown', endedAt: c.endedAt ?? now(), problem: 'Rho closed while this cell ran; how it ended was not observed.' } : { state: 'not-run', endedAt: c.endedAt ?? now(), problem: 'Rho closed before this cell ran.' });
+      this.upsertReceipt(c);
       changed = true;
     }
     if (changed) await this.save();
@@ -579,7 +779,7 @@ export class KernelHost {
   private save() {
     clearTimeout(this.saveTimer); this.saveTimer = undefined;
     this.writing = this.writing.then(async () => atomicJson(path.join(await this.folder(), 'state.json'), {
-      sessions: this.sessions ?? [], cells: this.cells, programs: this.programs,
+      sessions: this.sessions ?? [], cells: this.cells, receipts: this.receipts, programs: this.programs,
       checkpoints: this.checkpoints, supervisorSeqs: this.supervisorSeqs,
     }));
     return this.writing;
@@ -587,6 +787,21 @@ export class KernelHost {
   // Output arrives in many small pieces; it is written at most twice a second.
   private soon() { this.options.onChange?.(); this.saveTimer ??= setTimeout(() => void this.save(), 500); }
   private changed() { void this.save().then(() => this.options.onChange?.()); }
+
+  // Explicit service-lifecycle reattachment to any surviving local supervised sessions.
+  // Never dispatches queued cells that had not started before the previous host exited.
+  async reattach() {
+    await this.load();
+  }
+
+  // Full retained cell history (up to maxCells), without read()'s default 200-cell display window.
+  async retainedCells() {
+    await this.load();
+    return {
+      cells: structuredClone(this.cells),
+      omitted: Math.max(0, this.receipts.length - this.cells.length),
+    };
+  }
 
   async read(limit = 200, cellId?: string) {
     const sessions = await this.load();
@@ -614,49 +829,94 @@ export class KernelHost {
 
   async run(input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; waitMs?: number; place?: string; interpreter?: string; restore?: boolean }) {
     await this.load();
-    const cell = await this.exclusive(() => this.queue(input));
+    const queued = await this.exclusive(() => this.queue(input));
     // Waiting for the cell holds nothing: other requests, an interrupt among them, go on.
     const wait = Math.min(input.waitMs ?? 0, this.limits.maxWaitMs);
-    if (wait > 0 && !ended(cell.state)) await new Promise<void>(resolve => {
+    if (!queued.evicted && wait > 0 && !ended(queued.cell.state)) await new Promise<void>(resolve => {
       const timer = setTimeout(resolve, wait);
-      const list = this.waiters.get(cell.cellId) ?? []; list.push(() => { clearTimeout(timer); resolve(); }); this.waiters.set(cell.cellId, list);
+      const list = this.waiters.get(queued.cell.cellId) ?? []; list.push(() => { clearTimeout(timer); resolve(); }); this.waiters.set(queued.cell.cellId, list);
     });
-    return { cell: structuredClone(cell), session: structuredClone(this.sessions!.find(s => s.sessionId === cell.sessionId)!) };
+    const receipt = this.receipts.find(r => r.changeId === input.changeId && r.by === input.by);
+    const liveCell = queued.evicted ? queued.cell : (this.cells.find(c => c.cellId === queued.cell.cellId) ?? queued.cell);
+    return { cell: structuredClone(liveCell), session: this.sessionFor(liveCell, receipt) };
   }
 
-  private async queue(input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; place?: string; interpreter?: string; restore?: boolean }) {
+  private async queue(input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; place?: string; interpreter?: string; restore?: boolean }): Promise<{ cell: CellRecord; evicted?: boolean }> {
+    const reqDigest = runRequestDigest(input);
     const known = this.cells.find(c => c.changeId === input.changeId && c.by === input.by);
+    const knownReceipt = this.receipts.find(r => r.changeId === input.changeId && r.by === input.by);
     if (known) {
-      requireThat(known.code === input.code && known.language === input.language, 'conflict', 'This change identity already names a different cell.');
-    } else {
-      requireThat(input.code.trim().length > 0 && Buffer.byteLength(input.code) <= this.limits.maxCodeBytes, 'invalid', `Write code of at most ${this.limits.maxCodeBytes} bytes.`, { limit: 'maxCodeBytes' });
-      requireThat(input.notebook === undefined || new RegExp(notebookPattern).test(input.notebook), 'invalid', 'Name the notebook by the identity its cells carry.');
-      // A cell run in place of an earlier one: that one has ended and is of this notebook and language.
-      const replaced = input.replaces === undefined ? undefined : this.cells.find(c => c.cellId === input.replaces);
-      if (input.replaces !== undefined) {
-        requireThat(replaced, 'not_found', 'The cell to run in place of is no longer in the record. Run the code as a new cell.');
-        requireThat(replaced.language === input.language && (replaced.notebook ?? null) === (input.notebook ?? null), 'invalid', 'A cell is run in place of one of its own notebook and language.');
-        requireThat(ended(replaced.state), 'conflict', 'That cell has not ended. Wait for it or interrupt it, then run it again.');
+      if (knownReceipt) {
+        requireThat(knownReceipt.requestDigest === reqDigest, 'conflict', 'This change identity already names a different cell.');
+      } else {
+        requireThat(
+          known.code === input.code
+          && known.language === input.language
+          && (known.notebook ?? null) === (input.notebook ?? null)
+          && (known.replaces ?? null) === (input.replaces ?? null),
+          'conflict',
+          'This change identity already names a different cell.',
+        );
       }
-      const live = await this.ensure(input.language, input.by, input.place, input.interpreter, input.notebook, input.restore);
-      requireThat(live.queue.length < this.limits.maxQueued, 'limit', `At most ${this.limits.maxQueued} cells wait in a session. Wait for some to run or interrupt the one running.`, { limit: 'maxQueued', maximum: this.limits.maxQueued });
-      // The oldest finished cells make room, with their plots.
-      while (this.cells.length >= this.limits.maxCells) {
-        const index = this.cells.findIndex(c => ended(c.state));
-        requireThat(index >= 0, 'limit', 'The session record is full of cells that have not ended.', { limit: 'maxCells' });
-        const [old] = this.cells.splice(index, 1);
-        for (const output of old!.outputs) if (output.kind === 'plot') for (const end of ['.png', '.figure.json']) await fs.rm(path.join(await this.plots(), `${old!.cellId}-${output.plot}${end}`), { force: true });
-        for (const saved of old!.saved ?? []) await fs.rm(path.join(await this.plots(), `${old!.cellId}-s${saved.number}.figure.json`), { force: true });
-      }
-      live.record.cells++;
-      const cell: CellRecord = { cellId: id('k-'), changeId: input.changeId, by: input.by, sessionId: live.record.sessionId, language: input.language, code: input.code, purpose: input.purpose?.trim().slice(0, 200) || null,
-        ...(input.notebook ? { notebook: input.notebook } : {}), ...(replaced ? { replaces: replaced.cellId } : {}),
-        queuedAt: now(), startedAt: null, endedAt: null, state: 'queued', number: live.record.cells, outputs: [], bytes: 0, kept: 0, cut: false, interrupt: null, problem: null, defined: [], removed: [], used: [], files: [] };
-      this.cells.push(cell); live.queue.push(cell);
-      this.changed();
-      await this.pump(live);
+      return { cell: known };
     }
-    return this.cells.find(c => c.changeId === input.changeId && c.by === input.by)!;
+    if (knownReceipt) {
+      requireThat(knownReceipt.requestDigest === reqDigest, 'conflict', 'This change identity already names a different cell.');
+      const reconstructed: CellRecord = {
+        cellId: knownReceipt.cellId,
+        changeId: knownReceipt.changeId,
+        by: knownReceipt.by,
+        sessionId: knownReceipt.sessionId,
+        language: knownReceipt.language,
+        code: input.code,
+        purpose: knownReceipt.purpose,
+        ...(knownReceipt.notebook ? { notebook: knownReceipt.notebook } : {}),
+        ...(knownReceipt.replaces ? { replaces: knownReceipt.replaces } : {}),
+        queuedAt: knownReceipt.queuedAt,
+        startedAt: knownReceipt.startedAt,
+        endedAt: knownReceipt.endedAt,
+        state: knownReceipt.state,
+        number: knownReceipt.number,
+        outputs: [],
+        bytes: knownReceipt.bytes,
+        kept: 0,
+        cut: knownReceipt.bytes > 0,
+        interrupt: knownReceipt.interrupt ? structuredClone(knownReceipt.interrupt) : null,
+        problem: knownReceipt.problem,
+        ...(knownReceipt.program !== undefined ? { program: knownReceipt.program } : {}),
+        ...(knownReceipt.version !== undefined ? { version: knownReceipt.version } : {}),
+      };
+      return { cell: reconstructed, evicted: true };
+    }
+    requireThat(input.code.trim().length > 0 && Buffer.byteLength(input.code) <= this.limits.maxCodeBytes, 'invalid', `Write code of at most ${this.limits.maxCodeBytes} bytes.`, { limit: 'maxCodeBytes' });
+    requireThat(input.notebook === undefined || new RegExp(notebookPattern).test(input.notebook), 'invalid', 'Name the notebook by the identity its cells carry.');
+    // A cell run in place of an earlier one: that one has ended and is of this notebook and language.
+    const replaced = input.replaces === undefined ? undefined : this.cells.find(c => c.cellId === input.replaces);
+    if (input.replaces !== undefined) {
+      requireThat(replaced, 'not_found', 'The cell to run in place of is no longer in the record. Run the code as a new cell.');
+      requireThat(replaced.language === input.language && (replaced.notebook ?? null) === (input.notebook ?? null), 'invalid', 'A cell is run in place of one of its own notebook and language.');
+      requireThat(ended(replaced.state), 'conflict', 'That cell has not ended. Wait for it or interrupt it, then run it again.');
+    }
+    const live = await this.ensure(input.language, input.by, input.place, input.interpreter, input.notebook, input.restore);
+    requireThat(live.queue.length < this.limits.maxQueued, 'limit', `At most ${this.limits.maxQueued} cells wait in a session. Wait for some to run or interrupt the one running.`, { limit: 'maxQueued', maximum: this.limits.maxQueued });
+    // The oldest finished cells make room, with their plots; request identity receipts survive cell eviction.
+    while (this.cells.length >= this.limits.maxCells) {
+      const index = this.cells.findIndex(c => ended(c.state));
+      requireThat(index >= 0, 'limit', 'The session record is full of cells that have not ended.', { limit: 'maxCells' });
+      const [old] = this.cells.splice(index, 1);
+      this.upsertReceipt(old!);
+      for (const output of old!.outputs) if (output.kind === 'plot') for (const end of ['.png', '.figure.json']) await fs.rm(path.join(await this.plots(), `${old!.cellId}-${output.plot}${end}`), { force: true });
+      for (const saved of old!.saved ?? []) await fs.rm(path.join(await this.plots(), `${old!.cellId}-s${saved.number}.figure.json`), { force: true });
+    }
+    live.record.cells++;
+    const cell: CellRecord = { cellId: id('k-'), changeId: input.changeId, by: input.by, sessionId: live.record.sessionId, language: input.language, code: input.code, purpose: input.purpose?.trim().slice(0, 200) || null,
+      ...(input.notebook ? { notebook: input.notebook } : {}), ...(replaced ? { replaces: replaced.cellId } : {}),
+      queuedAt: now(), startedAt: null, endedAt: null, state: 'queued', number: live.record.cells, outputs: [], bytes: 0, kept: 0, cut: false, interrupt: null, problem: null, defined: [], removed: [], used: [], files: [] };
+    this.cells.push(cell); live.queue.push(cell);
+    this.upsertReceipt(cell, reqDigest);
+    this.changed();
+    await this.pump(live);
+    return { cell };
   }
 
   private wireSupervisorStreams(live: Live, socket: net.Socket, programName: string) {
@@ -746,9 +1006,9 @@ export class KernelHost {
     });
   }
 
-  private async reattachSupervised(record: SessionRecord, cells: CellRecord[], root: string, lease: LeaseFile, leaseFile: string, fromSeq: number) {
+  private async reattachSupervised(record: SessionRecord, cells: CellRecord[], root: string, lease: LeaseFile, leaseFile: string, fromSeq: number): Promise<{ ok: boolean; changed: boolean }> {
     const connected = await this.connectSupervisor(lease, fromSeq, 1500);
-    if (!connected) return false;
+    if (!connected) return { ok: false, changed: false };
     let settle = () => {}, resolveReady = () => {};
     const endedPromise = new Promise<void>(r => { settle = r; });
     const readySettled = new Promise<void>(r => { resolveReady = r; });
@@ -757,11 +1017,19 @@ export class KernelHost {
     const forks = !windows && record.language === 'r' && this.limits.inspectForkShare > 0 ? await fs.mkdtemp(path.join(os.tmpdir(), 'rho-kernel-forks-')).catch(() => null) : null;
     const current = cells.find(c => c.sessionId === record.sessionId && c.state === 'running') ?? null;
     const queued = cells.filter(c => c.sessionId === record.sessionId && c.state === 'queued');
+    let settledQueued = false;
+    // Undispatched queued cells from a prior host lifetime never entered the runner; settle them
+    // explicitly as not-run so neither reattach nor passive kernel.read can trigger code execution.
+    for (const c of queued) {
+      Object.assign(c, { state: 'not-run', endedAt: c.endedAt ?? now(), problem: 'Rho closed before this cell ran.' });
+      this.upsertReceipt(c);
+      settledQueued = true;
+    }
     const startedProg = record.program && !path.isAbsolute(record.program) ? path.resolve(root, record.program) : record.program ?? null;
     const live: Live = {
       started: startedProg, root, ended: endedPromise, settle, readySettled, resolveReady,
       record, child: null, supervised: { socket: connected.socket, leaseFile, socketPath: lease.socketPath, supervisorPid: lease.supervisorPid, seq: fromSeq }, processExited: false, pendingRestore: null,
-      place: null, remotePid: null, answers: '', early: '', order: Promise.resolve(), queue: queued, current, stopping: false,
+      place: null, remotePid: null, answers: '', early: '', order: Promise.resolve(), queue: [], current, stopping: false,
       printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks, forkGone: null,
     };
     record.pid = connected.pid ?? record.pid;
@@ -774,8 +1042,7 @@ export class KernelHost {
     });
     this.wireSupervisorStreams(live, connected.socket, record.program ?? (record.language === 'r' ? 'Rscript' : 'python3'));
     for (const chunk of connected.initialLines) connected.socket.emit('data', chunk);
-    if (record.state === 'idle' && queued.length) void this.pump(live);
-    return true;
+    return { ok: true, changed: settledQueued };
   }
 
   // The notebook's live session of the language, started for this caller when there is none: where
@@ -815,7 +1082,12 @@ export class KernelHost {
       place: place ? { placeId: place.placeId, label: place.label, destination: place.destination, folder: place.folder } : null, host: null, ...(notebook ? { notebook } : {}) };
     this.sessions!.push(record);
     const old = this.sessions!.filter(s => s.state === 'ended');
-    if (old.length > this.limits.maxEndedSessions) this.sessions!.splice(this.sessions!.indexOf(old[0]!), 1);
+    if (old.length > this.limits.maxEndedSessions) {
+      const evictedSession = old[0]!;
+      const snap = sessionSummarySnapshot(evictedSession);
+      for (const r of this.receipts) if (r.sessionId === evictedSession.sessionId) r.session = snap;
+      this.sessions!.splice(this.sessions!.indexOf(evictedSession), 1);
+    }
     const windows = !place && process.platform === 'win32';
     // A program the cell named, else the one the project named last while it is still there.
     requireThat(!named || !place, 'invalid', `${name} runs on ${place?.label} in this project; an interpreter names a program in the project on this machine.`);
@@ -1013,6 +1285,7 @@ export class KernelHost {
     const cell = live.queue.shift()!;
     live.current = cell; cell.state = 'running'; cell.startedAt = now(); live.record.state = 'busy';
     cell.program = live.record.program ?? null; cell.version = live.record.version;
+    this.upsertReceipt(cell);
     // A session on a server draws in its own temporary folder and sends each plot with its answer.
     this.writeRunner(live, JSON.stringify({ op: 'run', id: cell.cellId, number: cell.number, code: cell.code, plots: live.place ? null : await this.plots(), inline: !!live.place, maxPlots: this.limits.maxPlots, maxVariables: this.limits.maxVariables,
       ...(live.forks ? { fork: { dir: live.forks, maxBytes: Math.floor(os.totalmem() * this.limits.inspectForkShare) } } : {}) }) + '\n');
@@ -1124,6 +1397,7 @@ export class KernelHost {
       cell.removed = record.variablesOmitted || msg.variables?.omitted ? [] : [...before.keys()].filter(name => !after.some(v => v.name === name));
       Object.assign(record, { state: 'idle', variables: after, variablesOmitted: msg.variables?.omitted ?? 0, variablesAt: now() });
       live.current = null;
+      this.upsertReceipt(cell);
       this.ackSupervisor(live);
       this.finish(cell);
       this.changed(); await this.pump(live);
@@ -1149,9 +1423,12 @@ export class KernelHost {
     if (live.current) {
       Object.assign(live.current, lost ? { state: 'unknown', endedAt: now(), problem: `The connection to ${live.place!.label} was lost while this cell ran; whether it finished there was not observed.` }
         : { state: 'error', endedAt: now(), problem: live.stopping ? 'The session was stopped while this cell ran.' : 'The session ended while this cell ran.' });
+      this.upsertReceipt(live.current);
       this.finish(live.current);
     }
-    for (const cell of live.queue) { Object.assign(cell, { state: 'not-run', endedAt: now(), problem: record.version === null ? record.problem ?? 'The session did not start.' : 'The session ended before this cell ran.' }); this.finish(cell); }
+    for (const cell of live.queue) { Object.assign(cell, { state: 'not-run', endedAt: now(), problem: record.version === null ? record.problem ?? 'The session did not start.' : 'The session ended before this cell ran.' }); this.upsertReceipt(cell); this.finish(cell); }
+    const endedSnap = sessionSummarySnapshot(record);
+    for (const r of this.receipts) if (r.sessionId === record.sessionId) r.session = endedSnap;
     if (this.live.get(slot(record.language, record.notebook)) === live) this.live.delete(slot(record.language, record.notebook));
     if (live.supervised) {
       this.notifyProcess({
@@ -1179,6 +1456,7 @@ export class KernelHost {
     else if (live && cell.state === 'queued') {
       live.queue.splice(live.queue.indexOf(cell), 1);
       Object.assign(cell, { state: 'not-run', endedAt: now(), interrupt: { by, at: now() } });
+      this.upsertReceipt(cell);
       this.finish(cell); this.changed();
     }
     return { cell: structuredClone(cell) };
@@ -1731,6 +2009,14 @@ export class KernelHost {
     for (const live of [...this.live.values()]) {
       if (detach && live.supervised && !live.stopping && !live.processExited) {
         live.detaching = true;
+        // Cells still queued in this host were never sent to the runner: settle them as not-run
+        // while keeping the active running cell and live session variables intact across restart.
+        for (const cell of live.queue) {
+          Object.assign(cell, { state: 'not-run', endedAt: now(), problem: 'Rho closed before this cell ran.' });
+          this.upsertReceipt(cell);
+          this.finish(cell);
+        }
+        live.queue.length = 0;
         live.looking?.done({ state: 'ended', problem: 'Rho closed while the value was read.' });
         if (live.forks) void fs.rm(live.forks, { recursive: true, force: true }).catch(() => {});
         clearTimeout(live.timer); clearTimeout(live.release);
@@ -1777,8 +2063,10 @@ export class KernelHost {
       const saved = this.checkpointOf(live.record.language, live.record.notebook);
       Object.assign(live.record, { state: 'ended', endedAt: now(), ending: 'rho-closed', variables: [], variablesOmitted: 0,
         ...(saved && saved.autoRestore ? { problem: 'Rho closed; its saved checkpoint can be restored.' } : {}) });
-      if (live.current) Object.assign(live.current, { state: 'unknown', endedAt: now(), problem: 'Rho closed while this cell ran.' });
-      for (const cell of live.queue) Object.assign(cell, { state: 'not-run', endedAt: now(), problem: 'Rho closed before this cell ran.' });
+      if (live.current) { Object.assign(live.current, { state: 'unknown', endedAt: now(), problem: 'Rho closed while this cell ran.' }); this.upsertReceipt(live.current); }
+      for (const cell of live.queue) { Object.assign(cell, { state: 'not-run', endedAt: now(), problem: 'Rho closed before this cell ran.' }); this.upsertReceipt(cell); }
+      const stoppedSnap = sessionSummarySnapshot(live.record);
+      for (const r of this.receipts) if (r.sessionId === live.record.sessionId) r.session = stoppedSnap;
       clearTimeout(live.timer); clearTimeout(live.release);
       if (live.child) {
         for (const stream of live.child.stdio) { stream?.removeAllListeners('data'); }

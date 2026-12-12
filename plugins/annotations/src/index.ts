@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation } from './presentation.js';
+import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicJson, canonical, digest, now, readJson, requireThat, stateDirectory, type DocumentSnapshotSource, type ResourceRef } from '@rho-workspace/plugin-contracts';
 import { inputs, outputs, feedbackComposerPropsSchema } from './contract.js';
@@ -8,6 +9,51 @@ import { lineRangeOf, quoteOf, rowSignature } from './projection.js';
 export * from './projection.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 export const annotationLimits = { maxThreads: 128, maxMessages: 256, maxAnnotationBytes: 32 * 1024 * 1024, maxReceipts: 256, maxDecisions: 256 };
+export interface OpenAnnotationSummary {
+  annotationId: string;
+  anchorSummary: string;
+  preview: string;
+  unread: boolean;
+  handedOff: boolean;
+}
+
+// Cold, zero-wakeup, zero-mutation summary of open annotations for Work Graph digests.
+// Never creates directories or records read receipts.
+export async function readOpenAnnotationSummaries(projectRoot: string): Promise<OpenAnnotationSummary[]> {
+  try {
+    const resolved = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+    const list = await readJson<any[]>(path.join(resolved, '.rho', 'plugins', 'annotations', 'state.json'), []);
+    if (!Array.isArray(list)) return [];
+    const out: OpenAnnotationSummary[] = [];
+    for (const t of list) {
+      if (!t || t.status === 'resolved') continue;
+      const a = t.anchor ?? {};
+      const aPath = (a.path ?? t.source?.path ?? t.source?.source?.path ?? t.source?.metadata?.path ?? '').split('/').at(-1);
+      const where = a.kind === 'document'
+        ? (Array.isArray(a.lines) ? `${aPath || 'doc'} L${a.lines[0]}-${a.lines[1]}` : (aPath || 'doc'))
+        : a.kind === 'table'
+          ? `${aPath || 'table'} ${a.columns?.length ? `col:${a.columns[0]}` : a.entities?.length ? `rows:${a.entities.slice(0, 2).join(',')}` : a.filter ? `filter:${a.filter.column}` : ''}`.trim()
+          : a.kind === 'figure' ? `${aPath || 'plot'} ${a.entities?.values?.slice(0, 2).join(',') ?? 'marks'}`.trim()
+          : a.kind === 'media' ? `${aPath || 'image'} region` : (aPath || 'file');
+      const latest = t.messages?.[t.messages.length - 1];
+      const preview = String(latest?.draft?.text ?? '').replace(/\s+/g, ' ').trim();
+      if (!preview) continue;
+      const reads = Array.isArray(t.reads) ? t.reads : [];
+      const hasAgentRead = reads.some((r: any) => typeof r?.principal === 'string' && r.principal.startsWith('agent:') && r.versionRead >= (t.version ?? 1));
+      const hasAgentReply = (t.messages ?? []).some((m: any) => typeof m?.author === 'string' && m.author.startsWith('agent:'));
+      out.push({
+        annotationId: String(t.annotationId),
+        anchorSummary: where,
+        preview,
+        unread: !hasAgentRead && !hasAgentReply && !(latest?.author ?? '').startsWith('agent:'),
+        handedOff: !!t.handoff,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 export interface AnnotationSources {
   documents?: DocumentSnapshotSource & { anchor(id: string, version: number, from: number, to: number): Promise<any>; read(id: string): Promise<{ version: number; content?: string; path?: string }> };
   tables?: { anchor(ref: ResourceRef, entities: string[]): Promise<any>; rows?: (ref: ResourceRef) => Promise<{ resource: any; rows: Record<string, any>[]; columns: Array<{ name: string; type: string }>; entityKey: string | null; namespace: string | null }> };

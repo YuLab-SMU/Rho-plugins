@@ -13,6 +13,34 @@ import { validateDeclarationEnvelope, publicResource, type Resource, type Resour
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
 export const fileLimits = { maxFileBytes: 64 * 1024 * 1024, maxResources: 1024, maxArtifactBytes: 512 * 1024 * 1024, maxReadBytes: 65536 };
+
+// Cold, zero-wakeup, zero-mutation UTF-8 reader for captured or snapshotted file resources.
+// Encapsulates Files' internal storage layout under .rho/plugins/.
+export async function readCapturedText(
+  projectRoot: string,
+  ref: { id: string; version: string },
+  maxBytes = 512 * 1024,
+): Promise<string | null> {
+  if (!/^[a-f0-9]{64}$/.test(ref.id) || !/^[a-f0-9]{64}$/.test(ref.version)) return null;
+  const resolved = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+  const pluginsDir = path.join(resolved, '.rho', 'plugins');
+  const candidates = [
+    path.join(pluginsDir, 'restored', ref.id, ref.version),
+    path.join(pluginsDir, 'snapshots', ref.version),
+    path.join(pluginsDir, 'snapshots', ref.id, ref.version),
+    path.join(pluginsDir, 'files', 'blobs', ref.version),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const st = await fs.stat(candidate);
+      if (!st.isFile() || st.size > maxBytes) continue;
+      const bytes = await fs.readFile(candidate);
+      if (digest(bytes) !== ref.version) continue;
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch { /* try next candidate */ }
+  }
+  return null;
+}
 export class Files {
   limits: typeof fileLimits;
   constructor(public root: string, public projectId: string, limits: Partial<typeof fileLimits> = {}, public validators: DeclarationValidator[] = [], private paths?: FilePaths) { this.limits = { ...fileLimits, ...limits }; }

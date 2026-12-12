@@ -5,7 +5,7 @@ import { createWriteStream, type WriteStream } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { atomicJson, confined, digest, now, readJson, requireThat, stateDirectory, timelineLabel, type TimelineEvent } from '@rho-workspace/plugin-contracts';
+import { atomicJson, canonical, confined, digest, now, readJson, requireThat, stateDirectory, timelineLabel, type TimelineEvent } from '@rho-workspace/plugin-contracts';
 import { ownGroup, signalGroup } from './process-group.js';
 import { operationContracts } from './operations.js';
 import { operationPresentation, presentation } from './presentation.js';
@@ -13,7 +13,22 @@ import type { commandStates } from './contract.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 export type CommandState = typeof commandStates[number];
-export { TerminalHost, terminalLimits, commandLimits, type CommandScreen, type TerminalCommand, type TerminalCommandState, type TerminalLimits, type TerminalRecord } from './terminal.js';
+export { TerminalHost, terminalLimits, commandLimits, readTerminalCommandsCold, type CommandScreen, type TerminalCommand, type TerminalCommandState, type TerminalLimits, type TerminalRecord } from './terminal.js';
+export interface ConsoleRunReceipt {
+  by: string;
+  changeId: string;
+  requestDigest: string;
+  commandId: string;
+  cwd: string;
+  startedAt: string;
+  endedAt: string | null;
+  state: CommandState;
+  exit: { code: number | null; signal: string | null } | null;
+  pid: number | null;
+  bytes: number;
+  stop: { requestedAt: string; by: string } | null;
+  problem: string | null;
+}
 export interface ConsoleRecord {
   commandId: string; changeId: string; command: string; cwd: string; by: string;
   startedAt: string; endedAt: string | null; state: CommandState;
@@ -26,8 +41,18 @@ export interface ConsoleRecord {
 // once, and each keeps its first maxOutputBytes of output and its last tailBytes; a page read
 // returns at most maxReadBytes. Past a limit the command is refused or its middle output is
 // counted, never silently dropped.
-export const consoleLimits = { maxRecords: 200, maxRunning: 4, maxOutputBytes: 1024 * 1024, tailBytes: 64 * 1024, maxReadBytes: 64 * 1024, stopGraceMs: 3000 };
+export const consoleLimits = { maxRecords: 200, maxReceipts: 2048, maxRunning: 4, maxOutputBytes: 1024 * 1024, tailBytes: 64 * 1024, maxReadBytes: 64 * 1024, stopGraceMs: 3000 };
 export type ConsoleLimits = typeof consoleLimits;
+
+const consoleRequestDigest = (command: string, cwd: string) => digest(canonical({ command, cwd }));
+
+// Cold, zero-wakeup, zero-mutation read of retained Console commands in chronological order.
+export async function readConsoleCommandsCold(projectRoot: string): Promise<ConsoleRecord[]> {
+  const resolved = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+  const file = path.join(resolved, '.rho', 'plugins', 'console', 'commands.json');
+  const raw = await readJson<ConsoleRecord[] | null>(file, null);
+  return Array.isArray(raw) ? raw.map(r => ({ ...r })) : [];
+}
 
 interface Running { child: ChildProcess; out: WriteStream; record: ConsoleRecord; tail: Buffer[]; tailSize: number; stopTimer?: NodeJS.Timeout }
 
@@ -39,20 +64,50 @@ interface Running { child: ChildProcess; out: WriteStream; record: ConsoleRecord
 // window, and ends with Rho, while the programs it started keep running.
 export class ConsoleRunner {
   private records: ConsoleRecord[] | null = null;
+  private receipts: ConsoleRunReceipt[] = [];
   private running = new Map<string, Running>();
   private writing: Promise<void> = Promise.resolve();
   constructor(private root: string, private options: { limits?: Partial<ConsoleLimits>; shell?: string; onChange?: () => void } = {}) {}
   private get limits(): ConsoleLimits { return { ...consoleLimits, ...this.options.limits }; }
   private async folder() { return stateDirectory(this.root, '.rho/plugins/console'); }
+  private upsertReceipt(record: ConsoleRecord, requestDigest?: string) {
+    const existing = this.receipts.find(r => r.changeId === record.changeId && r.by === record.by);
+    const next: ConsoleRunReceipt = {
+      by: record.by,
+      changeId: record.changeId,
+      requestDigest: requestDigest ?? existing?.requestDigest ?? consoleRequestDigest(record.command, record.cwd),
+      commandId: record.commandId,
+      cwd: record.cwd,
+      startedAt: record.startedAt,
+      endedAt: record.endedAt,
+      state: record.state,
+      exit: record.exit ? { ...record.exit } : null,
+      pid: record.pid,
+      bytes: record.bytes,
+      stop: record.stop ? { ...record.stop } : null,
+      problem: record.problem,
+    };
+    if (existing) Object.assign(existing, next);
+    else this.receipts.push(next);
+    const maxReceipts = Math.max(this.limits.maxReceipts, this.limits.maxRecords);
+    while (this.receipts.length > maxReceipts) {
+      const idx = this.receipts.findIndex(r => r.state !== 'running' && r.state !== 'continuing' && !(this.records ?? []).some(c => c.commandId === r.commandId));
+      if (idx < 0) break;
+      this.receipts.splice(idx, 1);
+    }
+  }
   private async load() {
     if (this.records) return this.records;
-    const records = await readJson<ConsoleRecord[]>(path.join(await this.folder(), 'commands.json'), []);
+    const folder = await this.folder();
+    const records = await readJson<ConsoleRecord[]>(path.join(folder, 'commands.json'), []);
+    this.receipts = await readJson<ConsoleRunReceipt[]>(path.join(folder, 'receipts.json'), []);
     let changed = false;
     for (const r of records) if (r.state === 'running' && !this.running.has(r.commandId)) {
       // Rho was not here when it ended, or it is still going on without Rho reading its output.
       const alive = r.pid !== null && (() => { try { process.kill(r.pid!, 0); return true; } catch { return false; } })();
       r.state = alive ? 'continuing' : 'unknown';
       r.problem = alive ? 'It was running when Rho closed and is still running; its later output is not kept.' : 'Rho closed while it ran; how it ended was not observed.';
+      this.upsertReceipt(r);
       changed = true;
     }
     this.records = records;
@@ -60,7 +115,11 @@ export class ConsoleRunner {
     return records;
   }
   private save() {
-    this.writing = this.writing.then(async () => atomicJson(path.join(await this.folder(), 'commands.json'), this.records ?? []));
+    this.writing = this.writing.then(async () => {
+      const folder = await this.folder();
+      await atomicJson(path.join(folder, 'commands.json'), this.records ?? []);
+      if (this.receipts.length) await atomicJson(path.join(folder, 'receipts.json'), this.receipts);
+    });
     return this.writing;
   }
   private changed() { this.options.onChange?.(); }
@@ -69,6 +128,14 @@ export class ConsoleRunner {
     if (process.platform === 'win32') return this.options.shell ?? process.env.ComSpec ?? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
     const chosen = this.options.shell ?? process.env.SHELL ?? '/bin/sh';
     return path.isAbsolute(chosen) ? chosen : '/bin/sh';
+  }
+
+  async retainedCommands(): Promise<ConsoleRecord[]> {
+    const records = await this.load();
+    return records.map(r => {
+      const run = this.running.get(r.commandId);
+      return run ? { ...r, bytes: run.record.bytes, kept: run.record.kept, cut: run.record.cut } : { ...r };
+    });
   }
 
   async list(limit = 50) {
@@ -91,25 +158,49 @@ export class ConsoleRunner {
 
   async run(input: { command: string; cwd?: string; changeId: string; by: string }) {
     const records = await this.load();
+    const cwd = input.cwd ?? '';
+    const reqDigest = consoleRequestDigest(input.command, cwd);
     const known = records.find(r => r.changeId === input.changeId && r.by === input.by);
     if (known) {
-      requireThat(known.command === input.command && known.cwd === (input.cwd ?? ''), 'conflict', 'This change identity already names a different command.');
+      requireThat(known.command === input.command && known.cwd === cwd, 'conflict', 'This change identity already names a different command.');
       return { ...known };
+    }
+    const receipt = this.receipts.find(r => r.changeId === input.changeId && r.by === input.by);
+    if (receipt) {
+      requireThat(receipt.requestDigest === reqDigest, 'conflict', 'This change identity already names a different command.');
+      return {
+        commandId: receipt.commandId,
+        changeId: receipt.changeId,
+        command: input.command,
+        cwd: receipt.cwd,
+        by: receipt.by,
+        startedAt: receipt.startedAt,
+        endedAt: receipt.endedAt,
+        state: receipt.state,
+        exit: receipt.exit ? { ...receipt.exit } : null,
+        pid: receipt.pid,
+        bytes: receipt.bytes,
+        kept: 0,
+        cut: receipt.bytes > 0,
+        stop: receipt.stop ? { ...receipt.stop } : null,
+        problem: receipt.problem,
+      };
     }
     requireThat(input.command.trim().length > 0 && input.command.length <= 4096, 'invalid', 'Type a command of at most 4096 characters.');
     requireThat(this.running.size < this.limits.maxRunning, 'limit', `At most ${this.limits.maxRunning === 1 ? 'one command runs' : this.limits.maxRunning + ' commands run'} at once. Stop one or wait for it to end.`, { limit: 'maxRunning', maximum: this.limits.maxRunning });
-    const cwd = input.cwd ?? '';
     const folder = cwd ? await confined(this.root, cwd) : await fs.realpath(this.root);
     requireThat((await fs.stat(folder)).isDirectory(), 'invalid', 'Run a command in a folder of this project.');
-    // The oldest finished records make room; a running one is never forgotten.
+    // The oldest finished records make room; request identity receipts survive record eviction.
     while (records.length >= this.limits.maxRecords) {
       const index = records.findIndex(r => r.state !== 'running' && r.state !== 'continuing');
       requireThat(index >= 0, 'limit', 'The console record is full of running commands.', { limit: 'maxRecords' });
       const [old] = records.splice(index, 1);
+      this.upsertReceipt(old!);
       await fs.rm(path.join(await this.folder(), old!.commandId + '.log'), { force: true });
     }
     const record: ConsoleRecord = { commandId: 'c-' + randomBytes(8).toString('hex'), changeId: input.changeId, command: input.command, cwd, by: input.by, startedAt: now(), endedAt: null, state: 'running', exit: null, pid: null, bytes: 0, kept: 0, cut: false, stop: null, problem: null };
     records.push(record);
+    this.upsertReceipt(record, reqDigest);
     const log = path.join(await this.folder(), record.commandId + '.log');
     const out = createWriteStream(log, { flags: 'wx', mode: 0o600 });
     const shell = this.shell(), name = path.basename(shell).toLowerCase().replace(/\.exe$/, ''), login = name === 'zsh' || name === 'bash';
@@ -120,6 +211,7 @@ export class ConsoleRunner {
       child = spawn(shell, args, { cwd: folder, ...ownGroup, windowsVerbatimArguments: cmd, stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
     } catch (error) {
       record.state = 'not-started'; record.endedAt = now(); record.problem = error instanceof Error ? error.message : 'The command could not be started.';
+      this.upsertReceipt(record);
       out.end(); await this.save(); this.changed(); return { ...record };
     }
     record.pid = child.pid ?? null;
@@ -148,6 +240,7 @@ export class ConsoleRunner {
       out.end();
       record.endedAt = now(); record.exit = { code, signal };
       record.state = record.stop ? 'stopped' : record.pid === null ? 'not-started' : 'exited';
+      this.upsertReceipt(record);
       this.running.delete(record.commandId);
       void this.save().then(() => this.changed());
     });

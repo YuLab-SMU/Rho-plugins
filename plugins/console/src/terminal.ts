@@ -11,7 +11,7 @@ import headless from '@xterm/headless';
 import { signalGroup } from './process-group.js';
 import { markedShell, shellMarks } from './shell-marks.js';
 import { CommandLog, commandLimits, type Tracking } from './terminal-commands.js';
-export { commandLimits, type CommandScreen, type TerminalCommand, type TerminalCommandState } from './terminal-commands.js';
+export { commandLimits, readTerminalCommandsCold, type CommandScreen, type TerminalCommand, type TerminalCommandState } from './terminal-commands.js';
 
 // A terminal is a shell on a pseudo-terminal, in the project folder: what a terminal window gives
 // the person, drawn by the page. The person and an Agent may both use it; who opened it and who
@@ -447,6 +447,7 @@ export class TerminalHost {
   // The commands run in the project's terminals, the newest first, from every terminal and every
   // run of Rho that kept them; and what one printed.
   commandList(limit = 50, offset = 0) { return this.log.list(limit, offset); }
+  retainedCommands() { return this.log.retained(); }
   commandOutput(commandId: string, offset?: number, maxChars?: number) { return this.log.output(commandId, offset, maxChars); }
 
   // Closing hangs up the shell, as closing a terminal window does, and forgets the terminal.

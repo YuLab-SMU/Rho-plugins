@@ -126,6 +126,11 @@ export class CommandLog {
   private async outputs() { const dir = path.join(await this.folder(), 'terminal-output'); await fs.mkdir(dir, { recursive: true, mode: 0o700 }); return dir; }
   private outputFile = async (commandId: string) => path.join(await this.outputs(), commandId + '.json');
 
+  // All retained terminal commands in chronological order (up to maxCommands), without display paging.
+  async retained(): Promise<TerminalCommand[]> {
+    return (await this.load()).map(c => ({ ...c, by: [...c.by] }));
+  }
+
   // The newest first, from `offset` on.
   async list(limit = 50, offset = 0) {
     const limits = this.limits();
@@ -409,4 +414,21 @@ export class CommandLog {
       if (marker) tracking.continued = { marker, col: b.cursorX, seq: tracking.seq ?? 0 };
     }
   }
+}
+
+// Cold, zero-wakeup, zero-mutation read of retained terminal commands in chronological order.
+export async function readTerminalCommandsCold(projectRoot: string): Promise<TerminalCommand[]> {
+  const resolved = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+  const file = path.join(resolved, '.rho', 'plugins', 'console', 'terminal-commands.json');
+  const raw = await readJson<TerminalCommand[] | null>(file, null);
+  if (!Array.isArray(raw)) return [];
+  return raw.map(c => ({
+    ...c,
+    by: Array.isArray(c.by) ? [...c.by] : [],
+    enteredBy: c.enteredBy ?? (Array.isArray(c.by) ? c.by.at(-1) ?? '' : ''),
+    outputBytes: c.outputBytes ?? bytes(c.output ?? ''),
+    stored: c.stored ?? false,
+    storedBytes: c.storedBytes ?? 0,
+    screens: c.screens ?? 0,
+  }));
 }
