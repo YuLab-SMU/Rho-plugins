@@ -498,6 +498,17 @@ export async function readKernelSnapshotCold(projectRoot: string, limit = 200, c
   };
 }
 
+// Cold read-only view of configured remote compute places without allocating a KernelHost.
+export async function readKernelPlacesCold(projectRoot: string): Promise<Places> {
+  const folder = path.join(projectRoot, '.rho/plugins/kernel');
+  const state = await readJson<Partial<Places>>(path.join(folder, 'places.json'), {});
+  return {
+    places: (state.places ?? []).map(p => ({ ...p, via: p.via ?? 'ssh' })),
+    use: { r: state.use?.r ?? 'local', python: state.use?.python ?? 'local' },
+    copies: state.copies ?? [],
+  };
+}
+
 // Orderly stop of a detached local kernel supervisor identified by its lease file:
 // prefers authenticated socket `stop`, falls back to signaling supervisor + runner group,
 // and cleans up the lease file and Unix socket once exited.

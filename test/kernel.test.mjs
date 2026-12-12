@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { KernelHost, kernelLimits, inspectKernelLeases, stopDetachedKernelLease, readKernelHistory, readKernelSnapshotCold } from '@rho-workspace/plugin-kernel';
+import { KernelHost, kernelLimits, inspectKernelLeases, stopDetachedKernelLease, readKernelHistory, readKernelSnapshotCold, readKernelPlacesCold } from '@rho-workspace/plugin-kernel';
 
 const rscript = process.env.RHO_RSCRIPT ?? 'Rscript';
 async function project() { return fs.mkdtemp(path.join(tmpdir(), 'rho-kernel-')); }
@@ -1262,4 +1262,32 @@ test('with keepSessions, queued cells never execute on passive kernel.read after
   assert.equal(await fs.access(path.join(root, 'second.txt')).then(() => true, () => false), false, 'kernel.read must never dispatch queued cells');
   const queuedAfter = (await second.read(1, queued.cell.cellId)).cells[0];
   assert.equal(queuedAfter.state, 'not-run');
+});
+
+test('readKernelPlacesCold reads configured remote places without creating state or starting a kernel', async () => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'rho-kernel-places-cold-'));
+  try {
+    const empty = await readKernelPlacesCold(root);
+    assert.deepEqual(empty, { places: [], use: { r: 'local', python: 'local' }, copies: [] });
+    assert.equal(await fs.access(path.join(root, '.rho')).then(() => true, () => false), false, 'cold read must not create .rho');
+
+    const kernelDir = path.join(root, '.rho', 'plugins', 'kernel');
+    await fs.mkdir(kernelDir, { recursive: true });
+    await fs.writeFile(path.join(kernelDir, 'places.json'), JSON.stringify({
+      places: [
+        { placeId: 'hpc', label: 'Cluster GPU', destination: 'gpu-node', folder: '/scratch/proj', addedAt: '2026-01-01T00:00:00.000Z' },
+        { placeId: 'lab', label: 'Lab Box', via: 'serverctl', destination: 'lab-01', folder: '~/work/p1', addedAt: '2026-01-01T00:00:00.000Z' },
+      ],
+      use: { r: 'hpc', python: 'local' },
+      copies: [],
+    }));
+
+    const loaded = await readKernelPlacesCold(root);
+    assert.equal(loaded.places.length, 2);
+    assert.equal(loaded.places[0].via, 'ssh');
+    assert.equal(loaded.places[1].via, 'serverctl');
+    assert.deepEqual(loaded.use, { r: 'hpc', python: 'local' });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
