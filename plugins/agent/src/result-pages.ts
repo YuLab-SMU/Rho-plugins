@@ -137,8 +137,19 @@ export class ResultPages {
     requireThat(digest(JSON.stringify(record)) === input.ref, 'condition', 'Retained response integrity changed.');
     if (input.release) { await fs.unlink(file); return { released: input.ref }; }
     await this.authorize(record.operation);
-    const pointer = input.path ?? '', offset = input.offset ?? 0, limit = input.limit ?? 20, maxBytes = input.maxBytes ?? 16384;
-    requireThat(pointer === '' || pointer.startsWith('/'), 'invalid', 'Select a JSON pointer beginning with /.');
+    const rawPointer = input.path ?? '', offset = input.offset ?? 0, limit = input.limit ?? 20, maxBytes = input.maxBytes ?? 16384;
+    requireThat(rawPointer === '' || rawPointer.startsWith('/'), 'invalid', 'Select a JSON pointer beginning with /.');
+    let pointer = rawPointer;
+    if (pointer !== '' && record.result && typeof record.result === 'object' && !Array.isArray(record.result)) {
+      const firstRaw = pointer.slice(1).split('/')[0]!;
+      if (!/~(?![01])/.test(firstRaw)) {
+        const firstKey = firstRaw.replaceAll('~1', '/').replaceAll('~0', '~');
+        const innerVal = record.result.value;
+        if (!Object.hasOwn(record.result, firstKey) && innerVal && typeof innerVal === 'object' && !Array.isArray(innerVal) && Object.hasOwn(innerVal, firstKey)) {
+          pointer = '/value' + pointer;
+        }
+      }
+    }
     let value = record.result;
     for (const part of pointer === '' ? [] : pointer.slice(1).split('/')) {
       requireThat(!/~(?![01])/.test(part), 'invalid', 'Invalid JSON pointer escape.');

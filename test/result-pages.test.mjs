@@ -85,4 +85,9 @@ test('oversized kernel.run replies attach bounded inline preview and missing poi
       && err.details?.type === 'array'
       && err.details?.arrayLength === 2,
   );
+
+  // Top-level pointer omitting `/value` (e.g. `/cell/state`) transparently resolves into `result.value`.
+  const directCellState = await pages.read({ ref: delivered.result.ref, path: '/cell/state' });
+  assert.equal(directCellState.value, 'done');
+  assert.equal(directCellState.path, '/value/cell/state');
 });
