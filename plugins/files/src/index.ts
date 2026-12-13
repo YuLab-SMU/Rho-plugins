@@ -98,19 +98,39 @@ export class Files {
     for (const name of ['snapshots', 'restored']) await walk(await stateDirectory(this.root, '.rho/plugins/' + name));
     return bytes;
   }
+  async preflightRestore(items: ReadonlyArray<{ id: string; version: string; bytes: number }>) {
+    const registry = await this.list();
+    const known = new Set(registry.map(r => r.id));
+    let newCount = 0, newBytes = 0;
+    for (const item of items) {
+      requireThat(item.bytes <= this.limits.maxFileBytes, 'limit', 'Restored resource exceeds the file byte limit.', { limit: 'maxFileBytes' });
+      if (known.has(item.id)) continue;
+      known.add(item.id);
+      newCount++;
+      newBytes += item.bytes;
+    }
+    requireThat(registry.length + newCount <= this.limits.maxResources && await this.storedBytes() + newBytes <= this.limits.maxArtifactBytes, 'limit', 'Restored resources exhaust the artifact budget.', { limit: 'maxArtifactBytes' });
+  }
   async restore(metadata: Resource, data: Uint8Array) {
     requireThat(/^[a-f0-9]{64}$/.test(metadata.id) && digest(data) === metadata.version && metadata.bytes === data.length, 'condition', 'Restored resource identity or bytes failed verification.');
     requireThat(data.length <= this.limits.maxFileBytes, 'limit', 'Restored resource exceeds the file byte limit.', { limit: 'maxFileBytes' });
     const registry = await this.list();
     const existing = registry.find(r => r.id === metadata.id);
     if (existing) return { resource: { id: existing.id, version: existing.version }, state: existing.version === metadata.version ? 'available' : 'conflict' };
-    requireThat(registry.length < this.limits.maxResources && await this.storedBytes() + data.length <= this.limits.maxArtifactBytes, 'limit', 'Restored resources exhaust the artifact budget.', { limit: 'maxArtifactBytes' });
     const directory = await stateDirectory(this.root, '.rho/plugins/restored/' + metadata.id);
     const target = path.join(directory, metadata.version);
-    await atomicBytes(target, data);
+    const alreadyOnDisk = await fs.readFile(target).then(b => b.length === data.length && digest(b) === metadata.version, () => false);
+    const deltaBytes = alreadyOnDisk ? 0 : data.length;
+    requireThat(registry.length < this.limits.maxResources && await this.storedBytes() + deltaBytes <= this.limits.maxArtifactBytes, 'limit', 'Restored resources exhaust the artifact budget.', { limit: 'maxArtifactBytes' });
+    if (!alreadyOnDisk) await atomicBytes(target, data);
     const relative = path.relative(this.root, target).split(path.sep).join('/');
     const r: Resource = { ...metadata, path: relative, storage: relative, projectId: this.projectId, provenance: { ...metadata.provenance, restoredFrom: { projectId: metadata.projectId, path: metadata.path } } };
-    await atomicJson(await this.registryFile(), [...registry, r]);
+    try {
+      await atomicJson(await this.registryFile(), [...registry, r]);
+    } catch (e) {
+      if (!alreadyOnDisk) await fs.rm(target, { force: true }).catch(() => {});
+      throw e;
+    }
     return { resource: { id: r.id, version: r.version }, state: 'available' };
   }
   async resolve(ref: ResourceRef) {

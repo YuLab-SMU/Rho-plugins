@@ -218,5 +218,45 @@ test('sticky notes v2: draftless text, read receipts, handoff/resolve, extended 
     assert.equal(coldThread.annotationId, tableSummary.annotationId);
     assert.equal(coldThread.resource?.version, tableSummary.resource?.version);
     assert.ok(coldThread.messages.length >= 1);
+
+    // 4. Format-3 restore round-trip validates update-bumped versions, column table, figure & media anchors.
+    const savedAll = await annotations.state();
+    const targetDir = await fs.mkdtemp(path.join(tmpdir(), 'rho-ann-restore-'));
+    try {
+      const targetAnn = new Annotations(targetDir, {});
+      const prepared = await targetAnn.prepareRestore(savedAll);
+      assert.equal(prepared.report.length, savedAll.length);
+      assert.ok(prepared.report.every(r => r.state === 'available'));
+      await targetAnn.commitRestore(prepared);
+      assert.equal((await targetAnn.state()).length, savedAll.length);
+    } finally {
+      await fs.rm(targetDir, { recursive: true, force: true });
+    }
+
+    // 5. Reassigning a handed-off thread (epoch >= 2) enforces mandatory handoffEpoch for agent:* replies.
+    const reopened = await annotations.update({
+      annotationId: 'note-rows-1',
+      expectedVersion: resolved.version,
+      changeId: 'u3-reopen',
+      status: 'open',
+    }, 'browser:local');
+    assert.equal(reopened.handoff?.epoch, 2);
+    await assert.rejects(
+      annotations.reply({
+        annotationId: 'note-rows-1',
+        expectedVersion: reopened.version,
+        changeId: 'r-agent-no-epoch',
+        text: 'Bypass attempt without handoffEpoch',
+      }, 'agent:claude'),
+      e => e.kind === 'stale' && e.details?.reason === 'stale_handoff_epoch' && e.details?.currentHandoffEpoch === 2,
+    );
+    const fencedReply = await annotations.reply({
+      annotationId: 'note-rows-1',
+      expectedVersion: reopened.version,
+      handoffEpoch: 2,
+      changeId: 'r-agent-with-epoch',
+      text: 'Verified with epoch 2.',
+    }, 'agent:claude');
+    assert.equal(fencedReply.messages.length, 3);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });

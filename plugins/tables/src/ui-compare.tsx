@@ -1,19 +1,92 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 type Ref = { id: string; version: string };
 interface Client {
   call(method: string, input: any): Promise<any>;
 }
+
+const compareStyles = `
+.rho-comparison{padding:14px 16px;font:13px/1.5 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);color:var(--color-ink,#202927);background:var(--color-surface,#fff);height:100%;overflow:auto;box-sizing:border-box}
+.rho-comparison-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px}
+.rho-comparison-head h3{margin:0;font-size:15px;font-weight:650}
+.rho-comparison-meta{margin:0 0 10px;color:var(--color-muted,#596560);font-size:12.5px;display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.rho-comparison-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin:0 0 10px;font-size:12.5px}
+.rho-comparison-controls label{display:inline-flex;flex-direction:row;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;width:auto}
+.rho-comparison-controls input[type=checkbox]{width:auto;height:auto;min-width:0;margin:0;padding:0;flex:none;accent-color:var(--color-accent,#1e6b52)}
+.rho-comparison-controls select{width:auto;flex:none;font:inherit;padding:2px 6px;border-radius:5px;border:1px solid var(--color-control-border,#cfd6d2);background:var(--color-surface,#fff);color:var(--color-ink,#202927)}
+.rho-comparison-btn{border:1px solid var(--color-control-border,#cfd6d2);border-radius:6px;background:var(--color-surface,#fff);color:var(--color-ink,#202927);font:500 12px/1.3 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);padding:4px 10px;cursor:pointer}
+.rho-comparison-btn:hover{background:var(--color-hover,#eef2ef)}
+.rho-comparison-btn:disabled{opacity:.45;cursor:default}
+.rho-comparison .review-fields{display:flex;flex-wrap:wrap;gap:6px 12px;margin:8px 0}
+.rho-comparison .review-table-scroll{overflow:auto;border:1px solid var(--color-hairline,#e1e6e3);border-radius:8px;margin:8px 0}
+.rho-comparison table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
+.rho-comparison th,.rho-comparison td{padding:6px 10px;border-bottom:1px solid var(--color-divider,#edf0ee);border-right:1px solid var(--color-divider,#edf0ee);text-align:left;white-space:nowrap}
+.rho-comparison thead th{background:var(--color-well,#f3f5f5);font-weight:600;color:var(--color-muted,#596560)}
+.rho-comparison tbody tr[data-changed="true"]{background:color-mix(in srgb,var(--color-warn,#d97706) 9%,transparent)}
+.rho-comparison tbody tr[data-changed="true"] td.rho-diff-delta{font-weight:650;color:var(--color-warn-ink,var(--color-warn,#92400e))}
+.rho-comparison .rho-diff-badge{display:inline-block;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:600}
+.rho-comparison .rho-diff-badge.changed{background:color-mix(in srgb,var(--color-warn,#d97706) 16%,transparent);color:var(--color-warn-ink,var(--color-warn,#92400e))}
+.rho-comparison .rho-diff-badge.added{background:color-mix(in srgb,var(--color-accent,#1e6b52) 15%,transparent);color:var(--color-accent-strong,#164e3c)}
+.rho-comparison .rho-diff-badge.removed{background:color-mix(in srgb,var(--color-failed,#b91c1c) 15%,transparent);color:var(--color-failed,#b91c1c)}
+.rho-comparison .rho-diff-badge.same{color:var(--color-muted,#596560)}
+`;
+let compareStylesInjected = false;
+function ensureCompareStyles() {
+  if (compareStylesInjected || typeof document === 'undefined') return;
+  compareStylesInjected = true;
+  const style = document.createElement('style');
+  style.dataset.owner = 'rho-plugins.tables.compare';
+  style.textContent = compareStyles;
+  document.head.append(style);
+}
+
+const LEXICAL_PREVIEW_LIMIT = 500;
+function parseFiniteNumber(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  if (!trimmed || /^(na|nan|null|inf|-inf)$/i.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+function isUniqueNonEmpty(rows: Record<string, unknown>[], col: string): boolean {
+  if (!rows.length) return false;
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const raw = row[col];
+    if (raw === null || raw === undefined || String(raw).trim() === '') return false;
+    const key = String(raw);
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+function rankKeyColumn(name: string): number {
+  const lower = name.toLowerCase();
+  if (/(^|_)(key|id)$/.test(lower)) return 0;
+  if (/month|date|sample|gene|feature|cell|cluster|name/.test(lower)) return 1;
+  return 2;
+}
+
 export function TableComparison({
   client,
   projectId,
   left,
-  right
+  right,
+  autoRun = false,
+  leftLabel,
+  rightLabel,
+  onClose,
 }: {
   client: Client;
   projectId: string;
   left: Ref;
   right: Ref;
+  autoRun?: boolean;
+  leftLabel?: string;
+  rightLabel?: string;
+  onClose?: () => void;
 }) {
+  ensureCompareStyles();
   const [a, setA] = useState<any>(null),
     [b, setB] = useState<any>(null),
     [fields, setFields] = useState<string[]>([]),
@@ -21,42 +94,93 @@ export function TableComparison({
     [page, setPage] = useState<any>(null),
     [error, setError] = useState(''),
     [ref, setRef] = useState<Ref | null>(null),
-    [offset, setOffset] = useState(0);
+    [offset, setOffset] = useState(0),
+    [changedOnly, setChangedOnly] = useState(true),
+    [lexicalKey, setLexicalKey] = useState<string>('');
+
+  const declaredKeyed = Boolean(a?.entityKey && b?.entityKey);
+
   useEffect(() => {
     let active = true;
     setPage(null);
     setRef(null);
     setError('');
+    setLexicalKey('');
     Promise.all([
       client.call('data.page', {
         projectId,
         resource: left,
         offset: 0,
-        limit: 1
+        limit: LEXICAL_PREVIEW_LIMIT
       }),
       client.call('data.page', {
         projectId,
         resource: right,
         offset: 0,
-        limit: 1
+        limit: LEXICAL_PREVIEW_LIMIT
       })
     ]).then(
-      ([x, y]) => {
-        if (active) {
-          setA(x);
-          setB(y);
-          setFields(
-            x.columns
-              .filter(
-                (c: any) =>
-                  c.type === 'number' &&
-                  y.columns.some(
-                    (d: any) => d.name === c.name && d.type === 'number'
-                  )
-              )
-              .slice(0, 16)
-              .map((c: any) => c.name)
-          );
+      async ([x, y]) => {
+        if (!active) return;
+        setA(x);
+        setB(y);
+        if (x.entityKey && y.entityKey) {
+          const numeric = x.columns
+            .filter(
+              (c: any) =>
+                c.type === 'number' &&
+                y.columns.some(
+                  (d: any) => d.name === c.name && d.type === 'number'
+                )
+            )
+            .slice(0, 16)
+            .map((c: any) => c.name);
+          setFields(numeric);
+          if (autoRun && numeric.length > 0) {
+            try {
+              const r = await client.call('data.compare', {
+                projectId,
+                left,
+                right,
+                options: {
+                  leftKey: x.entityKey,
+                  rightKey: y.entityKey,
+                  leftNamespace: x.namespace,
+                  rightNamespace: y.namespace,
+                  mapping: 'equal-string',
+                  join: 'full',
+                  fields: numeric.map((name: string) => ({ leftField: name, rightField: name }))
+                }
+              });
+              if (!active) return;
+              const captured = { id: r.id, version: r.version };
+              setRef(captured);
+              setApplied([...numeric]);
+              setOffset(0);
+              const diffPage = await client.call('data.page', {
+                projectId,
+                resource: captured,
+                offset: 0,
+                limit: 100
+              });
+              if (active) setPage(diffPage);
+            } catch (e: any) {
+              if (active) setError(e?.message ?? 'Comparison could not be computed.');
+            }
+          }
+        } else {
+          // Lexical CSV fallback (undeclared entityKey): discover shared unique key columns.
+          const sharedNames: string[] = (x.columns ?? [])
+            .map((c: any) => String(c.name))
+            .filter((name: string) => (y.columns ?? []).some((d: any) => d.name === name));
+          const uniqueKeys = sharedNames
+            .filter(col => isUniqueNonEmpty(x.rows ?? [], col) && isUniqueNonEmpty(y.rows ?? [], col))
+            .sort((c1, c2) => rankKeyColumn(c1) - rankKeyColumn(c2));
+          const chosenKey = uniqueKeys[0] ?? '';
+          setLexicalKey(chosenKey);
+          const compareCols = sharedNames.filter(n => n !== chosenKey).slice(0, 16);
+          setFields(compareCols);
+          setApplied(compareCols);
         }
       },
       (e) => active && setError(e.message)
@@ -64,7 +188,67 @@ export function TableComparison({
     return () => {
       active = false;
     };
-  }, [left.id, left.version, right.id, right.version]);
+  }, [client, projectId, left.id, left.version, right.id, right.version, autoRun]);
+
+  const lexicalCandidates = useMemo(() => {
+    if (!a || !b || declaredKeyed) return [] as string[];
+    const shared: string[] = (a.columns ?? [])
+      .map((c: any) => String(c.name))
+      .filter((name: string) => (b.columns ?? []).some((d: any) => d.name === name));
+    return shared
+      .filter(col => isUniqueNonEmpty(a.rows ?? [], col) && isUniqueNonEmpty(b.rows ?? [], col))
+      .sort((c1, c2) => rankKeyColumn(c1) - rankKeyColumn(c2));
+  }, [a, b, declaredKeyed]);
+
+  const lexicalDiff = useMemo(() => {
+    if (!a || !b || declaredKeyed || !lexicalKey) return null;
+    const cols = fields.filter(f => f !== lexicalKey);
+    const leftMap = new Map<string, Record<string, unknown>>();
+    const rightMap = new Map<string, Record<string, unknown>>();
+    const order: string[] = [];
+    for (const row of (a.rows ?? []) as Record<string, unknown>[]) {
+      const k = String(row[lexicalKey]);
+      leftMap.set(k, row);
+      order.push(k);
+    }
+    for (const row of (b.rows ?? []) as Record<string, unknown>[]) {
+      const k = String(row[lexicalKey]);
+      rightMap.set(k, row);
+      if (!leftMap.has(k)) order.push(k);
+    }
+    let changed = 0, added = 0, removed = 0;
+    const rows = order.map(key => {
+      const l = leftMap.get(key), r = rightMap.get(key);
+      const entry: Record<string, any> = { key, left_present: !!l, right_present: !!r, changed: false };
+      if (!l) { added++; entry.changed = true; }
+      else if (!r) { removed++; entry.changed = true; }
+      cols.forEach((col, i) => {
+        const lv = l ? l[col] : null;
+        const rv = r ? r[col] : null;
+        entry['before_' + i] = lv ?? null;
+        entry['after_' + i] = rv ?? null;
+        const ln = parseFiniteNumber(lv), rn = parseFiniteNumber(rv);
+        if (ln !== null && rn !== null) {
+          const d = rn - ln;
+          entry['delta_' + i] = Math.abs(d) < 1e-12 ? 0 : d;
+          if (Math.abs(d) >= 1e-12) entry.changed = true;
+        } else {
+          const same = String(lv ?? '') === String(rv ?? '');
+          entry['delta_' + i] = same ? null : (l && r ? '≠' : null);
+          if (!same && l && r) entry.changed = true;
+        }
+      });
+      if (l && r && entry.changed) changed++;
+      return entry;
+    });
+    return {
+      cols,
+      rows,
+      coverage: { changed, added, removed, total: rows.length },
+      truncated: Boolean(a.more || b.more),
+    };
+  }, [a, b, declaredKeyed, lexicalKey, fields]);
+
   async function compare() {
     setError('');
     try {
@@ -115,147 +299,219 @@ export function TableComparison({
     }
   }
   const fmt = (v: any) =>
-    v === null
+    v === null || v === undefined
       ? 'Missing value'
       : typeof v === 'number' && !Number.isInteger(v)
-        ? v.toPrecision(7)
+        ? Number(v.toPrecision(7)).toString()
         : String(v);
+  const fmtDelta = (v: any) => {
+    if (v === null || v === undefined || v === 0) return '—';
+    if (typeof v === 'number') {
+      const text = Number.isInteger(v) ? String(v) : Number(v.toPrecision(6)).toString();
+      return v > 0 ? `+${text}` : text;
+    }
+    return String(v);
+  };
+
+  const activeRows: any[] = declaredKeyed ? (page?.rows ?? []) : (lexicalDiff?.rows ?? []);
+  const activeCols: string[] = declaredKeyed ? applied : (lexicalDiff?.cols ?? []);
+  const coverage = declaredKeyed ? page?.resource?.coverage : lexicalDiff?.coverage;
+  const hasAnyChange = Boolean(coverage && (coverage.changed > 0 || coverage.added > 0 || coverage.removed > 0));
+  const displayedRows = changedOnly && hasAnyChange ? activeRows.filter(r => r.changed || !r.left_present || !r.right_present) : activeRows;
+  const indexedCols = useMemo(() => {
+    const entries = activeCols.map((name, idx) => {
+      const hasColDiff = activeRows.some(row => {
+        const d = row['delta_' + idx];
+        if (typeof d === 'number') return Math.abs(d) >= 1e-12;
+        return d !== null && d !== undefined && d !== 0 && d !== '';
+      });
+      return { name, idx, hasColDiff };
+    });
+    if (changedOnly && hasAnyChange && entries.some(e => e.hasColDiff)) {
+      return entries.filter(e => e.hasColDiff);
+    }
+    return entries;
+  }, [activeCols, activeRows, changedOnly, hasAnyChange]);
+
   return (
     <section className="rho-comparison" aria-label="Result differences">
-      <h3>What changed</h3>
+      <div className="rho-comparison-head">
+        <h3>What changed</h3>
+        {onClose && (
+          <button type="button" className="rho-comparison-btn" onClick={onClose}>
+            Back to table
+          </button>
+        )}
+      </div>
+      {(leftLabel || rightLabel) && (
+        <p className="rho-comparison-meta">
+          <span><strong>Before:</strong> {leftLabel ?? left.version.slice(0, 8)}</span>
+          <span aria-hidden="true">→</span>
+          <span><strong>After:</strong> {rightLabel ?? right.version.slice(0, 8)}</span>
+        </p>
+      )}
       {error && <p role="alert">{error}</p>}
-      {a && b && (
+      {a && b && declaredKeyed && (
         <details open={!page}>
           <summary>Comparison fields and keys</summary>
-          {!a.entityKey || !b.entityKey ? (
-            <p>
-              Comparison needs declared unique keys and namespaces. Row
-              positions cannot identify observations.
-            </p>
-          ) : (
-            <>
-              <p>
-                Match {a.entityKey} ({a.namespace}) to {b.entityKey} (
-                {b.namespace}) by equal string keys. Include rows from both
-                versions.
-              </p>
-              <div className="review-fields">
-                {a.columns
-                  .filter(
-                    (c: any) =>
-                      c.type === 'number' &&
-                      b.columns.some(
-                        (d: any) => d.name === c.name && d.type === 'number'
-                      )
+          <p>
+            Match {a.entityKey} ({a.namespace}) to {b.entityKey} ({b.namespace}) by equal string keys. Include rows from both versions.
+          </p>
+          <div className="review-fields">
+            {a.columns
+              .filter(
+                (c: any) =>
+                  c.type === 'number' &&
+                  b.columns.some(
+                    (d: any) => d.name === c.name && d.type === 'number'
                   )
-                  .map((c: any) => (
-                    <label key={c.name}>
-                      <input
-                        type="checkbox"
-                        checked={fields.includes(c.name)}
-                        onChange={() =>
-                          setFields((v) =>
-                            v.includes(c.name)
-                              ? v.filter((n) => n !== c.name)
-                              : [...v, c.name].slice(0, 16)
-                          )
-                        }
-                      />
-                      {c.name}
-                    </label>
-                  ))}
-              </div>
-              <button disabled={!fields.length} onClick={() => void compare()}>
-                Compare selected fields
-              </button>
-            </>
-          )}
+              )
+              .map((c: any) => (
+                <label key={c.name}>
+                  <input
+                    type="checkbox"
+                    checked={fields.includes(c.name)}
+                    onChange={() =>
+                      setFields((v) =>
+                        v.includes(c.name)
+                          ? v.filter((n) => n !== c.name)
+                          : [...v, c.name].slice(0, 16)
+                      )
+                    }
+                  />
+                  {c.name}
+                </label>
+              ))}
+          </div>
+          <button type="button" className="rho-comparison-btn" disabled={!fields.length} onClick={() => void compare()}>
+            Compare selected fields
+          </button>
         </details>
       )}
-      {page && (
-        <>
+      {a && b && !declaredKeyed && (
+        lexicalCandidates.length === 0 ? (
           <p>
-            {page.resource.coverage.changed} changed rows ·{' '}
-            {page.resource.coverage.added} added ·{' '}
-            {page.resource.coverage.removed} removed
+            Comparison needs a shared column with unique values in both tables. Row positions cannot identify observations.
           </p>
+        ) : (
+          <div className="rho-comparison-controls">
+            <label>
+              Match key column
+              <select
+                aria-label="Match key column"
+                value={lexicalKey}
+                onChange={e => {
+                  const nextKey = e.target.value;
+                  setLexicalKey(nextKey);
+                  const sharedNames: string[] = (a.columns ?? [])
+                    .map((c: any) => String(c.name))
+                    .filter((name: string) => name !== nextKey && (b.columns ?? []).some((d: any) => d.name === name));
+                  setFields(sharedNames.slice(0, 16));
+                }}
+              >
+                {lexicalCandidates.map(col => <option key={col} value={col}>{col}</option>)}
+              </select>
+            </label>
+            <span className="rho-comparison-meta" style={{ margin: 0 }}>
+              Lexical CSV preview{lexicalDiff?.truncated ? ` (first ${LEXICAL_PREVIEW_LIMIT} rows)` : ''}
+            </span>
+          </div>
+        )
+      )}
+      {coverage && activeCols.length > 0 && (
+        <>
+          <div className="rho-comparison-controls">
+            <span>
+              <strong>{coverage.changed}</strong> changed · <strong>{coverage.added}</strong> added · <strong>{coverage.removed}</strong> removed
+            </span>
+            {hasAnyChange && (activeRows.length > displayedRows.length || indexedCols.length < activeCols.length || !changedOnly) && (
+              <label>
+                <input type="checkbox" checked={changedOnly} onChange={e => setChangedOnly(e.target.checked)} />
+                <span>Changed only ({displayedRows.length} of {activeRows.length} rows)</span>
+              </label>
+            )}
+          </div>
           <div className="review-table-scroll">
             <table>
               <thead>
                 <tr>
-                  <th>Key</th>
+                  <th>{declaredKeyed ? a.entityKey : lexicalKey}</th>
                   <th>Row</th>
-                  {applied.map((f) => (
-                    <th key={f} colSpan={3}>
-                      {f}
+                  {indexedCols.map((c) => (
+                    <th key={c.name} colSpan={3}>
+                      {c.name}
                     </th>
                   ))}
                 </tr>
                 <tr>
                   <th />
                   <th />
-                  {applied.map((f) => (
-                    <Fragment key={f}>
-                      <th key={f + 'before'}>Before</th>
-                      <th key={f + 'after'}>After</th>
-                      <th key={f + 'delta'}>Change</th>
+                  {indexedCols.map((c) => (
+                    <Fragment key={c.name}>
+                      <th key={c.name + 'before'}>Before</th>
+                      <th key={c.name + 'after'}>After</th>
+                      <th key={c.name + 'delta'}>Change</th>
                     </Fragment>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {page.rows.map((row: any) => (
-                  <tr key={row.key} data-changed={row.changed}>
-                    <th>{row.key}</th>
-                    <td>
-                      {!row.left_present
-                        ? 'Added'
-                        : !row.right_present
-                          ? 'Removed'
-                          : row.changed
-                            ? 'Changed'
-                            : 'Same'}
-                    </td>
-                    {applied.map((f, i) => (
-                      <Fragment key={f}>
-                        <td key={f + 'b'}>
-                          {row.left_present
-                            ? fmt(row['before_' + i])
-                            : 'No row'}
-                        </td>
-                        <td key={f + 'a'}>
-                          {row.right_present
-                            ? fmt(row['after_' + i])
-                            : 'No row'}
-                        </td>
-                        <td key={f + 'd'}>
-                          {row['delta_' + i] === null
-                            ? '—'
-                            : fmt(row['delta_' + i])}
-                        </td>
-                      </Fragment>
-                    ))}
-                  </tr>
-                ))}
+                {displayedRows.map((row: any) => {
+                  const status = !row.left_present
+                    ? 'added'
+                    : !row.right_present
+                      ? 'removed'
+                      : row.changed
+                        ? 'changed'
+                        : 'same';
+                  const statusLabel = status === 'added' ? 'Added' : status === 'removed' ? 'Removed' : status === 'changed' ? 'Changed' : 'Same';
+                  return (
+                    <tr key={row.key} data-changed={String(Boolean(row.changed || !row.left_present || !row.right_present))}>
+                      <th>{row.key}</th>
+                      <td>
+                        <span className={'rho-diff-badge ' + status}>{statusLabel}</span>
+                      </td>
+                      {indexedCols.map((c) => (
+                        <Fragment key={c.name}>
+                          <td key={c.name + 'b'}>
+                            {row.left_present ? fmt(row['before_' + c.idx]) : 'No row'}
+                          </td>
+                          <td key={c.name + 'a'}>
+                            {row.right_present ? fmt(row['after_' + c.idx]) : 'No row'}
+                          </td>
+                          <td key={c.name + 'd'} className="rho-diff-delta">
+                            {fmtDelta(row['delta_' + c.idx])}
+                          </td>
+                        </Fragment>
+                      ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
-          <p>
-            <button
-              disabled={!offset}
-              onClick={() => void move(Math.max(0, offset - 100))}
-            >
-              Previous rows
-            </button>{' '}
-            {offset + 1}–{Math.min(offset + page.rows.length, page.filtered)} of{' '}
-            {page.filtered}{' '}
-            <button
-              disabled={!page.more}
-              onClick={() => void move(page.nextOffset)}
-            >
-              Next rows
-            </button>
-          </p>
+          {declaredKeyed && page && (
+            <p>
+              <button
+                type="button"
+                className="rho-comparison-btn"
+                disabled={!offset}
+                onClick={() => void move(Math.max(0, offset - 100))}
+              >
+                Previous rows
+              </button>{' '}
+              {offset + 1}–{Math.min(offset + page.rows.length, page.filtered)} of{' '}
+              {page.filtered}{' '}
+              <button
+                type="button"
+                className="rho-comparison-btn"
+                disabled={!page.more}
+                onClick={() => void move(page.nextOffset)}
+              >
+                Next rows
+              </button>
+            </p>
+          )}
         </>
       )}
     </section>

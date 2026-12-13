@@ -29,6 +29,9 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
   const [kept, setKept] = useState<{ key: string; reading: Reading } | null>(null);
   const [problem, setProblem] = useState('');
   const [restoring, setRestoring] = useState(false);
+  const [interrupting, setInterrupting] = useState(false);
+  const [busyCell, setBusyCell] = useState<{ cellId: string; number: number; startedAt: string | null } | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [again, setAgain] = useState(0);
   const at = JSON.stringify(path), key = JSON.stringify([at, offset, sort]);
   // A view the shell keeps hidden behind another tab has no width, and reads nothing.
@@ -52,11 +55,34 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
     }, error => { if (live) setProblem(error instanceof Error ? error.message : 'The value could not be read.'); });
     return () => { live = false; };
   }, [key, snapshot.cursor, again, visible]);
+  useEffect(() => {
+    if (reading?.state !== 'busy' || !visible) { setBusyCell(null); return; }
+    let live = true;
+    call(client, 'kernel.read', { projectId, limit: 30 }).then(data => {
+      if (!live) return;
+      const match = data.cells.find(c => (reading.sessionId ? c.sessionId === reading.sessionId : c.language === language && (c.notebook ?? null) === (notebook ?? null)) && c.state === 'running');
+      setBusyCell(match ? { cellId: match.cellId, number: match.number, startedAt: match.startedAt ?? null } : null);
+    }, () => { if (live) setBusyCell(null); });
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => { live = false; clearInterval(timer); };
+  }, [client, projectId, language, notebook, reading?.state, reading?.sessionId, snapshot.cursor, visible]);
   const go = (next: number[]) => { setPath(next); setOffset(0); setSort(null); };
   const shown = kept && JSON.parse(kept.key)[0] === at ? kept.reading : null, object = shown?.object ?? null;
+  const busyCellNum = reading?.runningCell ?? busyCell?.number ?? null;
+  const busyElapsed = busyCell?.startedAt ? Math.max(0, Math.floor((nowMs - Date.parse(busyCell.startedAt)) / 1000)) : null;
+  const busyElapsedLabel = busyElapsed !== null ? ` (${busyElapsed}s)` : '';
+  const interruptBusy = async () => {
+    if (!busyCell || interrupting) return;
+    setInterrupting(true); setProblem('');
+    try { await call(client, 'kernel.interrupt', { projectId, cellId: busyCell.cellId }); setAgain(n => n + 1); }
+    catch (error) { setProblem(error instanceof Error ? error.message : 'The running cell could not be interrupted.'); }
+    finally { setInterrupting(false); }
+  };
   // What the newest reading says when it is not the value itself.
   const note = !reading ? null : reading.state === 'shown' ? (reading.runningCell && object ? `Cell ${reading.runningCell} is running. This is ${object.expression} as it was when the cell started.` : null)
-    : reading.state === 'busy' ? (object ? `A cell is running. This is ${object.expression} as it was after cell ${shown!.afterCell}.` : reading.problem ?? 'A cell is running. The value shows when it ends.')
+    : reading.state === 'busy' ? (object
+      ? `${busyCellNum ? `Cell ${busyCellNum}` : 'A cell'} is running${busyElapsedLabel}. This is ${object.expression} as it was after cell ${shown!.afterCell}.`
+      : busyCellNum ? `Cell ${busyCellNum} is running${busyElapsedLabel}. The value can be read when it ends.` : reading.problem ?? 'A cell is running. The value shows when it ends.')
     : reading.state === 'none' ? `There is no live ${session} session${object ? `; this is ${object.expression} as it was after cell ${shown!.afterCell}, and it is gone now` : ''}. A cell of ${session} starts a new session.`
     : reading.state === 'missing' ? `${reading.problem ?? name + ' is not in the session.'}${object ? ` This is it as it was after cell ${shown!.afterCell}.` : ''}`
     : reading.state === 'ended' ? `The ${session} session ended while the value was read.`
@@ -99,6 +125,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
         {onUse && (reading?.state === 'shown' || reading?.state === 'busy') && <button className="secondary" onClick={() => onUse(object.expression)}>Use in Notebook</button>}</div>}
     </header>}
     {(note || problem) && <p className={'ov-note' + (!problem && (reading?.state === 'busy' || reading?.state === 'shown') ? '' : ' problem')} role="status">{problem || note}
+      {reading?.state === 'busy' && busyCell && <button type="button" className="secondary" disabled={interrupting} onClick={() => void interruptBusy()}>{interrupting ? 'Interrupting…' : 'Interrupt'}</button>}
       {reading?.state === 'none' && <button className="secondary" disabled={restoring} onClick={() => void restore()}>{restoring ? 'Restoring…' : `Restore ${session} session`}</button>}
       {(problem || ['timeout', 'failed', 'ended'].includes(reading?.state ?? '')) && <button className="text-button" onClick={() => setAgain(n => n + 1)}>Read again</button>}</p>}
     {!object ? (!reading && !problem ? <p className="ov-empty">Reading {name}…</p> : null) : <Body object={object} client={client} projectId={projectId} cursor={snapshot.cursor} shell={shell} compactTable={!!toolbar} sort={sort} onSort={column => { setSort(s => s?.column !== column ? { column, descending: false } : !s.descending ? { column, descending: true } : null); setOffset(0); }} onPage={setOffset} onPart={index => go([...path, index])} />}

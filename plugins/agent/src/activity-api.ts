@@ -56,13 +56,13 @@ export async function captureActivityArtifact(root: string, projectId: string, r
   const version = digest(bytes);
   requireThat(expectedDigest === undefined || version === expectedDigest, 'stale', 'This output changed. Refresh the output list before opening its new version.');
   const ext = path.extname(relative).toLowerCase();
-  const mime: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml' };
+  const mime: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.pdf': 'application/pdf' };
   let declaration: Declaration;
   if (ext === '.csv') {
     requireThat(csvDeclaration, 'unavailable', 'The Tables plugin is needed to open this CSV.');
     declaration = csvDeclaration(bytes, relative);
   } else {
-    requireThat(mime[ext], 'unavailable', 'Activity previews support CSV, PNG, JPEG and SVG. Open other formats in a compatible viewer.');
+    requireThat(mime[ext], 'unavailable', 'Activity previews support CSV, PNG, JPEG, SVG and PDF. Open other formats in a compatible viewer.');
     declaration = { path: relative, kind: 'media', format: { mimeType: mime[ext] } };
   }
   files.validateDeclaration(declaration);

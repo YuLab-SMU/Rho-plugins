@@ -5,6 +5,7 @@ import path from 'node:path';
 import { digest } from '../packages/contracts/dist/index.js';
 import { Files } from '../plugins/files/dist/index.js';
 import { Tables, lexicalCsvDeclaration, declarationValidator } from '../plugins/tables/dist/index.js';
+import { declarationValidator as mediaValidator } from '../plugins/media/dist/index.js';
 import { readAgentActivity, activityOutputs, captureActivityArtifact } from '../plugins/agent/dist/activity-api.js';
 
 test('activity projection uses read-only pages and preserves loss without exposing native storage paths', async () => {
@@ -28,7 +29,7 @@ test('observed CSV captures exact bytes through Files and preserves lexical valu
     await fs.mkdir(path.join(root, 'outputs'));
     const source = 'id,value\n001,NA\n002,3.5\n';
     await fs.writeFile(path.join(root, 'outputs/table.csv'), source);
-    const files = new Files(root, 'p', {}, [declarationValidator]);
+    const files = new Files(root, 'p', {}, [declarationValidator, mediaValidator]);
     const outputs = await activityOutputs(root, 'outputs');
     assert.equal(outputs.files[0].producer_confirmed, false);
     const first = await captureActivityArtifact(root, 'p', 'outputs/table.csv', digest(source), files, lexicalCsvDeclaration);
@@ -68,6 +69,10 @@ test('observed CSV captures exact bytes through Files and preserves lexical valu
     await assert.rejects(captureActivityArtifact(root, 'p', 'missing.csv', undefined, files, lexicalCsvDeclaration), /not in the project/);
     await assert.rejects(captureActivityArtifact(root, 'p', '.rho/x.csv', undefined, files, lexicalCsvDeclaration), /internal state/);
     await fs.writeFile(path.join(root, 'outputs/report.pdf'), '%PDF-1.7');
-    await assert.rejects(captureActivityArtifact(root, 'p', 'outputs/report.pdf', digest('%PDF-1.7'), files, lexicalCsvDeclaration), /compatible viewer/);
+    const pdf = await captureActivityArtifact(root, 'p', 'outputs/report.pdf', digest('%PDF-1.7'), files, lexicalCsvDeclaration);
+    assert.equal(pdf.kind, 'media');
+    assert.equal(pdf.version, digest('%PDF-1.7'));
+    await fs.writeFile(path.join(root, 'outputs/archive.zip'), 'PK\x03\x04');
+    await assert.rejects(captureActivityArtifact(root, 'p', 'outputs/archive.zip', digest('PK\x03\x04'), files, lexicalCsvDeclaration), /compatible viewer/);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });

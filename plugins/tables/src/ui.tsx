@@ -476,14 +476,36 @@ function BoundTable({
       if (openPlan && !target.closest('.rho-plan-pop, .rho-th-plan-chip')) setOpenPlan(null);
       if (ctxMenu && !target.closest('.rho-table-ctx-menu')) setCtxMenu(null);
     };
+    let imeComposing = false, imeEndedFrame = false, clearFrame: number | null = null;
+    const cancelClear = () => {
+      if (clearFrame === null) return;
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(clearFrame);
+      else clearTimeout(clearFrame);
+      clearFrame = null;
+    };
+    const onCompStart = () => { cancelClear(); imeComposing = true; imeEndedFrame = false; };
+    const onCompEnd = () => {
+      imeComposing = false; imeEndedFrame = true; cancelClear();
+      const clear = () => { imeEndedFrame = false; clearFrame = null; };
+      clearFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(clear) : (setTimeout(clear, 0) as unknown as number);
+    };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      if (event.isComposing || event.keyCode === 229 || imeComposing || imeEndedFrame) return;
       event.stopPropagation();
       setDraft(null); setColsOpen(false); setJumpOpen(false); setOpenPlan(null); setCtxMenu(null);
     };
     document.addEventListener('pointerdown', onPointer);
+    document.addEventListener('compositionstart', onCompStart, true);
+    document.addEventListener('compositionend', onCompEnd, true);
     document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('pointerdown', onPointer); document.removeEventListener('keydown', onKey); };
+    return () => {
+      cancelClear();
+      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('compositionstart', onCompStart, true);
+      document.removeEventListener('compositionend', onCompEnd, true);
+      document.removeEventListener('keydown', onKey);
+    };
   }, [!!draft, colsOpen, jumpOpen, !!openPlan, !!ctxMenu]);
   useEffect(() => () => clearTimeout(flashTimer.current), []);
   const chooseDensity = (next: Density) => {

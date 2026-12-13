@@ -12,7 +12,8 @@
     "./operations": "./dist/operations.js",
     "./contract": "./dist/contract.js",
     "./code": "./dist/code.js",
-    "./ui": "./dist/ui.js"
+    "./ui": "./dist/ui.js",
+    "./ui-light": "./dist/ui-light.js"
   },
   "files": [
     "dist",

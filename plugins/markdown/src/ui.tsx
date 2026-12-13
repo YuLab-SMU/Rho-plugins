@@ -13,11 +13,22 @@ import { formatChange, toggleTask, type FormatCommand } from './format.js';
 export interface UiClient { call(method: string, input: any): Promise<any> }
 // Services the application offers any view. Each is optional: without it a project link
 // stays a link, an image shows its description and code stays plain.
+export interface StaleClaimHint {
+  id: string;
+  text: string;
+  quote?: { exact?: string };
+  staleFiles: ReadonlyArray<{
+    path: string;
+    boundResourceUri?: string | null;
+    latestResourceUri?: string | null;
+  }>;
+}
 export interface ShellServices {
   openPath?(path: string): void;
   imageUrl?(path: string): Promise<string | null>;
   languageExtensions?(path: string): Promise<any[]>;
   highlight?(code: string, language: string): Promise<DocumentFragment | null>;
+  compareStaleClaim?(claim: StaleClaimHint): void;
 }
 type Operation = { method: string; state: string; authorized: boolean };
 // The part of the Documents editor the formatting controls use.
@@ -80,6 +91,13 @@ const styles = `
 .rho-md-tools button:disabled{opacity:.4;cursor:default}
 .rho-md-tools .rho-md-tool-i{font-style:italic;font-family:Georgia,serif}
 .rho-md-tools .rho-md-tool-sep{width:1px;height:14px;margin:0 3px;background:var(--color-hairline,#e1e6e3)}
+.rho-md-stale-block{border-left:3px solid var(--color-warn,#b45309);padding-left:10px;background:color-mix(in srgb,var(--color-warn,#d97706) 7%,transparent);border-radius:0 6px 6px 0}
+.rho-md-stale-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin:6px 0 4px;padding:5px 9px;border-radius:6px;border:1px solid color-mix(in srgb,var(--color-warn,#b45309) 34%,transparent);background:color-mix(in srgb,var(--color-warn,#d97706) 11%,var(--color-surface,#fff));font:500 12px/1.4 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);color:var(--color-ink,#202927)}
+.rho-md-stale-dot{width:7px;height:7px;border-radius:50%;background:var(--color-warn,#b45309);flex:none}
+.rho-md-stale-text{flex:1 1 160px;min-width:0}
+.rho-md-stale-text strong{color:var(--color-warn-ink,var(--color-warn,#92400e));font-weight:650}
+.rho-md-stale-btn{border:1px solid color-mix(in srgb,var(--color-warn,#b45309) 42%,transparent);border-radius:5px;background:var(--color-surface,#fff);color:var(--color-ink,#202927);font:600 11.5px/1.3 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);padding:2px 8px;cursor:pointer;white-space:nowrap}
+.rho-md-stale-btn:hover{background:var(--color-hover,#eef2ef)}
 @media (max-width:600px){.rho-md-page{padding:18px 16px 36px;font-size:14.5px}}
 `;
 let injected = false;
@@ -142,7 +160,79 @@ export function MarkdownView(props: MarkdownViewProps) {
   const large = buffer ? bytes(buffer.content) > (renderer?.markdownLimits.maxRenderBytes ?? Infinity) : false;
   const rendered = useMemo(() => renderer && buffer && !large ? renderer.renderMarkdown(buffer.content, buffer.path) : null, [renderer, buffer?.content, buffer?.path, large]);
   const [page, setPage] = useState<HTMLElement | null>(null);
+  const staleClaims = Array.isArray(props.view.props.staleClaims)
+    ? (props.view.props.staleClaims as ReadonlyArray<StaleClaimHint>)
+    : undefined;
   useEnhance(mode === 'read' ? page : null, rendered, shell);
+  useEffect(() => {
+    if (mode !== 'read' || !page) return;
+    for (const prev of page.querySelectorAll('.rho-md-stale-bar')) prev.remove();
+    for (const prev of page.querySelectorAll('.rho-md-stale-block')) prev.classList.remove('rho-md-stale-block');
+    if (!staleClaims?.length) return;
+    const stripMd = (s: string) => s
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/[*_`~]/g, '');
+    const norm = (s: string) => stripMd(s).replace(/\s+/g, ' ').trim().toLowerCase();
+    const blocks = [...page.querySelectorAll<HTMLElement>('p, li, blockquote')].filter(el => !el.closest('.rho-md-stale-bar'));
+    const buildBar = (claim: StaleClaimHint) => {
+      const files = [...new Set(claim.staleFiles.map(f => f.path.split('/').at(-1) || f.path))];
+      const fileList = files.slice(0, 2).join(', ') + (files.length > 2 ? ` +${files.length - 2}` : '');
+      const bar = document.createElement('div');
+      bar.className = 'rho-md-stale-bar';
+      bar.setAttribute('role', 'status');
+      bar.dataset.rhoStaleClaim = claim.id;
+      const dot = document.createElement('span');
+      dot.className = 'rho-md-stale-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      const text = document.createElement('span');
+      text.className = 'rho-md-stale-text';
+      const strong = document.createElement('strong');
+      strong.textContent = 'Outdated';
+      text.append(strong, document.createTextNode(fileList ? ` · ${fileList} changed since this note was written` : ' · underlying result changed since this note was written'));
+      bar.append(dot, text);
+      const firstPath = claim.staleFiles[0]?.path;
+      if (shell?.compareStaleClaim || (firstPath && shell?.openPath)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rho-md-stale-btn';
+        btn.textContent = shell?.compareStaleClaim ? 'See diff' : 'Open file';
+        btn.addEventListener('click', ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (shell?.compareStaleClaim) shell.compareStaleClaim(claim);
+          else if (firstPath && shell?.openPath) shell.openPath(firstPath);
+        });
+        bar.append(btn);
+      }
+      return bar;
+    };
+    const unmatched: StaleClaimHint[] = [];
+    for (const claim of staleClaims) {
+      const candidates = [claim.text, claim.quote?.exact].map(s => (s ? norm(s) : '')).filter(Boolean);
+      if (!candidates.length) { unmatched.push(claim); continue; }
+      let best: HTMLElement | null = null;
+      let bestLen = Infinity;
+      for (const el of blocks) {
+        const txt = norm(el.textContent ?? '');
+        if (!txt) continue;
+        const matched = candidates.some(cand => {
+          const probe = cand.slice(0, Math.min(cand.length, 48));
+          return txt.includes(cand) || (probe.length >= 14 && txt.includes(probe));
+        });
+        if (matched && txt.length < bestLen) { best = el; bestLen = txt.length; }
+      }
+      if (best) {
+        best.classList.add('rho-md-stale-block');
+        best.insertAdjacentElement('afterend', buildBar(claim));
+      } else {
+        unmatched.push(claim);
+      }
+    }
+    for (const claim of unmatched.reverse()) {
+      page.prepend(buildBar(claim));
+    }
+  }, [mode, page, rendered, staleClaims, shell]);
   const showSource = mode === 'source' || large || !!loadFailure;
   const editable = ['document.edit', 'document.undoOwn', 'document.revert', 'document.change.read'].every(m => allowed(ops, m));
   // A to-do the session may not edit stays shown, not tickable.

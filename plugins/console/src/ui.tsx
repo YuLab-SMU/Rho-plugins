@@ -73,15 +73,47 @@ export function useCommandLine(client: UiClient, projectId: string, { onRan, cen
 }
 export type CommandLineState = ReturnType<typeof useCommandLine>;
 
-export function CommandLine({ folder, line, problem }: { folder: string; line: CommandLineState; problem?: string }) {
+export function CommandLine({ folder, line, problem, placeholder = 'python3 analysis.py' }: { folder: string; line: CommandLineState; problem?: string; placeholder?: string }) {
   ensureStyles();
   const { draft, setDraft, note, busy, input } = line, lines = Math.min(8, draft.split('\n').length), id = useId(), shown = line.problem || problem;
+  const composing = useRef(false), endedFrame = useRef(false), clearFrame = useRef<number | null>(null);
+  const blockedEvent = useRef<Event | null>(null);
+  const cancelClear = () => {
+    if (clearFrame.current === null) return;
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(clearFrame.current);
+    else clearTimeout(clearFrame.current);
+    clearFrame.current = null;
+  };
+  useEffect(() => cancelClear, []);
+  const isImeBlocked = (event: { key: string; nativeEvent?: { isComposing?: boolean; keyCode?: number } }) => {
+    const native = event.nativeEvent as Event | undefined;
+    if (native && native === blockedEvent.current) return true;
+    if (composing.current || event.nativeEvent?.isComposing || event.nativeEvent?.keyCode === 229) return true;
+    if (endedFrame.current && (event.key === 'Enter' || event.key === 'Escape')) {
+      endedFrame.current = false;
+      cancelClear();
+      if (native) blockedEvent.current = native;
+      return true;
+    }
+    return false;
+  };
   return <form className="console-prompt" onSubmit={event => { event.preventDefault(); void line.start(draft); }}>
     <label htmlFor={id} className="console-prompt-label">Run a command in <strong>{folder}</strong></label>
     <div className="console-line">
       <span aria-hidden="true">$</span>
-      <textarea id={id} ref={input} rows={lines} value={draft} spellCheck={false} autoComplete="off" autoCapitalize="off" placeholder="python3 analysis.py"
-        onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void line.start(draft); } }} />
+      <textarea id={id} ref={input} rows={lines} value={draft} spellCheck={false} autoComplete="off" autoCapitalize="off" placeholder={placeholder}
+        onChange={event => setDraft(event.target.value)}
+        onCompositionStart={() => { cancelClear(); composing.current = true; endedFrame.current = false; }}
+        onCompositionEnd={() => {
+          composing.current = false; endedFrame.current = true; cancelClear();
+          const clear = () => { endedFrame.current = false; clearFrame.current = null; };
+          clearFrame.current = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(clear) : (setTimeout(clear, 0) as unknown as number);
+        }}
+        onBlur={() => { cancelClear(); composing.current = false; endedFrame.current = false; }}
+        onKeyDown={event => {
+          if (isImeBlocked(event)) { if (event.key === 'Escape') event.stopPropagation(); return; }
+          if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void line.start(draft); }
+        }} />
       <button type="submit" className="primary" disabled={busy || !draft.trim()}>{busy ? 'Starting…' : 'Run'}</button>
     </div>
     {note && <p className="console-note">{note}</p>}

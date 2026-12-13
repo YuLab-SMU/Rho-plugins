@@ -113,6 +113,77 @@ cd -- ${folderIn(place.folder)} || exit 97
 ${utf8}
 exec ${program} "$f" "$PWD" 3>&1 1>&2`);
 }
+
+// Persistent zero-Node remote session launcher: uploads both runner and pure-stdlib Python 3 shim
+// using exact raw os.read(0, ...) (zero stdio over-read), starts the resident shim detached in its
+// own session so SSH disconnects / laptop sleep never kill the remote R/Python process, and
+// immediately attaches to stream framed JSON events. Falls back to direct `exec` when python3 is absent.
+export function remoteShimStartCommand(
+  place: Place,
+  program: string,
+  runner: string,
+  runnerBytes: number,
+  shim: string,
+  shimBytes: number,
+  sessionId: string,
+  idleDetachSec = 24 * 3600,
+) {
+  const pyExact = [
+    'import os, sys',
+    'def take(dest, n):',
+    '    os.makedirs(os.path.dirname(dest), exist_ok=True)',
+    '    tmp = dest + "." + str(os.getpid())',
+    '    rem = n',
+    '    with open(tmp, "wb") as fh:',
+    '        while rem > 0:',
+    '            chunk = os.read(0, min(65536, rem))',
+    '            if not chunk:',
+    '                sys.exit(96)',
+    '            fh.write(chunk)',
+    '            rem -= len(chunk)',
+    '    os.replace(tmp, dest)',
+    'take(sys.argv[1], int(sys.argv[2]))',
+    'take(sys.argv[3], int(sys.argv[4]))',
+  ].join('\n');
+  const sdir = `$HOME/.cache/rho/remote-sessions/${sessionId}`;
+  return login(`f="$HOME"/${quote(runner)}
+s="$HOME"/${quote(shim)}
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c ${quote(pyExact)} "$f" ${runnerBytes} "$s" ${shimBytes} || exit 96
+  cd -- ${folderIn(place.folder)} 2>/dev/null
+  ${place.setup}
+  cd -- ${folderIn(place.folder)} || exit 97
+  ${utf8}
+  sdir="${sdir}"
+  mkdir -p "$sdir" && chmod 700 "$sdir"
+  nohup python3 "$s" serve "$sdir" "$f" ${quote(program)} ${Math.max(60, Math.floor(idleDetachSec))} </dev/null >/dev/null 2>&1 &
+  i=0; while [ ! -f "$sdir/lease.json" ] && [ "$i" -lt 120 ]; do sleep 0.05; i=$((i+1)); done
+  [ -f "$sdir/lease.json" ] || exit 95
+  exec python3 "$s" attach "$sdir" 0
+else
+  mkdir -p "$(dirname "$f")" && head -c ${runnerBytes} > "$f.$$" && mv -f "$f.$$" "$f" || exit 96
+  dd bs=1 count=${shimBytes} of=/dev/null 2>/dev/null
+  cd -- ${folderIn(place.folder)} 2>/dev/null
+  ${place.setup}
+  cd -- ${folderIn(place.folder)} || exit 97
+  ${utf8}
+  exec ${program} "$f" "$PWD" 3>&1 1>&2
+fi`);
+}
+
+export function remoteShimAttachCommand(place: Place, shim: string, sessionId: string, fromSeq: number) {
+  return login(`s="$HOME"/${quote(shim)}
+sdir="$HOME/.cache/rho/remote-sessions/${sessionId}"
+[ -f "$s" ] && [ -f "$sdir/lease.json" ] || exit 91
+exec python3 "$s" attach "$sdir" ${Math.max(0, Math.floor(fromSeq))}`);
+}
+
+export function remoteShimStopCommand(place: Place, shim: string, sessionId: string) {
+  return login(`s="$HOME"/${quote(shim)}
+sdir="$HOME/.cache/rho/remote-sessions/${sessionId}"
+[ -f "$s" ] || exit 0
+exec python3 "$s" stop "$sdir"`);
+}
 // A signal to the session's process group, which holds what its code started.
 export function signalCommand(pid: number, signal: NodeJS.Signals): Remote {
   // dash, a common sh, takes no "--" here.

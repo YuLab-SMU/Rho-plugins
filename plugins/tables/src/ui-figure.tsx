@@ -238,14 +238,36 @@ export function FigureTableView({
       if (colsOpen && colsWrap.current && !colsWrap.current.contains(target)) setColsOpen(false);
       if (jumpOpen && jumpWrap.current && !jumpWrap.current.contains(target)) setJumpOpen(false);
     };
+    let imeComposing = false, imeEndedFrame = false, clearFrame: number | null = null;
+    const cancelClear = () => {
+      if (clearFrame === null) return;
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(clearFrame);
+      else clearTimeout(clearFrame);
+      clearFrame = null;
+    };
+    const onCompStart = () => { cancelClear(); imeComposing = true; imeEndedFrame = false; };
+    const onCompEnd = () => {
+      imeComposing = false; imeEndedFrame = true; cancelClear();
+      const clear = () => { imeEndedFrame = false; clearFrame = null; };
+      clearFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(clear) : (setTimeout(clear, 0) as unknown as number);
+    };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      if (event.isComposing || event.keyCode === 229 || imeComposing || imeEndedFrame) return;
       event.stopPropagation();
       setDraft(null); setColsOpen(false); setJumpOpen(false);
     };
     document.addEventListener('pointerdown', onPointer);
+    document.addEventListener('compositionstart', onCompStart, true);
+    document.addEventListener('compositionend', onCompEnd, true);
     document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('pointerdown', onPointer); document.removeEventListener('keydown', onKey); };
+    return () => {
+      cancelClear();
+      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('compositionstart', onCompStart, true);
+      document.removeEventListener('compositionend', onCompEnd, true);
+      document.removeEventListener('keydown', onKey);
+    };
   }, [!!draft, colsOpen, jumpOpen]);
   useEffect(() => () => clearTimeout(flashTimer.current), []);
 

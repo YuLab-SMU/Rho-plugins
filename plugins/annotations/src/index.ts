@@ -414,10 +414,10 @@ export class Annotations {
     const requestDigest = digest(canonical({ b, author, reply }));
     const old = current?.receipts.find((r: any) => r.changeId === b.changeId);
     if (old) { requireThat(old.requestDigest === requestDigest, 'conflict', 'Annotation changeId names different content or author.'); return { ...current, receipt: old }; }
+    const currentEpoch = currentHandoffEpochOf(current);
     if (reply && b.handoffEpoch !== undefined) {
       requireThat(Number.isSafeInteger(b.handoffEpoch) && b.handoffEpoch > 0, 'invalid', 'handoffEpoch must be a positive integer.');
-      const currentEpoch = currentHandoffEpochOf(current);
-      if (currentEpoch > b.handoffEpoch) {
+      if (currentEpoch !== b.handoffEpoch) {
         requireThat(false, 'stale', 'Handoff epoch advanced; read the current note before replying.', {
           reason: 'stale_handoff_epoch',
           actualVersion: current?.version ?? 0,
@@ -425,6 +425,13 @@ export class Annotations {
           latestText: current?.messages?.at(-1)?.draft?.text ?? '',
         });
       }
+    } else if (reply && currentEpoch > 0 && (b.requireHandoffEpoch === true || (author.startsWith('agent:') && currentEpoch > 1))) {
+      requireThat(false, 'stale', 'This handed-off note requires the current handoffEpoch; read the current note before replying.', {
+        reason: 'stale_handoff_epoch',
+        actualVersion: current?.version ?? 0,
+        currentHandoffEpoch: currentEpoch,
+        latestText: current?.messages?.at(-1)?.draft?.text ?? '',
+      });
     }
     requireThat((current?.version ?? 0) === b.expectedVersion, 'stale', 'Annotation version changed; reconcile missing receipts without replay.', { actualVersion: current?.version ?? 0, ...(currentHandoffEpochOf(current) > 0 ? { currentHandoffEpoch: currentHandoffEpochOf(current) } : {}) });
     const resolvedReplyTo = reply ? (typeof b.replyTo === 'string' && b.replyTo.length > 0 ? b.replyTo : current?.messages?.at(-1)?.id) : undefined;
@@ -569,12 +576,37 @@ export class Annotations {
     const hash = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
     const identity = (s: unknown) => typeof s === 'string' && /^[A-Za-z0-9._:@-]{1,128}$/.test(s);
     requireThat(Array.isArray(threads) && new Set(threads.map(t => t?.annotationId)).size === threads.length, 'invalid', 'Archived annotation identities must be unique.');
+    const archivedIds = new Set<string>(threads.map(t => String(t?.annotationId ?? '')));
+    const preExistingRetained = current.filter(t => !archivedIds.has(t.annotationId)).length;
     for (const thread of threads) {
-      requireThat(thread && identity(thread.annotationId) && Number.isSafeInteger(thread.version) && thread.version > 0 && Array.isArray(thread.messages) && thread.messages.length + (thread.decisions?.length ?? 0) === thread.version && thread.anchor && thread.source && Array.isArray(thread.receipts), 'invalid', 'Invalid archived annotation.');
+      requireThat(thread && identity(thread.annotationId) && Number.isSafeInteger(thread.version) && thread.version > 0 && Array.isArray(thread.messages) && thread.messages.length > 0 && thread.version >= thread.messages.length + (thread.decisions?.length ?? 0) && thread.anchor && thread.source && Array.isArray(thread.receipts), 'invalid', 'Invalid archived annotation.');
+      requireThat(thread.status === undefined || thread.status === 'open' || thread.status === 'resolved', 'invalid', 'Invalid archived annotation status.');
+      requireThat(thread.handoff === undefined || thread.handoff === null || (typeof thread.handoff === 'object' && (thread.handoff.epoch === undefined || (Number.isSafeInteger(thread.handoff.epoch) && thread.handoff.epoch > 0))), 'invalid', 'Invalid archived annotation handoff.');
+      requireThat(thread.lastHandoffEpoch === undefined || (Number.isSafeInteger(thread.lastHandoffEpoch) && thread.lastHandoffEpoch >= 0), 'invalid', 'Invalid archived annotation handoff epoch.');
       const anchor = thread.anchor, source = thread.source;
-      if (anchor.kind === 'document') requireThat(hash(anchor.documentId) && Number.isSafeInteger(anchor.version) && anchor.version > 0 && Number.isSafeInteger(anchor.from) && anchor.from >= 0 && Number.isSafeInteger(anchor.to) && anchor.to >= anchor.from && source.kind === 'document' && source.source?.documentId === anchor.documentId && source.source?.version === anchor.version && source.from === anchor.from && source.to === anchor.to && typeof source.text === 'string' && source.text.length === anchor.to - anchor.from && hash(source.sha256), 'invalid', 'Invalid archived document anchor snapshot.');
-      else if (anchor.kind === 'resource') requireThat(hash(anchor.resource?.id) && hash(anchor.resource?.version) && source.kind === 'resource' && canonical(source.resource) === canonical(anchor.resource), 'invalid', 'Invalid archived resource anchor.');
-      else requireThat(anchor.kind === 'table' && hash(anchor.resource?.id) && hash(anchor.resource?.version) && Array.isArray(anchor.entities) && anchor.entities.length > 0 && new Set(anchor.entities).size === anchor.entities.length && source.kind === 'table' && canonical(source.resource) === canonical(anchor.resource) && typeof source.namespace === 'string' && typeof source.entityKey === 'string' && Array.isArray(source.rows) && source.rows.length === anchor.entities.length && new Set(source.rows.map((r: any) => r[source.entityKey])).size === anchor.entities.length && source.rows.every((r: any) => anchor.entities.includes(r[source.entityKey])), 'invalid', 'Invalid archived table anchor snapshot.');
+      if (anchor.kind === 'document') {
+        requireThat(hash(anchor.documentId) && Number.isSafeInteger(anchor.version) && anchor.version > 0 && Number.isSafeInteger(anchor.from) && anchor.from >= 0 && Number.isSafeInteger(anchor.to) && anchor.to >= anchor.from && source.kind === 'document' && source.source?.documentId === anchor.documentId && source.source?.version === anchor.version && source.from === anchor.from && source.to === anchor.to && typeof source.text === 'string' && source.text.length === anchor.to - anchor.from && hash(source.sha256), 'invalid', 'Invalid archived document anchor snapshot.');
+      } else if (anchor.kind === 'resource') {
+        requireThat(hash(anchor.resource?.id) && hash(anchor.resource?.version) && source.kind === 'resource' && canonical(source.resource) === canonical(anchor.resource), 'invalid', 'Invalid archived resource anchor.');
+      } else if (anchor.kind === 'media') {
+        requireThat(hash(anchor.resource?.id) && hash(anchor.resource?.version) && source.kind === 'media' && canonical(source.resource) === canonical(anchor.resource), 'invalid', 'Invalid archived media anchor.');
+      } else if (anchor.kind === 'figure') {
+        requireThat(Boolean(anchor.figure && (anchor.figure.sha256 || anchor.figure.cellId || anchor.figure.path)) && source.kind === 'figure' && canonical(source.figure) === canonical(anchor.figure), 'invalid', 'Invalid archived figure anchor.');
+      } else if (anchor.kind === 'table') {
+        const hasEntities = Array.isArray(anchor.entities) && anchor.entities.length > 0;
+        const hasRowSnaps = Array.isArray(anchor.rowSnapshots) && anchor.rowSnapshots.length > 0;
+        const hasColumns = Array.isArray(anchor.columns) && anchor.columns.length > 0;
+        const hasFilter = Boolean(anchor.filter && typeof anchor.filter === 'object');
+        requireThat(hash(anchor.resource?.id) && hash(anchor.resource?.version) && source.kind === 'table' && canonical(source.resource) === canonical(anchor.resource) && (hasEntities || hasRowSnaps || hasColumns || hasFilter), 'invalid', 'Invalid archived table anchor snapshot.');
+        if (hasEntities) {
+          requireThat(new Set(anchor.entities).size === anchor.entities.length && typeof source.entityKey === 'string' && Array.isArray(source.rows) && source.rows.length === anchor.entities.length && new Set(source.rows.map((r: any) => r[source.entityKey])).size === anchor.entities.length && source.rows.every((r: any) => anchor.entities.includes(r[source.entityKey])), 'invalid', 'Invalid archived table anchor snapshot.');
+        }
+        if (hasColumns) requireThat(anchor.columns.every((c: unknown) => typeof c === 'string'), 'invalid', 'Invalid archived table column anchor.');
+        if (hasFilter) requireThat(typeof anchor.filter.column === 'string', 'invalid', 'Invalid archived table filter anchor.');
+        if (hasRowSnaps) requireThat(anchor.rowSnapshots.every((s: unknown) => Boolean(s && typeof s === 'object')), 'invalid', 'Invalid archived table row snapshot anchor.');
+      } else {
+        requireThat(false, 'invalid', 'Invalid archived annotation anchor kind.');
+      }
       const messages = new Set<string>();
       for (const [index, message] of thread.messages.entries()) {
         requireThat(hash(message?.id) && !messages.has(message.id) && typeof message.author === 'string' && typeof message.at === 'string' && (message.draft?.source?.kind === 'buffer' || message.draft?.source?.kind === 'inline') && typeof message.draft.text === 'string' && digest(message.draft.text) === message.draft.sha256 && (index === 0 ? !message.replyTo : messages.has(message.replyTo)), 'invalid', 'Invalid archived message or explicit reply relationship.');
@@ -595,11 +627,15 @@ export class Annotations {
       current.push(thread); report.push({ annotationId: thread.annotationId, state: 'available' });
     }
     requireThat(Buffer.byteLength(JSON.stringify(current)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation restore exceeds byte budget.');
-    return { state: current, report };
+    return { state: current, report, preExistingRetained };
+  }
+  async commitRestore(prepared: { state: any[]; report: any[] }) {
+    await atomicJson(await this.file(), prepared.state);
+    return prepared.report;
   }
   async restore(threads: any[]) {
     const prepared = await this.prepareRestore(threads);
-    await atomicJson(await this.file(), prepared.state); return prepared.report;
+    return this.commitRestore(prepared);
   }
 }
 const content = readSkillFile(new URL('../skills/annotations-workspace/SKILL.md', import.meta.url)).body;

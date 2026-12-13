@@ -444,6 +444,26 @@ export class Documents {
     requireThat(Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && to >= from && to <= snapshot.code.length && boundary(from) && boundary(to), 'invalid', 'Anchor must use complete UTF-16 character boundaries.');
     return { kind: 'document', source: snapshot.source, sha256: snapshot.sha256, from, to, text: snapshot.code.slice(from, to) };
   }
+  async preflightRestore(docs: ReadonlyArray<DocumentState>) {
+    const all = await this.list();
+    const known = new Set(all.map(d => d.id));
+    let newCount = 0;
+    for (const raw of docs) {
+      const imported = this.normalize(raw);
+      requireThat(imported.historyRetainedFromVersion === (imported.history[0]?.version ?? imported.version + 1), 'invalid', 'Invalid document history retention boundary.');
+      requireThat(imported.history.length <= this.limits.maxHistoryEntries && imported.history.reduce((n, e) => n + e.edits.length, 0) <= this.limits.maxHistoryEdits, 'limit', 'Archived document history exceeds configured work limits.');
+      validateHistory(imported.content, imported.version, imported.revision, imported.history, this.limits.maxBufferBytes);
+      requireThat(Number.isSafeInteger(imported.revision) && imported.revision >= 0 && Array.isArray(imported.receipts) && new Set(imported.receipts.map(r => r.changeId)).size === imported.receipts.length && imported.receipts.every((r, i) => /^[A-Za-z0-9._:@-]{1,128}$/.test(r.changeId) && /^[a-f0-9]{64}$/.test(r.requestDigest) && ['edit', 'undo', 'save', 'abandon-save', 'undo-own', 'revert'].includes(r.kind) && typeof r.author === 'string' && r.author.length > 0 && typeof r.at === 'string' && Number.isSafeInteger(r.version) && r.version > 0 && r.version <= imported.version && Number.isSafeInteger(r.revision) && r.revision > 0 && r.revision <= imported.revision && (i === 0 || r.revision > imported.receipts[i - 1]!.revision)) && imported.retainedFromRevision === (imported.receipts[0]?.revision ?? imported.revision + 1), 'invalid', 'Invalid archived document revision or receipt boundary.');
+      requireThat(!imported.path.split('/').some(p => ['.rho', '.git'].includes(p)), 'scope', 'Internal state is not an editable document.');
+      const { relative } = await this.source(imported.path);
+      requireThat(digest(relative) === imported.id, 'invalid', 'Restored document identity does not match its project-relative path.');
+      if (!imported.pendingSave && !known.has(imported.id)) {
+        known.add(imported.id);
+        newCount++;
+      }
+    }
+    requireThat(all.length + newCount <= this.limits.maxDocuments, 'limit', 'Document count limit reached during restoration.', { limit: 'maxDocuments' });
+  }
   async restore(imported: DocumentState, author: string) {
     imported = this.normalize(imported);
     requireThat(imported.historyRetainedFromVersion === (imported.history[0]?.version ?? imported.version + 1), 'invalid', 'Invalid document history retention boundary.');

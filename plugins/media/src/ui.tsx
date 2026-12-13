@@ -38,15 +38,16 @@ export function MediaView(props: MediaViewProps) {
       try {
         const bytes = await readWhole(props.client, props.projectId, resource, props.maxDisplayBytes ?? mediaByteBudget, props.maxReadBytes, controller.signal);
         if (!live) return;
-        const blob = new Blob([bytes], { type: props.mimeType ?? 'application/octet-stream' });
+        const resolvedMime = props.mimeType ?? (/\.pdf$/i.test(title) ? 'application/pdf' : 'application/octet-stream');
+        const blob = new Blob([bytes], { type: resolvedMime });
         url = URL.createObjectURL(blob);
-        setState({ url, bytes: bytes.length, mimeType: 'application/octet-stream' });
+        setState({ url, bytes: bytes.length, mimeType: resolvedMime });
       } catch (error: any) {
         if (live) setState({ problem: error?.error?.message ?? error?.message ?? 'This media could not be read.' });
       }
     })();
     return () => { live = false; controller.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [props.client, props.projectId, resource?.id, resource?.version, props.active, props.maxReadBytes, props.maxDisplayBytes, props.mimeType]);
+  }, [props.client, props.projectId, resource?.id, resource?.version, props.active, props.maxReadBytes, props.maxDisplayBytes, props.mimeType, title]);
 
   const label = useMemo(() => typeof resource?.version === 'string' ? resource.version.slice(0, 8) : '', [resource?.version]);
 
@@ -55,6 +56,18 @@ export function MediaView(props: MediaViewProps) {
   if (!props.active && !state) return <p data-rho-view-state="empty" style={message}>{title}{label && <> · version {label}</>} — open this tab to load it.</p>;
   if (!state || 'problem' in state && state.problem === 'reading') return <p data-rho-view-state="loading" style={message}>Reading {title}…</p>;
   if ('problem' in state) return <p data-rho-view-state="error" style={message} role="status">{state.problem}{label && <> · version {label}</>}</p>;
+  if (state.mimeType === 'application/pdf' || /\.pdf$/i.test(title)) {
+    return <div data-rho-view-state="ready" className="rho-media-pdf" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%' }}>
+      <div className="rho-media-pdf-bar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '6px 12px', borderBottom: '1px solid var(--color-divider, #edf0ee)', fontSize: 12.5, color: 'var(--color-muted, #596560)', background: 'var(--color-surface, #fff)' }}>
+        <span>PDF document · {(state.bytes / 1024).toFixed(state.bytes < 10240 ? 1 : 0)} KB</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          <a href={state.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent-strong, #164e3c)', fontWeight: 500, textDecoration: 'none' }}>Open in new tab</a>
+          <a href={state.url} download={title} style={{ color: 'var(--color-ink, #202927)', fontWeight: 500, textDecoration: 'none', padding: '2px 8px', border: '1px solid var(--color-control-border, #cfd6d2)', borderRadius: 5 }}>Download</a>
+        </span>
+      </div>
+      <iframe src={state.url} title={title} style={{ flex: 1, width: '100%', height: '100%', minHeight: 0, border: 0, background: 'var(--color-well, #f3f5f5)' }} />
+    </div>;
+  }
   return <Figure url={state.url} title={title} fit={props.fit ?? true} onSize={props.onSize} />;
 }
 

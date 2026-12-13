@@ -540,7 +540,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
   const agentShown = !!from && !(author?.(from.by).mine ?? false);
   const openTable = onOpenTable && dataset && dataset.rows.length > 0 ? () => onOpenTable(dataset) : undefined;
   return <figure className={'fig' + (fit ? ' fit' : '')} data-rho-figure-state="ready" style={fit || !width ? undefined : { maxWidth: Math.round(width / 2) }}
-    onKeyDown={event => { if (event.key === 'Escape' && selected.size) { event.stopPropagation(); setSelected(new Set()); setFrom(null); } }}>
+    onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && selected.size) { event.stopPropagation(); setSelected(new Set()); setFrom(null); } }}>
     {agentMarks.length > 0 && <div className="fig-marks" role="group" aria-label="Marks the Agent pointed to">
       {agentMarks.slice(0, 4).map(s => <button key={s.selectionId} type="button" className="fig-mark-chip" aria-pressed={from?.selectionId === s.selectionId}
         title={s.note || undefined} onClick={() => from?.selectionId === s.selectionId ? (setSelected(new Set()), setFrom(null)) : show(s)}>

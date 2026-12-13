@@ -81,14 +81,44 @@ export function CodeBox({ handle, value, onChange, language, label, placeholder,
   // what is written; what the person types is already there.
   useEffect(() => { if (box.current && value !== written.current) box.current.setValue(value); written.current = value; }, [ready, value]);
   useEffect(() => { if (!plain) return; if (wanted.current) { area.current?.focus(); wanted.current = null; } now.current.onReady?.(); }, [plain]);
+  const composing = useRef(false), endedFrame = useRef(false), clearFrame = useRef<number | null>(null);
+  const blockedEvent = useRef<Event | null>(null);
+  const cancelClear = () => {
+    if (clearFrame.current === null) return;
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(clearFrame.current);
+    else clearTimeout(clearFrame.current);
+    clearFrame.current = null;
+  };
+  useEffect(() => cancelClear, []);
   if (!plain) return <div className={'nb-editor cm' + (wrap ? ' wrap' : '')} ref={host} />;
   return <div className={'nb-editor' + (shell.highlight ? ' inked' : '') + (wrap ? ' wrap' : '')}>
     {shell.highlight && <Inked code={value} language={language} box={area} />}
     <textarea ref={area} rows={Math.max(1, lines ?? value.split('\n').length)} value={value} spellCheck={false} autoComplete="off" autoCapitalize="off" wrap={wrap ? 'soft' : 'off'}
       aria-label={label} placeholder={placeholder}
       onChange={event => { written.current = event.target.value; onChange(event.target.value); }}
+      onCompositionStart={() => { cancelClear(); composing.current = true; endedFrame.current = false; }}
+      onCompositionEnd={() => {
+        composing.current = false; endedFrame.current = true; cancelClear();
+        const clear = () => { endedFrame.current = false; clearFrame.current = null; };
+        clearFrame.current = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(clear) : (setTimeout(clear, 0) as unknown as number);
+      }}
+      onBlur={() => { cancelClear(); composing.current = false; endedFrame.current = false; }}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing) return;
+        const native = event.nativeEvent as Event;
+        const imeBlocked = native === blockedEvent.current
+          || composing.current
+          || event.nativeEvent.isComposing
+          || event.nativeEvent.keyCode === 229
+          || (endedFrame.current && (event.key === 'Enter' || event.key === 'Escape'));
+        if (imeBlocked) {
+          if (endedFrame.current && (event.key === 'Enter' || event.key === 'Escape')) {
+            endedFrame.current = false;
+            cancelClear();
+            blockedEvent.current = native;
+          }
+          if (event.key === 'Escape') event.stopPropagation();
+          return;
+        }
         const el = event.currentTarget;
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); onRun?.(); }
         else if (event.key === 'Enter' && !event.shiftKey && !event.altKey && onEnter) {

@@ -287,7 +287,13 @@ type SqliteQuery = (dbFile: string, sql: string, params: unknown[]) => SqliteRow
 let sqliteQuery: SqliteQuery | null | undefined;
 function getSqliteQuery(): SqliteQuery | null {
   if (sqliteQuery !== undefined) return sqliteQuery;
-  for (const base of [import.meta.url, path.join(process.cwd(), 'package.json')]) {
+  const bases = [
+    import.meta.url,
+    ...(process.argv[1] ? [path.resolve(process.argv[1])] : []),
+    path.join(process.cwd(), 'package.json'),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../Rho/package.json'),
+  ];
+  for (const base of bases) {
     try {
       const BetterSqlite = createRequire(base)('better-sqlite3');
       if (typeof BetterSqlite === 'function') {
@@ -300,17 +306,21 @@ function getSqliteQuery(): SqliteQuery | null {
       }
     } catch { /* Try next SQLite loader. */ }
   }
-  try {
-    const DatabaseSync = createRequire(import.meta.url)('node:sqlite')?.DatabaseSync;
-    if (typeof DatabaseSync === 'function') {
-      sqliteQuery = (dbFile, sql, params) => {
-        const db = new DatabaseSync(dbFile, { readOnly: true });
-        try { return db.prepare(sql).all(...params) as SqliteRow[]; }
-        finally { try { db.close(); } catch {} }
-      };
-      return sqliteQuery;
-    }
-  } catch { /* SQLite unavailable in this runtime. */ }
+  // Never fall back to `node:sqlite` by default: loading it emits `ExperimentalWarning: SQLite`
+  // to stderr, polluting hook and CLI consumers. Opt-in only via RHO_ALLOW_NODE_SQLITE=1.
+  if (process.env.RHO_ALLOW_NODE_SQLITE === '1') {
+    try {
+      const DatabaseSync = createRequire(import.meta.url)('node:sqlite')?.DatabaseSync;
+      if (typeof DatabaseSync === 'function') {
+        sqliteQuery = (dbFile, sql, params) => {
+          const db = new DatabaseSync(dbFile, { readOnly: true });
+          try { return db.prepare(sql).all(...params) as SqliteRow[]; }
+          finally { try { db.close(); } catch {} }
+        };
+        return sqliteQuery;
+      }
+    } catch { /* SQLite unavailable in this runtime. */ }
+  }
   sqliteQuery = null;
   return null;
 }

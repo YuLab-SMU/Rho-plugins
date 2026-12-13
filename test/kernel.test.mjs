@@ -252,6 +252,10 @@ test('a live session completes the line being typed: it runs no call, prints not
   // While a cell runs or waits the answer is busy; nothing waits for the cell.
   const slow = await host.run({ language: 'python', code: 'import time\ntime.sleep(0.6)', changeId: 'slow', by: 'agent:a' });
   assert.equal((await host.complete({ language: 'python', line: 'cou' })).state, 'busy');
+  const busyInspect = await host.inspect({ language: 'python', name: 'counts' });
+  assert.equal(busyInspect.state, 'busy');
+  assert.equal(busyInspect.runningCell, slow.cell.number, 'non-fork busy inspect must report runningCell number');
+  assert.match(busyInspect.problem ?? '', new RegExp(`Cell ${slow.cell.number}`));
   await settled(host, slow.cell.cellId);
   await assert.rejects(host.complete({ language: 'python', line: 'x'.repeat(kernelLimits.completeLineChars + 1) }), e => e.kind === 'invalid' && e.details.limit === 'completeLineChars');
   assert.equal((await host.read()).cells.length, 5);
@@ -606,7 +610,7 @@ test('a session whose values take more than the limit is not forked, and a readi
   await host.run({ language: 'r', code: 'd <- 1', changeId: 'make', by: 'agent:a', waitMs: 30000 });
   const running = await host.run({ language: 'r', code: 'Sys.sleep(1)', changeId: 'long', by: 'agent:a' });
   const reading = await host.inspect({ language: 'r', name: 'd' });
-  assert.deepEqual([reading.state, reading.runningCell], ['busy', null]);
+  assert.deepEqual([reading.state, reading.runningCell], ['busy', 2]);
   assert.match(reading.problem, /^Cell 2 is running\. The session's values take [\d.]+ MB, more than the 0\.0 MB up to which the session is copied for reading while a cell runs\. The value can be read when the cell ends\.$/);
   assert.equal(group((await host.read()).sessions[0].pid).length, 1, 'no fork was made');
   assert.equal((await settled(host, running.cell.cellId)).state, 'done');

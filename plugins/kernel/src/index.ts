@@ -11,7 +11,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { atomicBytes, atomicJson, canonical, confined, digest, now, readJson, requireThat, stateDirectory, timelineLabel, type TimelineEvent } from '@rho-workspace/plugin-contracts';
 import { ownGroup, signalGroup, type GroupSignal } from './process-group.js';
-import { checkCommand, copyCommand, listCommand, readCheck, readCopy, readList, sessionCommand, signalCommand, Ssh, type Copy, type Place, type PlaceCheck, type Transport } from './places.js';
+import { checkCommand, copyCommand, listCommand, readCheck, readCopy, readList, remoteShimAttachCommand, remoteShimStartCommand, remoteShimStopCommand, sessionCommand, signalCommand, Ssh, type Copy, type Place, type PlaceCheck, type Transport } from './places.js';
 import { Serverctl } from './servers.js';
 import { operationContracts } from './operations.js';
 import { operationPresentation, presentation, viewPresentations } from './presentation.js';
@@ -194,6 +194,15 @@ interface LeaseFile {
   detachedAt?: string | null;
 }
 
+interface RemoteLeaseFile {
+  sessionId: string;
+  placeId: string;
+  language: Language;
+  notebook?: string;
+  shimPath: string;
+  startedAt: string;
+}
+
 export interface KernelLeaseSummary {
   sessionId: string;
   supervisorPid: number;
@@ -236,6 +245,7 @@ interface Live {
   // local session runs under supervisor.mjs and reaches this host over a private local socket.
   record: SessionRecord; child: ChildProcess | null;
   supervised?: { socket: net.Socket; leaseFile: string; socketPath: string; supervisorPid: number; seq: number };
+  remoteShim?: { sessionId: string; place: Place; shimPath: string; leaseFile: string; seq: number; detached: boolean; reconnecting?: Promise<boolean> };
   detaching?: boolean; processExited: boolean;
   pendingRestore: CheckpointRecord | null;
   place: Place | null; remotePid: number | null; answers: string; early: string; order: Promise<void>; queue: CellRecord[]; current: CellRecord | null; stopping: boolean; timer?: NodeJS.Timeout;
@@ -318,6 +328,7 @@ const runners: Record<Language, string> = {
   python: fileURLToPath(new URL('../runners/runner.py', import.meta.url)),
 };
 const supervisorRunner = fileURLToPath(new URL('../runners/supervisor.mjs', import.meta.url));
+const remoteShimRunner = fileURLToPath(new URL('../runners/remote-shim.py', import.meta.url));
 const id = (prefix: string) => prefix + randomBytes(8).toString('hex');
 const scopeKey = (language: Language, notebook?: string | null) => (notebook ? 'nb-' + Buffer.from(notebook, 'utf8').toString('hex') : 'project') + '-' + language;
 // Short Unix socket path so macOS's 103-byte sun_path bound is never exceeded.
@@ -677,23 +688,40 @@ export class KernelHost {
   private async folder() { return stateDirectory(this.root, '.rho/plugins/kernel'); }
   private async plots() { const folder = path.join(await this.folder(), 'plots'); await fs.mkdir(folder, { recursive: true, mode: 0o700 }); return folder; }
   private async leases() { const folder = path.join(await this.folder(), 'leases'); await fs.mkdir(folder, { recursive: true, mode: 0o700 }); return folder; }
+  private async remoteLeases() { const folder = path.join(await this.folder(), 'remote-leases'); await fs.mkdir(folder, { recursive: true, mode: 0o700 }); return folder; }
   private checkpointOf(language: Language, notebook?: string | null) {
     return this.checkpoints.find(c => c.language === language && (c.notebook ?? null) === (notebook ?? null));
   }
   private writeRunner(live: Live, data: string) {
     if (live.supervised) { if (!live.supervised.socket.destroyed) live.supervised.socket.write(JSON.stringify({ op: 'write', data }) + '\n'); }
+    else if (live.remoteShim) { if (!live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed) live.child.stdin.write(JSON.stringify({ op: 'write', data }) + '\n'); }
     else live.child?.stdin?.write(data);
   }
   private endRunnerInput(live: Live) {
     if (live.supervised) { if (!live.supervised.socket.destroyed) live.supervised.socket.write(JSON.stringify({ op: 'endStdin' }) + '\n'); }
+    else if (live.remoteShim) { if (!live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed) live.child.stdin.write(JSON.stringify({ op: 'endStdin' }) + '\n'); }
     else live.child?.stdin?.end();
   }
   private stopSupervisor(live: Live) {
     if (live.supervised && !live.supervised.socket.destroyed) live.supervised.socket.write(JSON.stringify({ op: 'stop' }) + '\n');
+    else if (live.remoteShim) {
+      if (!live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed) {
+        live.child.stdin.write(JSON.stringify({ op: 'stop' }) + '\n');
+      } else {
+        void this.transport(live.remoteShim.place).run(
+          live.remoteShim.place,
+          remoteShimStopCommand(live.remoteShim.place, live.remoteShim.shimPath, live.remoteShim.sessionId),
+          { timeoutMs: this.limits.remoteSignalTimeoutMs, maxBytes: 4096 },
+        ).catch(() => {});
+      }
+      void fs.rm(live.remoteShim.leaseFile, { force: true }).catch(() => {});
+    }
   }
   private ackSupervisor(live: Live) {
     if (live.supervised && !live.supervised.socket.destroyed && live.supervised.seq > 0) {
       live.supervised.socket.write(JSON.stringify({ op: 'ack', seq: live.supervised.seq }) + '\n');
+    } else if (live.remoteShim && !live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed && live.remoteShim.seq > 0) {
+      live.child.stdin.write(JSON.stringify({ op: 'ack', seq: live.remoteShim.seq }) + '\n');
     }
   }
   private upsertReceipt(cell: CellRecord, requestDigest?: string) {
@@ -763,6 +791,24 @@ export class KernelHost {
           continue;
         }
       }
+      if (s.place && this.options.keepSessions) {
+        const remoteLeaseFile = path.join(folder, 'remote-leases', `${s.sessionId}.json`);
+        const remoteLease = await readJson<RemoteLeaseFile | null>(remoteLeaseFile, null);
+        const place = remoteLease ? (await this.placeState()).places.find(p => p.placeId === remoteLease.placeId) ?? null : null;
+        if (remoteLease && place) {
+          const reattached = await this.reattachRemoteFromLease(s, state.cells, root, place, remoteLease, remoteLeaseFile, this.supervisorSeqs[s.sessionId] ?? 0);
+          if (reattached.ok) {
+            if (reattached.changed) changed = true;
+            continue;
+          }
+          if (!reattached.gone) {
+            // Remote host may be temporarily unreachable; keep lease and session record in live detached state.
+            if (reattached.changed) changed = true;
+            continue;
+          }
+          await fs.rm(remoteLeaseFile, { force: true }).catch(() => {});
+        }
+      }
       if (lease) {
         await fs.rm(leaseFile, { force: true }).catch(() => {});
         if (!processExists(lease.supervisorPid) && typeof lease.socketPath === 'string' && isKernelSupervisorSocket(lease.socketPath)) {
@@ -799,10 +845,27 @@ export class KernelHost {
   private soon() { this.options.onChange?.(); this.saveTimer ??= setTimeout(() => void this.save(), 500); }
   private changed() { void this.save().then(() => this.options.onChange?.()); }
 
-  // Explicit service-lifecycle reattachment to any surviving local supervised sessions.
+  // Explicit service-lifecycle reattachment to any surviving local or remote supervised sessions.
   // Never dispatches queued cells that had not started before the previous host exited.
   async reattach() {
     await this.load();
+    await this.reattachRemote();
+  }
+
+  // Reconnects any detached persistent remote sessions (e.g. after Wi-Fi drop or laptop sleep),
+  // replaying buffered output and completed cell answers without losing remote process state.
+  async reattachRemote(sessionId?: string): Promise<{ reattached: string[]; failed: string[] }> {
+    await this.load();
+    const reattached: string[] = [];
+    const failed: string[] = [];
+    for (const live of [...this.live.values()]) {
+      if (!live.remoteShim?.detached || live.stopping || live.processExited) continue;
+      if (sessionId && live.record.sessionId !== sessionId) continue;
+      const ok = await this.reattachRemoteLive(live);
+      if (ok) reattached.push(live.record.sessionId);
+      else failed.push(live.record.sessionId);
+    }
+    return { reattached, failed };
   }
 
   // Full retained cell history (up to maxCells), without read()'s default 200-cell display window.
@@ -1056,6 +1119,275 @@ export class KernelHost {
     return { ok: true, changed: settledQueued };
   }
 
+  private wireRemoteShimChild(live: Live, child: ChildProcess, programName: string, preloadedLines: string[] = [], alreadyAttached = false) {
+    const raw = (kind: 'stdout' | 'stderr') => (text: string) => {
+      if (!text) return;
+      if (live.current) { this.append(live.current, kind, text); this.soon(); }
+      else if (live.record.version === null && live.early.length < 2048) live.early += text;
+    };
+    const feedAnswers = (chunk: string) => {
+      live.answers += chunk;
+      for (let at = live.answers.indexOf('\n'); at >= 0; at = live.answers.indexOf('\n')) {
+        const line = live.answers.slice(0, at); live.answers = live.answers.slice(at + 1);
+        let msg: any;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if (!msg || typeof msg !== 'object') continue;
+        if (Number.isInteger(msg?.seq) && msg.seq > live.mark) this.hold(live, msg.seq, msg);
+        else this.take(live, msg);
+      }
+    };
+    const finishExit = (code: number | null) => {
+      if (live.processExited) return;
+      live.processExited = true;
+      delete this.supervisorSeqs[live.record.sessionId];
+      if (live.remoteShim) void fs.rm(live.remoteShim.leaseFile, { force: true }).catch(() => {});
+      live.answered = Number.MAX_SAFE_INTEGER; this.marked(live, Number.MAX_SAFE_INTEGER);
+      live.order = live.order.then(() => this.resume(live)).then(() => this.end(live, code));
+    };
+
+    const shimMarker = '\x1eRHO\x1e\n';
+    let markerSeen = alreadyAttached || preloadedLines.length > 0;
+    let directFallback = false;
+    let buf = '';
+
+    const handleFrameLine = (line: string) => {
+      let ev: any;
+      try { ev = JSON.parse(line); } catch { return; }
+      if (!ev || typeof ev !== 'object') return;
+      if (typeof ev.stream === 'string') {
+        if (Number.isInteger(ev.seq) && ev.seq > 0 && live.remoteShim) {
+          live.remoteShim.seq = Math.max(live.remoteShim.seq, ev.seq);
+          this.supervisorSeqs[live.record.sessionId] = live.remoteShim.seq;
+        }
+        if (ev.stream === 'attached') {
+          if (Number.isInteger(ev.pid) && ev.pid > 1) {
+            live.remotePid = ev.pid;
+            live.record.pid = ev.pid;
+          }
+          if (live.remoteShim) live.remoteShim.detached = false;
+          live.record.problem = null;
+          this.changed();
+        } else if (ev.stream === 'stdout') {
+          this.printed(live, String(ev.data ?? ''), raw('stdout'));
+        } else if (ev.stream === 'stderr') {
+          raw('stderr')(String(ev.data ?? ''));
+        } else if (ev.stream === 'answers') {
+          feedAnswers(String(ev.data ?? ''));
+        } else if (ev.stream === 'error') {
+          live.record.problem = ev.data?.code === 'ENOENT'
+            ? `${programName} was not found on ${live.place?.label ?? 'the server'}.`
+            : String(ev.data?.message ?? 'Remote session error.');
+        } else if (ev.stream === 'exit') {
+          finishExit(ev.data?.code ?? null);
+        }
+      } else if (typeof ev.kind === 'string') {
+        // Remote host lacked python3 and fell back to direct exec Rscript/python3.
+        directFallback = true;
+        if (live.remoteShim) {
+          void fs.rm(live.remoteShim.leaseFile, { force: true }).catch(() => {});
+          live.remoteShim = undefined;
+        }
+        if (Number.isInteger(ev.seq) && ev.seq > live.mark) this.hold(live, ev.seq, ev);
+        else this.take(live, ev);
+      }
+    };
+
+    for (const line of preloadedLines) handleFrameLine(line);
+
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', (chunk: string) => {
+      if (directFallback) {
+        feedAnswers(chunk);
+        return;
+      }
+      buf += chunk;
+      if (!markerSeen) {
+        const at = buf.indexOf(shimMarker);
+        if (at >= 0) {
+          buf = buf.slice(at + shimMarker.length);
+          markerSeen = true;
+        } else {
+          // Check if direct fallback emitted a raw ready JSON line before any marker.
+          const nl = buf.indexOf('\n');
+          if (nl >= 0) {
+            const first = buf.slice(0, nl);
+            try {
+              const probe = JSON.parse(first);
+              if (probe && typeof probe === 'object' && typeof probe.kind === 'string') {
+                buf = buf.slice(nl + 1);
+                handleFrameLine(first);
+                if (directFallback && buf) { feedAnswers(buf); buf = ''; }
+                return;
+              }
+            } catch { /* ignore login banner lines before marker */ }
+            if (buf.length > 8192) buf = buf.slice(-4096);
+          }
+          return;
+        }
+      }
+      for (let nl = buf.indexOf('\n'); nl >= 0; nl = buf.indexOf('\n')) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (line) handleFrameLine(line);
+      }
+    });
+
+    child.stderr!.setEncoding('utf8');
+    child.stderr!.on('data', (chunk: string) => {
+      if (directFallback) {
+        this.printed(live, chunk, raw('stdout'));
+      } else if (live.record.version === null && live.early.length < 2048) {
+        live.early += chunk;
+      }
+    });
+    child.stdin!.on('error', () => {});
+    child.on('error', error => {
+      if (live.child !== child) return;
+      live.record.problem = (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? `${this.transport(live.place!).program} was not found.`
+        : error.message;
+    });
+    child.on('close', code => {
+      if (live.child !== child) return;
+      if (live.detaching) return;
+      if (live.remoteShim && !live.stopping && !live.processExited && live.record.version !== null && code !== 91) {
+        // SSH transport dropped while remote shim kept the runner alive: detach cleanly instead of killing state!
+        live.child = null;
+        live.remoteShim.detached = true;
+        this.supervisorSeqs[live.record.sessionId] = live.remoteShim.seq;
+        live.record.problem = `The connection to ${live.place!.label} was lost. The remote session stays alive there and will reconnect automatically.`;
+        this.changed();
+        return;
+      }
+      finishExit(code);
+    });
+  }
+
+  private async connectRemoteAttach(place: Place, shimPath: string, sessionId: string, fromSeq: number, root: string, timeoutMs = 15000): Promise<{ ok: true; child: ChildProcess; pid: number | null; initialLines: string[] } | { ok: false; gone: boolean }> {
+    const child = await this.transport(place).spawn(place, remoteShimAttachCommand(place, shimPath, sessionId, fromSeq), root);
+    return new Promise(resolve => {
+      let done = false;
+      let buf = '';
+      let markerSeen = false;
+      const shimMarker = '\x1eRHO\x1e\n';
+      const finish = (res: { ok: true; child: ChildProcess; pid: number | null; initialLines: string[] } | { ok: false; gone: boolean }) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        child.stdout!.removeListener('data', onData);
+        child.removeListener('close', onClose);
+        child.removeListener('error', onErr);
+        if (!res.ok) {
+          try { child.stdin?.end(); child.kill('SIGTERM'); } catch {}
+        }
+        resolve(res);
+      };
+      const timer = setTimeout(() => finish({ ok: false, gone: false }), timeoutMs);
+      const onClose = (code: number | null) => finish({ ok: false, gone: code === 91 });
+      const onErr = () => finish({ ok: false, gone: false });
+      const onData = (chunk: string) => {
+        buf += chunk;
+        if (!markerSeen) {
+          const at = buf.indexOf(shimMarker);
+          if (at < 0) return;
+          buf = buf.slice(at + shimMarker.length);
+          markerSeen = true;
+        }
+        const nl = buf.indexOf('\n');
+        if (nl < 0) return;
+        const first = buf.slice(0, nl);
+        const rest = buf.slice(nl + 1);
+        let msg: any;
+        try { msg = JSON.parse(first); } catch { finish({ ok: false, gone: false }); return; }
+        if (msg?.stream !== 'attached') { finish({ ok: false, gone: false }); return; }
+        const initialLines = rest.split('\n').filter(Boolean);
+        finish({ ok: true, child, pid: Number.isInteger(msg.pid) && msg.pid > 1 ? msg.pid : null, initialLines });
+      };
+      child.stdout!.setEncoding('utf8');
+      child.stdin!.on('error', () => {});
+      child.stdout!.on('data', onData);
+      child.once('close', onClose);
+      child.once('error', onErr);
+    });
+  }
+
+  private async reattachRemoteLive(live: Live): Promise<boolean> {
+    const rs = live.remoteShim;
+    if (!rs) return false;
+    if (!rs.detached && live.child && live.child.exitCode === null && live.child.signalCode === null) return true;
+    if (rs.reconnecting) return rs.reconnecting;
+    const job = (async () => {
+      const res = await this.connectRemoteAttach(rs.place, rs.shimPath, rs.sessionId, rs.seq, live.root, Math.min(15000, this.limits.remoteStartTimeoutMs));
+      if (!res.ok) {
+        if (res.gone && !live.processExited) {
+          live.processExited = true;
+          delete this.supervisorSeqs[live.record.sessionId];
+          void fs.rm(rs.leaseFile, { force: true }).catch(() => {});
+          live.answered = Number.MAX_SAFE_INTEGER; this.marked(live, Number.MAX_SAFE_INTEGER);
+          live.order = live.order.then(() => this.resume(live)).then(() => this.end(live, 255));
+        }
+        return false;
+      }
+      live.child = res.child;
+      rs.detached = false;
+      if (res.pid) { live.remotePid = res.pid; live.record.pid = res.pid; }
+      live.record.problem = null;
+      this.wireRemoteShimChild(live, res.child, live.record.language === 'r' ? 'Rscript' : 'python3', res.initialLines, true);
+      await live.order;
+      this.changed();
+      return true;
+    })();
+    rs.reconnecting = job;
+    try { return await job; }
+    finally { if (rs.reconnecting === job) rs.reconnecting = undefined; }
+  }
+
+  private async reattachRemoteFromLease(record: SessionRecord, cells: CellRecord[], root: string, place: Place, lease: RemoteLeaseFile, leaseFile: string, fromSeq: number): Promise<{ ok: boolean; changed: boolean; gone: boolean }> {
+    const current = cells.find(c => c.sessionId === record.sessionId && c.state === 'running') ?? null;
+    const queued = cells.filter(c => c.sessionId === record.sessionId && c.state === 'queued');
+    let settledQueued = false;
+    for (const c of queued) {
+      Object.assign(c, { state: 'not-run', endedAt: c.endedAt ?? now(), problem: 'Rho closed before this cell ran.' });
+      this.upsertReceipt(c);
+      settledQueued = true;
+    }
+    const res = await this.connectRemoteAttach(place, lease.shimPath, lease.sessionId, fromSeq, root, 10000);
+    if (!res.ok) {
+      if (res.gone) return { ok: false, changed: settledQueued, gone: true };
+      // Host temporarily unreachable: keep Live entry in detached state so later calls auto-reconnect!
+      let settle = () => {}, resolveReady = () => {};
+      const endedPromise = new Promise<void>(r => { settle = r; });
+      const readySettled = new Promise<void>(r => { resolveReady = r; });
+      if (record.state !== 'starting') resolveReady();
+      const live: Live = {
+        started: null, root, ended: endedPromise, settle, readySettled, resolveReady,
+        record, child: null, remoteShim: { sessionId: lease.sessionId, place, shimPath: lease.shimPath, leaseFile, seq: fromSeq, detached: true },
+        processExited: false, pendingRestore: null, place, remotePid: record.pid ?? null,
+        answers: '', early: '', order: Promise.resolve(), queue: [], current, stopping: false,
+        printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks: null, forkGone: null,
+      };
+      this.live.set(slot(record.language, record.notebook), live);
+      return { ok: false, changed: settledQueued, gone: false };
+    }
+    let settle = () => {}, resolveReady = () => {};
+    const endedPromise = new Promise<void>(r => { settle = r; });
+    const readySettled = new Promise<void>(r => { resolveReady = r; });
+    if (record.state !== 'starting') resolveReady();
+    const live: Live = {
+      started: null, root, ended: endedPromise, settle, readySettled, resolveReady,
+      record, child: res.child, remoteShim: { sessionId: lease.sessionId, place, shimPath: lease.shimPath, leaseFile, seq: fromSeq, detached: false },
+      processExited: false, pendingRestore: null, place, remotePid: res.pid ?? record.pid ?? null,
+      answers: '', early: '', order: Promise.resolve(), queue: [], current, stopping: false,
+      printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks: null, forkGone: null,
+    };
+    if (res.pid) record.pid = res.pid;
+    record.problem = null;
+    this.live.set(slot(record.language, record.notebook), live);
+    this.wireRemoteShimChild(live, res.child, record.language === 'r' ? 'Rscript' : 'python3', res.initialLines, true);
+    await live.order;
+    return { ok: true, changed: settledQueued, gone: false };
+  }
+
   // The notebook's live session of the language, started for this caller when there is none: where
   // the cell names, else where the project runs that language (this machine unless chosen). A cell
   // that names another place than where the live session runs is refused; its values stay there.
@@ -1066,14 +1398,23 @@ export class KernelHost {
     const named = interpreter ? await this.program(interpreter) : null;
     if (running && !running.stopping) {
       requireThat(!placeId || placeId === (running.place?.placeId ?? 'local'), 'conflict', `The ${which} runs ${where(running)}. Run the cell there, or stop that session first; its values stay until then.`, { place: running.place?.placeId ?? 'local' });
-      if (!named || !running.place && running.started === named) return running;
+      if (running.remoteShim?.detached) {
+        const reconnected = await this.reattachRemoteLive(running);
+        if (reconnected) return running;
+        // If remote session genuinely exited, `reattachRemoteLive` ended and removed it; fall through to start a new session.
+        if (this.live.get(slot(language, notebook)) === running) {
+          requireThat(false, 'unavailable', `Could not reconnect to ${running.place?.label ?? 'the remote server'}. Check your network/SSH connection and try again.`);
+        }
+      } else if (!named || !running.place && running.started === named) return running;
       // A session in which only this caller ran cells, none of them now, is its own to start
       // again with the program it names. Once anyone else ran a cell there, the values are shared
       // and only the person stops it.
-      const own = !running.place && !running.current && !running.queue.length && this.cells.filter(c => c.sessionId === running.record.sessionId).every(c => c.by === by);
-      requireThat(own, 'conflict', `The ${which} runs ${running.record.program ?? 'another program'}${running.current || running.queue.length ? ' and has a cell running' : ', and others ran cells in it'}. Ask the person to stop it in Sessions, then run this cell again to start one with ${interpreter}; its values stay until then.`, { program: running.started ?? running.record.program ?? null });
-      await this.stopping(this.sessions!, running.record.sessionId, by, { save: true });
-      await running.ended;
+      if (this.live.get(slot(language, notebook)) === running) {
+        const own = !running.place && !running.current && !running.queue.length && this.cells.filter(c => c.sessionId === running.record.sessionId).every(c => c.by === by);
+        requireThat(own, 'conflict', `The ${which} runs ${running.record.program ?? 'another program'}${running.current || running.queue.length ? ' and has a cell running' : ', and others ran cells in it'}. Ask the person to stop it in Sessions, then run this cell again to start one with ${interpreter}; its values stay until then.`, { program: running.started ?? running.record.program ?? null });
+        await this.stopping(this.sessions!, running.record.sessionId, by, { save: true });
+        await running.ended;
+      }
     }
     requireThat(!this.live.get(slot(language, notebook)), 'conflict', 'The session is stopping. Run the cell again when it has ended.');
     const open = [...this.live.values()];
@@ -1155,6 +1496,51 @@ export class KernelHost {
       live.timer = setTimeout(() => { if (record.state === 'starting') { record.problem = `The session did not start within ${Math.round(this.limits.startTimeoutMs / 1000)} s.`; this.stopSupervisor(live); this.signal(live, 'SIGKILL'); } }, this.limits.startTimeoutMs);
       this.wireSupervisorStreams(live, connected.socket, program);
       for (const chunk of connected.initialLines) connected.socket.emit('data', chunk);
+      this.changed();
+      return live;
+    }
+
+    // On a server with keepSessions enabled, launch under the zero-Node POSIX Python 3 stdlib shim
+    // so SSH disconnects / laptop sleep never kill the remote R/Python process or lose its memory.
+    if (place && this.options.keepSessions) {
+      const source = await fs.readFile(runners[language]);
+      const shimSource = await fs.readFile(remoteShimRunner);
+      const runner = `.cache/rho/kernel/runner-${digest(source).slice(0, 16)}${language === 'r' ? '.R' : '.py'}`;
+      const shimPath = `.cache/rho/remote-sessions/shim-${digest(shimSource).slice(0, 16)}.py`;
+      const remoteLeasesDir = await this.remoteLeases();
+      const leaseFile = path.join(remoteLeasesDir, `${record.sessionId}.json`);
+      const remoteProgram = language === 'r' ? 'Rscript' : 'python3';
+      const child = await this.transport(place).spawn(
+        place,
+        remoteShimStartCommand(place, remoteProgram, runner, source.length, shimPath, shimSource.length, record.sessionId, Math.round(this.limits.idleDetachMs / 1000)),
+        root,
+      );
+      const live: Live = {
+        started: selected, root, ended, settle, readySettled, resolveReady, record, child,
+        remoteShim: { sessionId: record.sessionId, place, shimPath, leaseFile, seq: 0, detached: false },
+        processExited: false, pendingRestore, place, remotePid: null, answers: '', early: '', order: Promise.resolve(),
+        queue: [], current: null, stopping: false, printed: '', mark: 0, held: [], answered: 0, looking: null,
+        lookups: Promise.resolve(), forks: null, forkGone: null,
+      };
+      this.live.set(slot(language, notebook), live);
+      record.pid = null;
+      await atomicJson(leaseFile, {
+        sessionId: record.sessionId,
+        placeId: place.placeId,
+        language,
+        ...(notebook ? { notebook } : {}),
+        shimPath,
+        startedAt: record.startedAt,
+      } satisfies RemoteLeaseFile);
+      live.timer = setTimeout(() => {
+        if (record.state === 'starting') {
+          record.problem = `The session did not start within ${Math.round(this.limits.remoteStartTimeoutMs / 1000)} s.`;
+          this.stopSupervisor(live);
+          this.signal(live, 'SIGKILL');
+        }
+      }, this.limits.remoteStartTimeoutMs);
+      this.wireRemoteShimChild(live, child, remoteProgram);
+      child.stdin!.write(Buffer.concat([source, shimSource]));
       this.changed();
       return live;
     }
@@ -1284,9 +1670,13 @@ export class KernelHost {
   // soon, so a session here that has ended is not signalled there either. There a Python session
   // is interrupted with Ctrl+C, which wakes it from a wait as SIGINT does; R takes Ctrl+Break.
   private signal(live: Live, name: GroupSignal) {
-    const exited = live.processExited || (!!live.child && (live.child.exitCode !== null || live.child.signalCode !== null));
+    const exited = live.processExited || (!live.remoteShim && !!live.child && (live.child.exitCode !== null || live.child.signalCode !== null));
     if (!live.place) { if (live.record.pid && !(exited && process.platform === 'win32')) void signalGroup(live.record.pid, name, { ctrlC: live.record.language === 'python' }); return; }
     if (exited) return;
+    if (live.remoteShim && !live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed) {
+      live.child.stdin.write(JSON.stringify({ op: 'signal', signal: name }) + '\n');
+      return;
+    }
     if (live.remotePid) void this.transport(live.place).run(live.place, signalCommand(live.remotePid, name), { timeoutMs: this.limits.remoteSignalTimeoutMs, maxBytes: 4096 });
     if (!live.remotePid || name === 'SIGKILL') { if (live.child?.pid) void signalGroup(live.child.pid, 'SIGKILL'); }
   }
@@ -1656,8 +2046,10 @@ export class KernelHost {
   async inspect(input: InspectInput, tries = 0): Promise<{ state: string; sessionId: string | null; afterCell: number; runningCell: number | null; readAt: string; problem: string | null; object: unknown }> {
     await this.load();
     const live = this.live.get(slot(input.language, input.notebook));
-    const answer = (state: string, extra: { problem?: string | null; object?: unknown } = {}) => ({ state, sessionId: live?.record.sessionId ?? null, afterCell: live?.record.cells ?? 0, runningCell: null as number | null, readAt: now(), problem: extra.problem ?? null, object: extra.object ?? null });
-    if (!live || live.stopping) return answer('none', { problem: `There is no live ${sessionName(input.language, input.notebook)}.` });
+    if (live?.remoteShim?.detached && !live.stopping) await this.reattachRemoteLive(live).catch(() => false);
+    const answer = (state: string, extra: { problem?: string | null; object?: unknown; runningCell?: number | null } = {}) => ({ state, sessionId: live?.record.sessionId ?? null, afterCell: live?.record.cells ?? 0, runningCell: extra.runningCell ?? null, readAt: now(), problem: extra.problem ?? null, object: extra.object ?? null });
+    if (!live || live.stopping || live.record.state === 'ended') return answer('none', { problem: `There is no live ${sessionName(input.language, input.notebook)}.` });
+    if (live.remoteShim?.detached) return answer('busy', { problem: live.record.problem ?? 'Reconnecting to the remote session.' });
     const cell = live.current;
     if (cell && live.forks && tries < 3) {
       const reading = live.lookups.then(() => live.current === cell ? this.askFork(live, cell, input) : null).catch(() => null);
@@ -1665,14 +2057,14 @@ export class KernelHost {
       const got = await reading;
       // The cell ended meanwhile: the session itself is read, or the next cell's fork.
       if (!got) return this.inspect(input, tries + 1);
-      return got.state === 'busy' ? answer('busy', got) : { ...answer(got.state, got), afterCell: cell.number - 1, runningCell: cell.number };
+      return got.state === 'busy' ? answer('busy', { ...got, runningCell: cell.number }) : { ...answer(got.state, got), afterCell: cell.number - 1, runningCell: cell.number };
     }
-    const busy = () => live.record.state === 'starting' ? 'The session is starting.' : live.current || live.queue.length ? 'A cell is running in the session; the value can be read when it ends.' : null;
-    if (busy()) return answer('busy', { problem: busy() });
+    const busy = () => live.record.state === 'starting' ? 'The session is starting.' : live.current ? `Cell ${live.current.number} is running in the session; the value can be read when it ends.` : live.queue.length ? 'A cell is queued in the session; the value can be read when it ends.' : null;
+    if (busy()) return answer('busy', { problem: busy(), runningCell: live.current?.number ?? null });
     const cacheKey = `${live.record.sessionId}:${live.record.cells}:${input.name}:${JSON.stringify(input.path ?? [])}`;
     const cachedFigure = live.inspectedFigures?.get(cacheKey);
     const reading = live.lookups.then(() => {
-      if (busy() || live.stopping || live.record.state === 'ended') return answer(live.record.state === 'ended' ? 'ended' : 'busy', { problem: busy() ?? 'The session ended.' });
+      if (busy() || live.stopping || live.record.state === 'ended') return answer(live.record.state === 'ended' ? 'ended' : 'busy', { problem: busy() ?? 'The session ended.', runningCell: live.current?.number ?? null });
       return new Promise<ReturnType<typeof answer>>(resolve => {
         const lookId = id('i-'), limits = this.limits;
         let told = false;
@@ -2043,6 +2435,27 @@ export class KernelHost {
         });
         live.resolveReady();
         live.settle();
+      } else if (detach && live.remoteShim && !live.stopping && !live.processExited) {
+        live.detaching = true;
+        for (const cell of live.queue) {
+          Object.assign(cell, { state: 'not-run', endedAt: now(), problem: 'Rho closed before this cell ran.' });
+          this.upsertReceipt(cell);
+          this.finish(cell);
+        }
+        live.queue.length = 0;
+        live.looking?.done({ state: 'ended', problem: 'Rho closed while the value was read.' });
+        clearTimeout(live.timer); clearTimeout(live.release);
+        this.supervisorSeqs[live.record.sessionId] = live.remoteShim.seq;
+        this.ackSupervisor(live);
+        // Close SSH attach stdin WITHOUT sending stop: remote zero-Node shim keeps runner alive!
+        if (live.child) {
+          live.child.stdout?.removeAllListeners('data');
+          live.child.stderr?.removeAllListeners('data');
+          live.child.removeAllListeners('close');
+          try { live.child.stdin?.end(); } catch {}
+        }
+        live.resolveReady();
+        live.settle();
       } else {
         toStop.push(live);
       }
@@ -2057,6 +2470,24 @@ export class KernelHost {
     }
     const exits = toStop.map(live => new Promise<void>(resolve => {
       live.stopping = true;
+      if (live.remoteShim) {
+        delete this.supervisorSeqs[live.record.sessionId];
+        void fs.rm(live.remoteShim.leaseFile, { force: true }).catch(() => {});
+        if (live.processExited) return resolve();
+        if (!live.remoteShim.detached && live.child && live.child.exitCode === null && live.child.signalCode === null) {
+          const timer = setTimeout(() => { this.signal(live, 'SIGKILL'); resolve(); }, this.limits.stopGraceMs);
+          live.child.once('exit', () => { clearTimeout(timer); resolve(); });
+          this.stopSupervisor(live);
+          return;
+        }
+        // Detached remote shim: stop cleanly over one-shot remoteShimStopCommand.
+        void this.transport(live.remoteShim.place).run(
+          live.remoteShim.place,
+          remoteShimStopCommand(live.remoteShim.place, live.remoteShim.shimPath, live.remoteShim.sessionId),
+          { timeoutMs: this.limits.stopGraceMs + 1000, maxBytes: 4096 },
+        ).catch(() => {}).finally(() => resolve());
+        return;
+      }
       if (live.processExited || (live.child && (live.child.exitCode !== null || live.child.signalCode !== null))) return resolve();
       const timer = setTimeout(() => { this.signal(live, 'SIGKILL'); resolve(); }, this.limits.stopGraceMs);
       if (live.child) {

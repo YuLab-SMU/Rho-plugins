@@ -55,7 +55,18 @@ export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, 
   const [sort, setSort] = useState<Sort>({ by: 'name', descending: false });
   const [open, setOpen] = useState<string[]>([]);
   const [acting, setActing] = useState(''), [actProblem, setActProblem] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => { setOpen([]); setActProblem(''); }, [session?.sessionId, checkpoint?.checkpointId, shown]);
+  const runningCell = useMemo(
+    () => (session?.state === 'busy' ? read?.cells.find(c => c.sessionId === session.sessionId && c.state === 'running') ?? null : null),
+    [session?.state, session?.sessionId, read?.cells],
+  );
+  useEffect(() => {
+    if (!runningCell) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [runningCell?.cellId]);
   const pane = useRef<HTMLDivElement>(null), [typed, setTyped] = useState(true);
   useLayoutEffect(() => {
     const element = pane.current;
@@ -80,6 +91,13 @@ export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, 
     catch (error) { setActProblem(error instanceof Error ? error.message : 'The checkpoint could not be saved.'); }
     finally { setActing(''); }
   }
+  async function interruptRunning() {
+    if (!runningCell || acting) return;
+    setActing('interrupt'); setActProblem('');
+    try { await call(client, 'kernel.interrupt', { projectId, cellId: runningCell.cellId }); void again(); }
+    catch (error) { setActProblem(error instanceof Error ? error.message : 'The running cell could not be interrupted.'); }
+    finally { setActing(''); }
+  }
 
   const coldSaved = !session && checkpoint && shown ? checkpoint : null;
   const words = query.trim().toLocaleLowerCase();
@@ -98,7 +116,8 @@ export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, 
   const total = all.reduce((sum, v) => sum + v.bytes, 0);
   const head = (by: Sort['by'], label: string) => <button className={'nb-env-sort' + (sort.by === by ? ' on' : '')} aria-label={`Sort by ${label.toLowerCase()}`} onClick={() => setSort(now => ({ by, descending: now.by === by ? !now.descending : by === 'bytes' }))}>
     {label}{sort.by === by && <Icon name="updown" size={10} stroke={2.2} />}</button>;
-  const state = session ? [versionOf(session), whereOf(session), session.state === 'busy' ? 'running a cell' : session.state === 'starting' ? 'starting' : 'idle'].filter(Boolean).join(' · ')
+  const runningElapsed = runningCell?.startedAt ? Math.max(0, Math.floor((nowMs - Date.parse(runningCell.startedAt)) / 1000)) : null;
+  const state = session ? [versionOf(session), whereOf(session), session.state === 'busy' ? (runningCell ? `running cell ${runningCell.number}${runningElapsed !== null ? ` · ${runningElapsed}s` : ''}` : 'running a cell') : session.state === 'starting' ? 'starting' : 'idle'].filter(Boolean).join(' · ')
     : coldSaved && shown ? `${languageName[shown]} · saved checkpoint` : '';
   const stateKind = session ? session.state : coldSaved ? 'saved' : 'off';
   const relationSessionId = session ? session.sessionId : coldSaved?.sessionId;
@@ -117,6 +136,13 @@ export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, 
   return <div className="nb-pane nb-env" data-rho-view-state={session || coldSaved ? 'ready' : 'empty'} ref={pane}>
     {toolbar ? toolbar(headControls) : <header className="nb-env-head">{headControls}</header>}
     {actProblem && <p className="inline-error" role="alert">{actProblem}</p>}
+    {session?.state === 'busy' && runningCell && <div className="nb-env-saved-bar" role="status" aria-label="Running cell">
+      <span><strong>Cell {runningCell.number} is running</strong><small>{runningElapsed !== null ? ` · ${runningElapsed}s elapsed` : ''} · values below reflect state before this cell</small></span>
+      <span className="nb-env-saved-actions">
+        {onCell && <button type="button" className="secondary" onClick={() => onCell(runningCell.cellId, notebook)}>View cell</button>}
+        <button type="button" className="secondary" disabled={!!acting} onClick={() => void interruptRunning()}>{acting === 'interrupt' ? 'Interrupting…' : 'Interrupt'}</button>
+      </span>
+    </div>}
     {coldSaved && shown && <div className="nb-env-saved-bar" role="region" aria-label="Saved checkpoint">
       <span><strong>{all.length + omittedCount} saved {all.length + omittedCount === 1 ? 'value' : 'values'}</strong>{coldSaved.bytes ? <small> · {bytesText(coldSaved.bytes)} on disk · saved at {clock(Date.parse(coldSaved.createdAt))} · restores on next {languageName[shown]} cell</small> : <small> · saved at {clock(Date.parse(coldSaved.createdAt))} · restores on next {languageName[shown]} cell</small>}</span>
       <span className="nb-env-saved-actions">
@@ -229,7 +255,7 @@ function Detail({ client, projectId, cursor, language, notebook, variable, kind,
   return <div className="nb-env-inside" role="group" aria-label={'Inside ' + variable.name}>
     {looks && (problem ? <p className="nb-note">{problem}</p>
       : !reading ? <p className="nb-note">Reading {variable.name}…</p>
-      : reading.state !== 'shown' ? <p className="nb-note">{reading.problem ?? (reading.state === 'busy' ? 'A cell is running; it shows when the cell ends.' : 'It could not be read now.')}</p>
+      : reading.state !== 'shown' ? <p className="nb-note">{reading.problem ?? (reading.state === 'busy' ? `${reading.runningCell ? `Cell ${reading.runningCell}` : 'A cell'} is running; it shows when the cell ends.` : 'It could not be read now.')}</p>
       : columns.length ? <ul className="nb-env-parts">{columns.map(c => <li key={c.name}><code className="nb-env-part">$ {c.name}</code><span className="nb-env-part-type">{c.type}</span><code className="nb-env-part-values">{c.values.join(' ')}{object!.table!.rows > c.values.length ? ' …' : ''}</code></li>)}
           {object!.table!.columnsTotal > columns.length && <li className="nb-note">and {object!.table!.columnsTotal - columns.length} more columns</li>}</ul>
       : parts.length ? <ul className="nb-env-parts">{parts.map(p => <li key={p.index}><code className="nb-env-part">$ {p.name}</code><span className="nb-env-part-type">{p.type}{p.size ? ' · ' + p.size : ''}</span><code className="nb-env-part-values">{p.summary}</code></li>)}
