@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { retainAgentIntent } from './agent-intents.js';
-import { mcpTools as baseTools, buildRhoGraphReadTool, mcpToolsForConnection, normalizeGraphReadInput } from './mcp-entry.js';
+import { mcpTools as baseTools, buildRhoGraphReadTool, buildRhoVisualReadTool, mcpToolsForConnection, normalizeGraphReadInput, normalizeVisualReadInput } from './mcp-entry.js';
 import { LayeredMcp } from './layered.js';
 import { ResultPages, resultLimits } from './result-pages.js';
 import { Ajv } from 'ajv';
@@ -118,9 +118,11 @@ const wireMode = (): 'standard' | 'strict' => {
 const ajv = new Ajv({ strict: false, allowUnionTypes: true, validateFormats: false });
 const baseValidators = Object.fromEntries(baseTools.map(t => [t.name, ajv.compile(t.inputSchema)]));
 const graphStandardValidator = ajv.compile(buildRhoGraphReadTool('standard').inputSchema);
+const visualStandardValidator = ajv.compile(buildRhoVisualReadTool('standard').inputSchema);
 
 const pkgVersion = await fs.readFile(new URL('../package.json', import.meta.url), 'utf8').then(t => String(JSON.parse(t).version ?? '0.5.0')).catch(() => '0.5.0');
 const hasGraphGrant = () => process.env.RHO_DISABLE_WORK_GRAPH !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('graph.read');
+const hasVisualGrant = () => process.env.RHO_DISABLE_VISUAL_LENS !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('visual.read');
 const hasSkillsGrant = () => connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('skill.list') && connection.methods.includes('skill.read');
 const legacyWorkGraphUri = 'skill://rho/layered-work-graph/SKILL.md';
 const skillUri = (owner: string, name: string) => `skill://${owner}/${name}/SKILL.md`;
@@ -132,11 +134,49 @@ const skillSummary = (skill: { id: string; intent?: string; presentation?: { des
 };
 const skillAllowedTools = (id: string) => id === 'rho.work-graph' && hasGraphGrant()
   ? ['rho_graph_read', 'rho_call']
-  : ['rho_index', 'rho_resolve', 'rho_call', 'rho_read'];
+  : id === 'rho.visual-lens' && hasVisualGrant()
+    ? ['rho_visual_read', 'rho_call']
+    : ['rho_index', 'rho_resolve', 'rho_call', 'rho_read'];
 const skillOrder = (a: { id: string; owner?: string }, b: { id: string; owner?: string }) => {
-  const rank = (s: { id: string; owner?: string }) => s.id === 'rho.work-graph' ? 0 : s.id === 'rho.workspace' ? 1 : (s.owner ?? 'rho') === 'rho' ? 2 : 3;
+  const rank = (s: { id: string; owner?: string }) => s.id === 'rho.work-graph' ? 0 : s.id === 'rho.visual-lens' ? 1 : s.id === 'rho.workspace' ? 2 : (s.owner ?? 'rho') === 'rho' ? 3 : 4;
   return rank(a) - rank(b) || a.id.localeCompare(b.id);
 };
+
+// Formats a `visual.read` reply into native MCP multimodal content blocks:
+// a compact JSON text summary (never dumping raw base64 into text tokens) paired with
+// a native `{ type: 'image', data, mimeType }` block when pixels were rendered.
+function formatVisualMcpReply(result: any) {
+  if (!result || typeof result !== 'object' || !result.ok || !result.value || typeof result.value !== 'object') {
+    return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], isError: !result?.ok };
+  }
+  const { image, ...rest } = result.value as Record<string, any>;
+  const hasImage = image && typeof image === 'object' && typeof image.dataBase64 === 'string' && image.dataBase64.length > 0 && typeof image.mimeType === 'string';
+  const imageMeta = hasImage
+    ? {
+        mimeType: image.mimeType,
+        format: image.format,
+        width: image.width,
+        height: image.height,
+        bytes: image.bytes,
+        sha256: image.sha256,
+        ...(image.fallbackFrom ? { fallbackFrom: image.fallbackFrom } : {}),
+      }
+    : undefined;
+  const textPayload = {
+    ...result,
+    value: {
+      ...rest,
+      ...(imageMeta ? { image: imageMeta } : {}),
+    },
+  };
+  const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [
+    { type: 'text', text: JSON.stringify(textPayload) },
+  ];
+  if (hasImage) {
+    content.push({ type: 'image', data: image.dataBase64, mimeType: image.mimeType });
+  }
+  return { content, isError: false };
+}
 const legacyGraphFallbackBody = '# Layered Work Graph (`graph.read` / `rho_graph_read`)\n\nCall `rho_graph_read({})` for overview, `{ nodeId }` to expand, `{ claimId }` or `{ path }` for support lineage, and `{ query }` to search.\n';
 
 const server = new Server(
@@ -249,6 +289,13 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
         isError: !result.ok
       };
     }
+    if (request.params.name === 'rho_visual_read') {
+      requireThat(hasVisualGrant(), 'scope', 'Selected connection does not authorize visual.read.');
+      const normalized = normalizeVisualReadInput(rawInput);
+      requireThat(!Object.hasOwn(normalized, 'projectId') && visualStandardValidator(normalized), 'invalid', 'Input does not match the visual.read contract.');
+      const result = await invoke('visual.read', normalized);
+      return formatVisualMcpReply(result);
+    }
     const validate = baseValidators[request.params.name];
     if (!validate || !validate(rawInput)) {
       const schemaProps = Object.keys(baseTools.find(t => t.name === request.params.name)?.inputSchema?.properties ?? {});
@@ -262,6 +309,10 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
     const callOp = request.params.name === 'rho_call'
       ? (typeof rawInput.operation === 'string' && rawInput.operation ? rawInput.operation : (layer.operationOf(String(rawInput.contractRef ?? '')) ?? 'unknown'))
       : '';
+    if (request.params.name === 'rho_call' && callOp === 'visual.read') {
+      const result = await layer.call(rawInput);
+      return formatVisualMcpReply(result);
+    }
     const result = request.params.name === 'rho_index' ? await layer.index(rawInput)
       : request.params.name === 'rho_resolve' ? await layer.resolve(rawInput)
       : request.params.name === 'rho_read' ? { apiVersion: '2.0', ok: true, value: await results.read(rawInput as any) }

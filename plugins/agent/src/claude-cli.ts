@@ -18,7 +18,11 @@ export class ClaudeCliConversation implements AgentConversation {
     const sessionWrites: Promise<void>[] = [];
     if (turn.signal.aborted) return { state: 'stopped', exit: null, result: null, problem: null };
     const mcp = JSON.stringify({ mcpServers: Object.fromEntries(o.mcpServers.map(s => [s.name, { command: s.command, args: s.args, env: Object.fromEntries(s.env.map(x => [x.name, x.value])) }])) });
-    const defaultRhoTools = ['rho_index', 'rho_resolve', 'rho_call', 'rho_read', ...(process.env.RHO_DISABLE_WORK_GRAPH === '1' ? [] : ['rho_graph_read'])];
+    const defaultRhoTools = [
+      'rho_index', 'rho_resolve', 'rho_call', 'rho_read',
+      ...(process.env.RHO_DISABLE_WORK_GRAPH === '1' ? [] : ['rho_graph_read']),
+      ...(process.env.RHO_DISABLE_VISUAL_LENS === '1' ? [] : ['rho_visual_read']),
+    ];
     const args = ['-p', '--output-format', 'stream-json', '--verbose', ...(o.confirmed ? ['--resume', o.sessionId] : ['--session-id', o.sessionId]),
       '--mcp-config', mcp, '--allowedTools', ...defaultRhoTools.map(name => 'mcp__rho__' + name),
       ...(o.limits.maxAgentTurns !== undefined ? ['--max-turns', String(o.limits.maxAgentTurns)] : []),

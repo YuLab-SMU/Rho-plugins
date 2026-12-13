@@ -16,6 +16,71 @@ export const graphReadAnnotations = {
   openWorldHint: false
 } as const;
 
+export const visualReadAnnotations = graphReadAnnotations;
+
+export const visualReadInputSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    mode: { type: 'string', enum: ['both', 'shot', 'tree'] },
+    target: { type: 'string', enum: ['live', 'headless'] },
+    page: { type: 'string' },
+    workspace: { type: 'string' },
+    view: { type: 'string' },
+    panel: { type: 'string', enum: ['none', 'agent', 'notes'] },
+    chrome: { type: 'string', enum: ['full', 'stage'] },
+    lines: { type: 'string' },
+    note: { type: 'string' },
+    format: { type: 'string', enum: ['webp', 'png'] },
+    maxWidth: { type: 'integer' }
+  }
+};
+
+export function normalizeVisualReadWireSchema(wireMode: 'standard' | 'strict' = 'standard') {
+  if (wireMode !== 'strict') return structuredClone(visualReadInputSchema);
+  const props: Record<string, Record<string, unknown>> = {};
+  const keys = Object.keys(visualReadInputSchema.properties) as Array<keyof typeof visualReadInputSchema.properties>;
+  for (const key of keys) {
+    const raw = structuredClone(visualReadInputSchema.properties[key]) as Record<string, unknown>;
+    const scalarType = raw.type as string;
+    if (Array.isArray(raw.enum)) {
+      props[key] = { type: ['string', 'null'], enum: [...raw.enum, null] };
+    } else {
+      props[key] = { ...raw, type: [scalarType, 'null'] };
+    }
+  }
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: props,
+    required: keys
+  };
+}
+
+export function normalizeVisualReadInput(raw: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'string' && v.trim() === '') continue;
+    clean[k] = v;
+  }
+  if (!clean.page && clean.workspace) {
+    clean.page = 'studio';
+  }
+  return clean;
+}
+
+export function buildRhoVisualReadTool(wireMode: 'standard' | 'strict' = 'standard') {
+  return {
+    name: 'rho_visual_read',
+    title: 'Visual Lens',
+    description: 'Read-only WebUI visual lens: {} live/headless tree+image; mode="tree" fast text; view/page/workspace/lines.',
+    annotations: visualReadAnnotations,
+    inputSchema: normalizeVisualReadWireSchema(wireMode)
+  };
+}
+
 export const graphReadInputSchema = {
   type: 'object',
   additionalProperties: false,
@@ -88,15 +153,20 @@ export function buildRhoGraphReadTool(wireMode: 'standard' | 'strict' = 'standar
 }
 
 export function mcpToolsForConnection(connection: { profile?: string; methods?: string[] }, wireMode: 'standard' | 'strict' = 'standard') {
+  const tools: Array<Record<string, unknown>> = [...mcpTools];
   const canReadGraph = process.env.RHO_DISABLE_WORK_GRAPH !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('graph.read');
-  return canReadGraph ? [...mcpTools, buildRhoGraphReadTool(wireMode)] : mcpTools;
+  if (canReadGraph) tools.push(buildRhoGraphReadTool(wireMode));
+  const canReadVisual = process.env.RHO_DISABLE_VISUAL_LENS !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('visual.read');
+  if (canReadVisual) tools.push(buildRhoVisualReadTool(wireMode));
+  return tools;
 }
 
 export const conditionalMcpTools = [
-  { name: 'rho_graph_read', requiresMethod: 'graph.read', description: buildRhoGraphReadTool().description }
+  { name: 'rho_graph_read', requiresMethod: 'graph.read', description: buildRhoGraphReadTool().description },
+  { name: 'rho_visual_read', requiresMethod: 'visual.read', description: buildRhoVisualReadTool().description }
 ];
 
 export const mcpEntry = {
   entry: './mcp', transport: 'stdio',
-  tools: [...mcpTools, buildRhoGraphReadTool()].map(({ name, description }) => ({ name, description })),
+  tools: [...mcpTools, buildRhoGraphReadTool(), buildRhoVisualReadTool()].map(({ name, description }) => ({ name, description })),
 };

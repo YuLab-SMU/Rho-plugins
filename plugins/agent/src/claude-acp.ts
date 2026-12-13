@@ -8,7 +8,11 @@ export interface ClaudeAcpOptions extends Omit<AcpConversationOptions, 'command'
 }
 export class ClaudeAcpConversation extends AcpConversation {
   constructor(o: ClaudeAcpOptions) {
-    const defaultRhoTools = ['rho_index', 'rho_resolve', 'rho_call', 'rho_read', ...(process.env.RHO_DISABLE_WORK_GRAPH === '1' ? [] : ['rho_graph_read'])];
+    const defaultRhoTools = [
+      'rho_index', 'rho_resolve', 'rho_call', 'rho_read',
+      ...(process.env.RHO_DISABLE_WORK_GRAPH === '1' ? [] : ['rho_graph_read']),
+      ...(process.env.RHO_DISABLE_VISUAL_LENS === '1' ? [] : ['rho_visual_read']),
+    ];
     super({ ...o, command: o.command ?? acpCommand('claude'), ...(o.command ? {} : { client: 'claude' as const }),
       // Expose native task tools on custom models; default ENABLE_TOOL_SEARCH=auto so Rho's compact 3 KB
       // progressive gateway pins cleanly in the Turn-1 prefix cache without mid-run ToolSearch cache busts,

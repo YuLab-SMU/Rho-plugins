@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DocumentEditorView, useDocumentBuffer } from '@rho-workspace/plugin-documents/ui';
-import { cssReferences, dataUrl, htmlLimits, linkGuard, mediaType, onTheWeb, projectPath } from './page.js';
+import { cssReferences, dataUrl, htmlLimits, htmlVisualProbeScript, linkGuard, mediaType, onTheWeb, projectPath } from './page.js';
 
 export interface UiClient { call(method: string, input: any): Promise<any> }
 // Services the application offers any view. Without pageFrame the document shows as its
@@ -56,7 +56,7 @@ function injectStyles() {
 const allowed = (ops: Operation[], method: string) => ops.some(o => o.method === method && o.state === 'available' && o.authorized);
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 
-export interface Prepared { html: string; web: number; unread: string[] }
+export interface Prepared { html: string; web: number; unread: string[]; probeToken: string }
 // The page with the project files it names put into it: stylesheets and scripts as their text,
 // images, media, icons and the fonts and images a stylesheet names as data. A file on the web
 // is left out and counted; one that cannot be read, or past the limits, is named.
@@ -116,10 +116,11 @@ export async function preparePage(text: string, path: string, read?: ShellServic
     ...[...doc.querySelectorAll('style')].map(async style => { style.textContent = await css(style.textContent ?? '', path); }),
     ...[...doc.querySelectorAll('[style*="url(" i]')].map(async element => { element.setAttribute('style', await css(element.getAttribute('style')!, path)); }),
   ]);
+  const probeToken = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Math.random().toString(36).slice(2);
   const guard = doc.createElement('script');
-  guard.textContent = linkGuard;
+  guard.textContent = linkGuard + htmlVisualProbeScript(probeToken);
   doc.head.prepend(guard);
-  return { html: (doc.doctype ? '<!DOCTYPE html>\n' : '') + doc.documentElement.outerHTML, web, unread: [...unread] };
+  return { html: (doc.doctype ? '<!DOCTYPE html>\n' : '') + doc.documentElement.outerHTML, web, unread: [...unread], probeToken };
 }
 
 export function HtmlView(props: HtmlViewProps) {
@@ -147,9 +148,26 @@ export function HtmlView(props: HtmlViewProps) {
   // The frame asks for the page once it is ready; a link it hands back opens a project file.
   const frame = useRef<HTMLIFrameElement>(null), [outside, setOutside] = useState('');
   useEffect(() => {
+    let loaded = false;
+    const visualProbes = new Map<string, (report: unknown) => void>();
+    const registerHost = (window as unknown as {
+      __rhoRegisterVisualFrameProbe?: (el: HTMLIFrameElement | null, fn: (timeoutMs: number) => Promise<unknown>) => () => void;
+    }).__rhoRegisterVisualFrameProbe;
+    const unregister = registerHost && page ? registerHost(frame.current, (timeoutMs: number) => new Promise(resolve => {
+      if (!frame.current?.contentWindow || !loaded) { resolve({ state: 'unbridged' }); return; }
+      const probeId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Math.random().toString(36).slice(2);
+      const timer = window.setTimeout(() => { visualProbes.delete(probeId); resolve({ state: 'timeout' }); }, timeoutMs);
+      visualProbes.set(probeId, report => { window.clearTimeout(timer); resolve(report); });
+      frame.current.contentWindow.postMessage({ type: 'rho-visual-probe', token: page.prepared.probeToken, probeId }, '*');
+    })) : undefined;
     function message(event: MessageEvent) {
       if (!frame.current || event.source !== frame.current.contentWindow || typeof event.data !== 'object' || !event.data) return;
-      if (event.data.type === 'rho-html-ready' && page) frame.current.contentWindow!.postMessage({ type: 'rho-html-page', html: page.prepared.html }, '*');
+      if (event.data.type === 'rho-html-ready' && page) { loaded = true; frame.current.contentWindow!.postMessage({ type: 'rho-html-page', html: page.prepared.html }, '*'); return; }
+      if (event.data.type === 'rho-visual-report' && page && event.data.token === page.prepared.probeToken && typeof event.data.probeId === 'string') {
+        const done = visualProbes.get(event.data.probeId);
+        if (done) { visualProbes.delete(event.data.probeId); done(event.data.report ?? { state: 'ok' }); }
+        return;
+      }
       if (event.data.type === 'rho-html-link' && typeof event.data.href === 'string' && buffer) {
         const target = projectPath(buffer.path, event.data.href);
         if (target && shell?.openPath) { setOutside(''); shell.openPath(target); }
@@ -157,7 +175,7 @@ export function HtmlView(props: HtmlViewProps) {
       }
     }
     window.addEventListener('message', message);
-    return () => window.removeEventListener('message', message);
+    return () => { unregister?.(); visualProbes.clear(); window.removeEventListener('message', message); };
   }, [page, buffer?.path, shell]);
 
   const editable = ['document.edit', 'document.undoOwn', 'document.revert', 'document.change.read'].every(m => allowed(ops, m));
