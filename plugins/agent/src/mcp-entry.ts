@@ -5,7 +5,7 @@ import { layeredSchemas } from './layered-contract.js';
 export const mcpTools = [
   { name: 'rho_index', description: 'List authorized Rho ops by owner/search (or query); returns catalogRef & contractRefs.', inputSchema: layeredSchemas.McpIndexInput },
   { name: 'rho_resolve', description: 'Fetch contracts for selected ops; contractRef first, knownRefs skip cached.', inputSchema: layeredSchemas.McpResolveInput },
-  { name: 'rho_call', description: 'Call resolved op by contractRef (+optional operation) & input; never repeat a write.', inputSchema: layeredSchemas.McpCallInput },
+  { name: 'rho_call', description: 'Call cached/resolved op by operation or contractRef & input; never repeat a write.', inputSchema: layeredSchemas.McpCallInput },
   { name: 'rho_read', description: 'Read a retained result ref by JSON pointer/offset or release it.', inputSchema: layeredSchemas.McpReadInput }
 ];
 
@@ -125,7 +125,7 @@ export function normalizeGraphReadWireSchema(wireMode: 'standard' | 'strict' = '
   };
 }
 
-/** Normalizes strict-mode `null` or empty-string arguments back to `undefined` and auto-infers `mode`. */
+/** Normalizes strict-mode `null` or empty-string arguments back to `undefined`, unwraps accidental `rho_call` envelopes, and auto-infers `mode`. */
 export function normalizeGraphReadInput(raw: Record<string, unknown> | null | undefined): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const clean: Record<string, unknown> = {};
@@ -133,6 +133,17 @@ export function normalizeGraphReadInput(raw: Record<string, unknown> | null | un
     if (v === null || v === undefined) continue;
     if (typeof v === 'string' && v.trim() === '') continue;
     clean[k] = v;
+  }
+  const keys = Object.keys(clean);
+  if (
+    keys.length > 0 &&
+    keys.every(k => k === 'input' || k === 'contractRef' || k === 'operation' || k === 'maxBytes') &&
+    clean.input &&
+    typeof clean.input === 'object' &&
+    !Array.isArray(clean.input) &&
+    (clean.operation === undefined || clean.operation === 'graph.read')
+  ) {
+    return normalizeGraphReadInput(clean.input as Record<string, unknown>);
   }
   if (!clean.mode) {
     if (clean.nodeId) clean.mode = 'node';

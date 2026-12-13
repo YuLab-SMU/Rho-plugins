@@ -1,8 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { canonical, digest } from '@rho-workspace/plugin-contracts';
 import { LayeredMcp } from '../plugins/agent/dist/layered.js';
-import { mcpToolsForConnection } from '../plugins/agent/dist/mcp-entry.js';
+import { mcpToolsForConnection, normalizeGraphReadInput } from '../plugins/agent/dist/mcp-entry.js';
+import { writeClaudePlugin } from '../plugins/agent/dist/claude-plugin.js';
+import { Annotations, readOpenAnnotationSummaries } from '../plugins/annotations/dist/index.js';
+import { Tables, declarationValidator as tableDeclarationValidator } from '../plugins/tables/dist/index.js';
+import { Files } from '../plugins/files/dist/index.js';
 
 test('WP6/WP7 LayeredMcp ergonomics: query alias, optional operation derivation, precise Ajv diagnostics, and RHO_DISABLE_WORK_GRAPH gating', async () => {
   const seenIndexes = [];
@@ -79,19 +86,198 @@ test('WP6/WP7 LayeredMcp ergonomics: query alias, optional operation derivation,
     e => e.kind === 'invalid' && /expectedVersion|replyTo|changeId/.test(e.message),
   );
 
-  // 6. mcpToolsForConnection stays compact <= 3200 B and hides rho_graph_read when RHO_DISABLE_WORK_GRAPH=1.
-  const prev = process.env.RHO_DISABLE_WORK_GRAPH;
+  // 6. mcpToolsForConnection stays compact and honors RHO_DISABLE_WORK_GRAPH / RHO_DISABLE_VISUAL_LENS toggles.
+  const prevGraph = process.env.RHO_DISABLE_WORK_GRAPH;
+  const prevVisual = process.env.RHO_DISABLE_VISUAL_LENS;
   try {
     delete process.env.RHO_DISABLE_WORK_GRAPH;
+    delete process.env.RHO_DISABLE_VISUAL_LENS;
     const withGraph = mcpToolsForConnection({ profile: 'layered-business', methods: ['graph.read'] });
     assert.deepEqual(withGraph.map(t => t.name), ['rho_index', 'rho_resolve', 'rho_call', 'rho_read', 'rho_graph_read']);
-    assert.ok(Buffer.byteLength(JSON.stringify(withGraph)) <= 3200, `tools bytes=${Buffer.byteLength(JSON.stringify(withGraph))}`);
+    assert.ok(Buffer.byteLength(JSON.stringify(withGraph)) <= 3200, `5-tool bytes=${Buffer.byteLength(JSON.stringify(withGraph))}`);
+
+    const withBoth = mcpToolsForConnection({ profile: 'layered-business', methods: ['graph.read', 'visual.read'] });
+    assert.deepEqual(withBoth.map(t => t.name), ['rho_index', 'rho_resolve', 'rho_call', 'rho_read', 'rho_graph_read', 'rho_visual_read']);
+    assert.ok(Buffer.byteLength(JSON.stringify(withBoth)) <= 3900, `6-tool bytes=${Buffer.byteLength(JSON.stringify(withBoth))}`);
+
+    const strictWithBoth = mcpToolsForConnection({ profile: 'layered-business', methods: ['graph.read', 'visual.read'] }, 'strict');
+    const strictVisual = strictWithBoth.find(t => t.name === 'rho_visual_read');
+    assert.ok(strictVisual && Array.isArray(strictVisual.inputSchema.required) && strictVisual.inputSchema.required.length <= 16);
+
+    process.env.RHO_DISABLE_VISUAL_LENS = '1';
+    const withoutVisual = mcpToolsForConnection({ profile: 'layered-business', methods: ['graph.read', 'visual.read'] });
+    assert.deepEqual(withoutVisual.map(t => t.name), ['rho_index', 'rho_resolve', 'rho_call', 'rho_read', 'rho_graph_read']);
+    assert.ok(Buffer.byteLength(JSON.stringify(withoutVisual)) <= 3200);
 
     process.env.RHO_DISABLE_WORK_GRAPH = '1';
-    const withoutGraph = mcpToolsForConnection({ profile: 'layered-business', methods: ['graph.read'] });
-    assert.deepEqual(withoutGraph.map(t => t.name), ['rho_index', 'rho_resolve', 'rho_call', 'rho_read']);
+    const withoutBoth = mcpToolsForConnection({ profile: 'layered-business', methods: ['graph.read', 'visual.read'] });
+    assert.deepEqual(withoutBoth.map(t => t.name), ['rho_index', 'rho_resolve', 'rho_call', 'rho_read']);
   } finally {
-    if (prev === undefined) delete process.env.RHO_DISABLE_WORK_GRAPH;
-    else process.env.RHO_DISABLE_WORK_GRAPH = prev;
+    if (prevGraph === undefined) delete process.env.RHO_DISABLE_WORK_GRAPH;
+    else process.env.RHO_DISABLE_WORK_GRAPH = prevGraph;
+    if (prevVisual === undefined) delete process.env.RHO_DISABLE_VISUAL_LENS;
+    else process.env.RHO_DISABLE_VISUAL_LENS = prevVisual;
+  }
+});
+
+test('WP11-WP13a: operation-only cached rho_call, rho_graph_read envelope unwrap, Stop hook, defaulted data.page, optional replyTo & .rho anchor sanitization', async () => {
+  const seenCalls = [];
+  const kernelContract = {
+    method: 'kernel.run',
+    owner: 'kernel',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        language: { enum: ['r', 'python'] },
+        code: { type: 'string', minLength: 1 },
+        changeId: { type: 'string', minLength: 1 },
+      },
+      required: ['language', 'code', 'changeId'],
+    },
+    outputSchema: { type: 'object' },
+    definitions: {},
+    requiredSkillRefs: [],
+  };
+  const kernelObj = { ref: digest(canonical(kernelContract)), kind: 'contract', content: kernelContract };
+
+  const layer = new LayeredMcp(
+    { profile: 'layered-business', methods: ['kernel.run', 'action.lookup'] },
+    {
+      invoke: async (method, input, ref) => {
+        seenCalls.push({ method, input, ref });
+        return { ok: true, value: { ran: true } };
+      },
+      retain: async () => {},
+    },
+  );
+
+  // Uncached operation-only call fails with condition naming rho_resolve.
+  await assert.rejects(
+    layer.call({ operation: 'kernel.run', input: { language: 'python', code: '1+1', changeId: 'c1' } }),
+    e => e.kind === 'condition' && /rho_resolve/.test(e.message),
+  );
+  // Missing both operation and contractRef fails with invalid.
+  await assert.rejects(
+    layer.call({ input: {} }),
+    e => e.kind === 'invalid',
+  );
+
+  // Seeded contract allows 1-step `{ operation, input }` call while still sending verified contractRef.
+  assert.equal(layer.seed([kernelObj]), 1);
+  assert.equal(layer.contractRefOf('kernel.run'), kernelObj.ref);
+  const callRes = await layer.call({
+    operation: 'kernel.run',
+    input: { language: 'python', code: 'print(42)', changeId: 'c1' },
+  });
+  assert.equal(callRes.ok, true);
+  assert.equal(seenCalls.length, 1);
+  assert.equal(seenCalls[0].method, 'kernel.run');
+  assert.equal(seenCalls[0].ref, kernelObj.ref);
+
+  // Uncached other operation still rejected.
+  await assert.rejects(
+    layer.call({ operation: 'action.lookup', input: { operationId: 'op-1' } }),
+    e => e.kind === 'condition' && /rho_resolve/.test(e.message),
+  );
+
+  // normalizeGraphReadInput unwraps accidental rho_call envelope for graph.read.
+  assert.deepEqual(
+    normalizeGraphReadInput({ contractRef: 'a'.repeat(64), input: { query: 'fit_day3' } }),
+    { query: 'fit_day3', mode: 'search' },
+  );
+  assert.deepEqual(
+    normalizeGraphReadInput({ contractRef: 'a'.repeat(64), input: {} }),
+    {},
+  );
+  // Non-graph.read operation envelope is NOT silently unwrapped.
+  assert.equal(
+    normalizeGraphReadInput({ contractRef: 'a'.repeat(64), operation: 'kernel.run', input: {} }).operation,
+    'kernel.run',
+  );
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rho-wp11-plugins-'));
+  try {
+    // writeClaudePlugin accepts Stop hook with no matcher.
+    const pluginDir = await writeClaudePlugin(path.join(tmpDir, 'plugins'), {
+      name: 'rho',
+      version: '0.5.17',
+      description: 'Test stop hook',
+      skills: [],
+      hooks: [{ event: 'Stop', command: { file: process.execPath, args: ['-e', 'process.stdout.write("{}")'] }, timeoutSeconds: 10 }],
+    });
+    const hooksJson = JSON.parse(await fs.readFile(path.join(pluginDir, 'hooks', 'hooks.json'), 'utf8'));
+    assert.equal(hooksJson.hooks.Stop.length, 1);
+
+    // Tables.page defaults offset=0 and limit=50 when omitted.
+    const projDir = path.join(tmpDir, 'proj');
+    const internalCsv = '.rho/plugins/runs/' + 'b'.repeat(64) + '/artifacts/partial_fit.csv';
+    await fs.mkdir(path.dirname(path.join(projDir, internalCsv)), { recursive: true });
+    await fs.writeFile(path.join(projDir, internalCsv), 'sample_id,value\ns1,10\ns2,20\n', 'utf8');
+    const files = new Files(projDir, 'proj-wp11', {}, [tableDeclarationValidator]);
+    const reg = await files.register(
+      internalCsv,
+      { operationId: 'op-1', inputs: [], transform: 'test' },
+      'partial',
+      { rows: 2 },
+      {
+        path: internalCsv,
+        kind: 'table',
+        format: {
+          encoding: 'csv',
+          columns: [
+            { name: 'sample_id', type: 'string', nullValues: [] },
+            { name: 'value', type: 'number', nullValues: [] },
+          ],
+          key: { column: 'sample_id', namespace: 'samples' },
+        },
+      },
+    );
+    const tables = new Tables(files);
+    const paged = await tables.page({ id: reg.id, version: reg.version });
+    assert.equal(paged.offset, 0);
+    assert.equal(paged.rows.length, 2);
+
+    // Annotations: sanitize `.rho/plugins/runs/...` anchor path and allow optional `replyTo`.
+    const annotations = new Annotations(projDir, { tables, files });
+    const created = await annotations.create(
+      {
+        annotationId: 'handoff-1',
+        expectedVersion: 0,
+        changeId: 'create-1',
+        anchor: { kind: 'table', resource: { id: reg.id, version: reg.version }, entities: ['s1'] },
+        text: 'Inspect partial output.',
+      },
+      'browser:local',
+    );
+    const summaries = await readOpenAnnotationSummaries(projDir);
+    assert.equal(summaries.length, 1);
+    assert.equal(summaries[0].anchorSummary, 'run-artifact:partial_fit.csv rows:s1');
+    assert.equal(summaries[0].path, undefined);
+    assert.deepEqual(summaries[0].resource, { id: reg.id, version: reg.version });
+
+    const replied = await annotations.reply(
+      {
+        annotationId: 'handoff-1',
+        expectedVersion: created.version,
+        changeId: 'reply-1',
+        text: 'Verified partial rows without duplicate execution.',
+      },
+      'agent:test',
+    );
+    assert.equal(replied.version, 2);
+    assert.equal(replied.messages.length, 2);
+    assert.equal(replied.messages[1].replyTo, created.messages[0].id);
+
+    // Stale expectedVersion still fails even when replyTo is omitted.
+    await assert.rejects(
+      annotations.reply(
+        { annotationId: 'handoff-1', expectedVersion: 1, changeId: 'reply-stale', text: 'Late' },
+        'agent:test',
+      ),
+      e => e.kind === 'stale',
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

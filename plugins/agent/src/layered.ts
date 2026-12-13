@@ -49,6 +49,14 @@ export class LayeredMcp {
     const object = this.cache.get(contractRef)?.object;
     return object?.kind === 'contract' && typeof object.content?.method === 'string' ? object.content.method : undefined;
   }
+  // Inspect cached verified contractRef for an operation name (newest LRU match) without altering order.
+  contractRefOf(operation: string): string | undefined {
+    let matched: string | undefined;
+    for (const [ref, entry] of this.cache.entries()) {
+      if (entry.object?.kind === 'contract' && entry.object.content?.method === operation) matched = ref;
+    }
+    return matched;
+  }
   async index(input: any) {
     const role = this.connection.profile === 'layered-presentation' ? 'presentation' : this.connection.methods.includes('binding.activity.append') ? 'adapter' : 'business';
     const search = input.search ?? input.query;
@@ -62,15 +70,19 @@ export class LayeredMcp {
     return result;
   }
   async call(input: any) {
-    const record = this.get(input.contractRef), object = record?.object;
     const requestedOp = typeof input.operation === 'string' && input.operation.length > 0 ? input.operation : undefined;
+    const explicitRef = typeof input.contractRef === 'string' && input.contractRef.length > 0 ? input.contractRef : undefined;
+    requireThat(Boolean(explicitRef || requestedOp), 'invalid', 'Pass contractRef or a pre-cached operation name alongside input.');
+    const effectiveRef = explicitRef ?? (requestedOp ? this.contractRefOf(requestedOp) : undefined);
+    const record = effectiveRef ? this.get(effectiveRef) : undefined;
+    const object = record?.object;
     const operation = requestedOp ?? (object?.kind === 'contract' ? object.content.method : undefined);
     const mismatch = object?.kind === 'contract' && requestedOp && object.content.method !== requestedOp;
     requireThat(
-      object?.kind === 'contract' && operation && object.content.method === operation,
+      Boolean(effectiveRef && object?.kind === 'contract' && operation && object.content.method === operation),
       'condition',
       mismatch
-        ? `Contract ${String(input.contractRef).slice(0, 12)}… belongs to "${object.content.method}", not "${requestedOp}". Omit operation or pass "${object.content.method}".`
+        ? `Contract ${String(effectiveRef).slice(0, 12)}… belongs to "${object.content.method}", not "${requestedOp}". Omit operation or pass "${object.content.method}".`
         : `Resolve this complete selected contract first${requestedOp ? ` via rho_resolve({ catalogRef, selected: ["${requestedOp}"] })` : ' via rho_resolve'}; summary, stale references and partial pages cannot authorize execution.`,
     );
     requireThat(this.connection.methods.includes(operation) && (this.connection.profile !== 'layered-presentation' || ['workspace.observe', 'workspace.enhance'].includes(operation)), 'scope', 'Selected profile does not grant this operation.');
@@ -90,9 +102,9 @@ export class LayeredMcp {
       errs.length ? { operation, issues: errs } : { operation });
     }
     await this.ports.retain(operation, input.input);
-    const result = await this.ports.invoke(operation, input.input, input.contractRef);
+    const result = await this.ports.invoke(operation, input.input, effectiveRef);
     // A contract the composition no longer offers is not knowledge to keep across messages.
-    if (!result.ok && ['stale', 'unavailable', 'scope', 'unauthorized'].includes(result.error.kind)) { this.used -= record!.bytes; this.cache.delete(input.contractRef); await this.ports.forget?.(input.contractRef).catch(() => {}); }
+    if (!result.ok && ['stale', 'unavailable', 'scope', 'unauthorized'].includes(result.error.kind)) { this.used -= record!.bytes; this.cache.delete(effectiveRef!); await this.ports.forget?.(effectiveRef!).catch(() => {}); }
     return result;
   }
 }

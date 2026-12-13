@@ -272,7 +272,20 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
     if (request.params.name === 'rho_graph_read') {
       requireThat(hasGraphGrant(), 'scope', 'Selected connection does not authorize graph.read.');
       const normalized = normalizeGraphReadInput(rawInput);
-      requireThat(!Object.hasOwn(normalized, 'projectId') && graphStandardValidator(normalized), 'invalid', 'Input does not match the graph.read contract.');
+      if (Object.hasOwn(normalized, 'projectId') || !graphStandardValidator(normalized)) {
+        const allowedFields = Object.keys(buildRhoGraphReadTool('standard').inputSchema.properties ?? {});
+        const errs = Object.hasOwn(normalized, 'projectId')
+          ? ['projectId is injected automatically by the private connection']
+          : (graphStandardValidator.errors ?? []).slice(0, 3).map((e: any) => {
+              if (e.keyword === 'additionalProperties' && e.params?.additionalProperty) return `unknown field "${e.params.additionalProperty}"`;
+              if (e.keyword === 'required' && e.params?.missingProperty) return `missing required field "${e.params.missingProperty}"`;
+              return `${e.instancePath || '/'}: ${e.message ?? e.keyword}`;
+            });
+        const contractHint = typeof rawInput.contractRef === 'string'
+          ? ' Use rho_call to execute contractRef operations; rho_graph_read accepts flat fields directly.'
+          : '';
+        requireThat(false, 'invalid', `Invalid arguments for rho_graph_read${errs.length ? ` (${errs.join('; ')})` : ''}. Allowed fields: ${allowedFields.join(', ')}.${contractHint}`, { tool: 'rho_graph_read', allowedFields, issues: errs });
+      }
       const explicitLimit = typeof normalized.limit === 'number' ? normalized.limit : 0;
       const graphMaxBytes = explicitLimit > 50 ? Math.min(262144, explicitLimit * 1024) : 16384;
       const result = await results.deliver('graph.read', () => invoke('graph.read', normalized), graphMaxBytes);

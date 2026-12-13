@@ -42,6 +42,14 @@ function summarizeThreadAnchor(t: any): {
   const rawPath = String(
     a.path ?? t?.source?.path ?? t?.source?.source?.path ?? t?.source?.metadata?.path ?? '',
   ).replace(/^\.?\//, '');
+  const internalRunMatch = rawPath.match(/^\.rho\/plugins\/runs\/[a-f0-9]+\/(?:artifacts\/)?(.+)$/i);
+  const isInternalRhoPath = rawPath === '.rho' || rawPath.startsWith('.rho/');
+  const displayPath = internalRunMatch
+    ? `run-artifact:${internalRunMatch[1]}`
+    : isInternalRhoPath
+      ? `rho-artifact:${path.basename(rawPath)}`
+      : rawPath;
+  const publicPath = isInternalRhoPath ? '' : rawPath;
   const anchorKind = typeof a.kind === 'string' && a.kind ? a.kind : undefined;
   let locus = '';
   let fallback = 'file';
@@ -60,13 +68,13 @@ function summarizeThreadAnchor(t: any): {
     fallback = 'image';
     locus = 'region';
   }
-  const anchorSummary = `${rawPath || fallback}${locus ? ' ' + locus : ''}`.trim();
+  const anchorSummary = `${displayPath || fallback}${locus ? ' ' + locus : ''}`.trim();
   const rawRes = a.resource ?? t?.source?.resource;
   const resource = rawRes && typeof rawRes.id === 'string' && typeof rawRes.version === 'string'
     ? { id: rawRes.id, version: rawRes.version }
     : undefined;
   return {
-    ...(rawPath ? { path: rawPath } : {}),
+    ...(publicPath ? { path: publicPath } : {}),
     ...(anchorKind ? { anchorKind } : {}),
     ...(locus ? { locus } : {}),
     anchorSummary,
@@ -309,7 +317,8 @@ export class Annotations {
     const old = current?.receipts.find((r: any) => r.changeId === b.changeId);
     if (old) { requireThat(old.requestDigest === requestDigest, 'conflict', 'Annotation changeId names different content or author.'); return { ...current, receipt: old }; }
     requireThat((current?.version ?? 0) === b.expectedVersion, 'stale', 'Annotation version changed; reconcile missing receipts without replay.', { actualVersion: current?.version ?? 0 });
-    requireThat(reply ? current && current.messages.some((m: any) => m.id === b.replyTo) : !current && b.expectedVersion === 0, 'condition', 'Creation requires a new thread; replies require an explicit existing message.');
+    const resolvedReplyTo = reply ? (typeof b.replyTo === 'string' && b.replyTo.length > 0 ? b.replyTo : current?.messages?.at(-1)?.id) : undefined;
+    requireThat(reply ? Boolean(current && resolvedReplyTo && current.messages.some((m: any) => m.id === resolvedReplyTo)) : !current && b.expectedVersion === 0, 'condition', 'Creation requires a new thread; replies require an explicit existing message.');
     requireThat(current || all.length < this.limits.maxThreads, 'limit', 'Annotation thread budget reached; submitted content is retained.', { limit: 'maxThreads', maximum: this.limits.maxThreads });
     requireThat(all.reduce((n, t) => n + t.messages.length, 0) < this.limits.maxMessages, 'limit', 'Annotation message budget reached; submitted content is retained.', { limit: 'maxMessages', maximum: this.limits.maxMessages });
     const documents = this.sources.documents;
@@ -421,7 +430,7 @@ export class Annotations {
     }
     const version = (current?.version ?? 0) + 1;
     const receipt = { changeId: b.changeId, requestDigest, version, author, at: now() };
-    const message = { id: digest(canonical([b.annotationId, version, requestDigest])), author, at: receipt.at, draft: draftPayload, ...(reply ? { replyTo: b.replyTo } : {}), ...(b.resources ? { resources: b.resources.map((r: ResourceRef) => ({ id: r.id, version: r.version })) } : {}) };
+    const message = { id: digest(canonical([b.annotationId, version, requestDigest])), author, at: receipt.at, draft: draftPayload, ...(reply ? { replyTo: resolvedReplyTo } : {}), ...(b.resources ? { resources: b.resources.map((r: ResourceRef) => ({ id: r.id, version: r.version })) } : {}) };
     const receipts = [...(current?.receipts ?? []), receipt].slice(-this.limits.maxReceipts);
     const result: any = {
       annotationId: b.annotationId,

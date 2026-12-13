@@ -180,8 +180,10 @@ export class Tables {
     const entry = await this.loadTable(ref);
     return { resource: entry.resource, rows: [...entry.rows], columns: entry.columns, entityKey: entry.entityKey, namespace: entry.namespace };
   }
-  async page(ref: ResourceRef, offset: number, limit: number, sort?: any, filter?: any) {
-    requireThat(Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(limit) && limit > 0 && limit <= this.limits.maxPageRows, 'limit', 'Table page exceeds the row budget.', { limit: 'maxPageRows', maximum: this.limits.maxPageRows });
+  async page(ref: ResourceRef, offset = 0, limit = 50, sort?: any, filter?: any) {
+    const pageOffset = offset ?? 0;
+    const pageLimit = limit ?? 50;
+    requireThat(Number.isSafeInteger(pageOffset) && pageOffset >= 0 && Number.isSafeInteger(pageLimit) && pageLimit > 0 && pageLimit <= this.limits.maxPageRows, 'limit', 'Table page exceeds the row budget.', { limit: 'maxPageRows', maximum: this.limits.maxPageRows });
     const table = await this.loadTable(ref);
     if (filter) {
       const col = table.columns.find(c => c.name === filter.column);
@@ -219,7 +221,7 @@ export class Tables {
         table.view = { key: viewKey, rows };
       }
     }
-    return { resource: publicResource(table.resource), columns: table.columns, total: table.rows.length, filtered: rows.length, offset, nextOffset: Math.min(rows.length, offset + limit), more: offset + limit < rows.length, rows: rows.slice(offset, offset + limit), entityKey: table.entityKey, namespace: table.namespace };
+    return { resource: publicResource(table.resource), columns: table.columns, total: table.rows.length, filtered: rows.length, offset: pageOffset, nextOffset: Math.min(rows.length, pageOffset + pageLimit), more: pageOffset + pageLimit < rows.length, rows: rows.slice(pageOffset, pageOffset + pageLimit), entityKey: table.entityKey, namespace: table.namespace };
   }
   async compare(left: ResourceRef, right: ResourceRef, options: { leftKey: string; rightKey: string; leftNamespace: string; rightNamespace: string; mapping: 'equal-string'; leftField?: string; rightField?: string; fields?: Array<{ leftField: string; rightField: string }>; join: 'left' | 'inner' | 'full' }) {
     const a = await this.loadTable(left), b = await this.loadTable(right);

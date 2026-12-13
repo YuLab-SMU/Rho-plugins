@@ -25,11 +25,13 @@ const legacyContracts = {
         },
         "offset": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "default": 0
         },
         "limit": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "default": 50
         },
         "sort": {
           "type": "object",
@@ -83,9 +85,7 @@ const legacyContracts = {
         }
       },
       "required": [
-        "resource",
-        "offset",
-        "limit"
+        "resource"
       ]
     },
     "outputSchema": {

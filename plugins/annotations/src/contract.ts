@@ -675,7 +675,7 @@ export const inputs = {
       draft: draftSchema,
       text: noteText,
       resources: replyResources,
-    }, ['annotationId', 'expectedVersion', 'changeId', 'replyTo']),
+    }, ['annotationId', 'expectedVersion', 'changeId']),
     anyOf: [{ required: ['draft'] }, { required: ['text'] }],
   },
   'annotation.update': obj({

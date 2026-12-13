@@ -11,7 +11,7 @@ import { canonical, digest, requireThat } from '@rho-workspace/plugin-contracts'
 // The protected resource is the session's own context and start-up: at most this many skills
 // and hooks, each skill at most this large. More is refused before anything is written.
 export const claudePluginLimits = { maxSkills: 32, maxHooks: 16, maxSkillBytes: 65536 };
-export type ClaudeHookEvent = 'PreToolUse' | 'PostToolUse' | 'SessionStart';
+export type ClaudeHookEvent = 'PreToolUse' | 'PostToolUse' | 'SessionStart' | 'Stop';
 export interface ClaudePluginSkill { name: string; description: string; content: string }
 export interface ClaudePluginHook { event: ClaudeHookEvent; matcher?: string; command: { file: string; args: string[] }; timeoutSeconds?: number }
 export interface ClaudePlugin { name: string; version: string; description: string; skills: ClaudePluginSkill[]; hooks: ClaudePluginHook[] }
@@ -26,8 +26,8 @@ export async function writeClaudePlugin(parent: string, plugin: ClaudePlugin, li
   for (const s of plugin.skills) requireThat(name.test(s.name) && s.description.length > 0 && s.description.length <= 1024 && !/[\r\n]/.test(s.description) && Buffer.byteLength(s.content) <= limits.maxSkillBytes, 'invalid', 'Each skill needs a lowercase name, a one-line description and content within maxSkillBytes.', { skill: s.name });
   requireThat(new Set(plugin.skills.map(s => s.name)).size === plugin.skills.length, 'invalid', 'Skill names must be unique.');
   for (const h of plugin.hooks) {
-    const validEvent = ['PreToolUse', 'PostToolUse', 'SessionStart'].includes(h.event);
-    const validMatcher = h.event === 'SessionStart'
+    const validEvent = ['PreToolUse', 'PostToolUse', 'SessionStart', 'Stop'].includes(h.event);
+    const validMatcher = h.event === 'SessionStart' || h.event === 'Stop'
       ? (h.matcher === undefined || /^[A-Za-z0-9_|*]{1,256}$/.test(h.matcher))
       : (typeof h.matcher === 'string' && /^[A-Za-z0-9_|*]{1,256}$/.test(h.matcher));
     requireThat(validEvent && validMatcher && path.isAbsolute(h.command.file) && (h.timeoutSeconds ?? 10) > 0 && (h.timeoutSeconds ?? 10) <= 60, 'invalid', 'Each hook needs a known event, a tool matcher, an absolute command and a timeout of at most 60 s.');
