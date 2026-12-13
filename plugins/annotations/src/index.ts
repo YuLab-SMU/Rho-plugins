@@ -8,13 +8,30 @@ import { inputs, outputs, feedbackComposerPropsSchema } from './contract.js';
 import { lineRangeOf, quoteOf, rowSignature } from './projection.js';
 export * from './projection.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
-export const annotationLimits = { maxThreads: 128, maxMessages: 256, maxAnnotationBytes: 32 * 1024 * 1024, maxReceipts: 256, maxDecisions: 256 };
+export const annotationLimits = {
+  maxThreads: 128,
+  maxMessages: 256,
+  maxAnnotationBytes: 32 * 1024 * 1024,
+  maxReceipts: 256,
+  maxDecisions: 256,
+  defaultClaimTtlMs: 300_000,
+  maxClaimTtlMs: 900_000,
+};
+export interface AnnotationClaim {
+  principal: string;
+  label?: string;
+  claimedAt: string;
+  expiresAt: string;
+  ttlMs?: number;
+}
 export interface OpenAnnotationSummary {
   annotationId: string;
   anchorSummary: string;
   preview: string;
   unread: boolean;
   handedOff: boolean;
+  handoffEpoch?: number;
+  claim?: AnnotationClaim;
   path?: string;
   anchorKind?: string;
   locus?: string;
@@ -23,6 +40,24 @@ export interface OpenAnnotationSummary {
   replyTo?: string;
   messageCount?: number;
   rowPreview?: string;
+}
+
+function activeClaimOf(raw: any, nowMs = Date.now()): AnnotationClaim | undefined {
+  if (!raw || typeof raw !== 'object' || typeof raw.principal !== 'string' || typeof raw.expiresAt !== 'string') return undefined;
+  const exp = Date.parse(raw.expiresAt);
+  if (!Number.isFinite(exp) || exp <= nowMs) return undefined;
+  return {
+    principal: raw.principal,
+    ...(typeof raw.label === 'string' && raw.label ? { label: raw.label } : {}),
+    claimedAt: typeof raw.claimedAt === 'string' ? raw.claimedAt : raw.expiresAt,
+    expiresAt: raw.expiresAt,
+    ...(typeof raw.ttlMs === 'number' ? { ttlMs: raw.ttlMs } : {}),
+  };
+}
+function currentHandoffEpochOf(t: any): number {
+  const fromHandoff = typeof t?.handoff?.epoch === 'number' ? t.handoff.epoch : (t?.handoff ? 1 : 0);
+  const fromLast = typeof t?.lastHandoffEpoch === 'number' ? t.lastHandoffEpoch : 0;
+  return Math.max(fromHandoff, fromLast);
 }
 
 export interface ColdAnnotationThread extends OpenAnnotationSummary {
@@ -118,12 +153,16 @@ export async function readOpenAnnotationSummaries(projectRoot: string): Promise<
       const hasAgentReply = (t.messages ?? []).some((m: any) => typeof m?.author === 'string' && m.author.startsWith('agent:'));
       const meta = summarizeThreadAnchor(t);
       const rowPreview = formatCompactRowPreview(t.source?.rows);
+      const handoffEpoch = t.handoff ? Math.max(1, currentHandoffEpochOf(t)) : undefined;
+      const claim = activeClaimOf(t.claim);
       out.push({
         annotationId: String(t.annotationId),
         anchorSummary: meta.anchorSummary,
         preview,
         unread: !hasAgentRead && !hasAgentReply && !(latest?.author ?? '').startsWith('agent:'),
         handedOff: !!t.handoff,
+        ...(handoffEpoch !== undefined ? { handoffEpoch } : {}),
+        ...(claim ? { claim } : {}),
         ...(meta.path ? { path: meta.path } : {}),
         ...(meta.anchorKind ? { anchorKind: meta.anchorKind } : {}),
         ...(meta.locus ? { locus: meta.locus } : {}),
@@ -235,7 +274,8 @@ export class Annotations {
         sourceStatus = { state: 'same-version' };
       }
     } catch { sourceStatus = { state: 'source-unavailable', snapshot: 'retained' }; }
-    return { ...thread, sourceStatus };
+    const liveClaim = activeClaimOf(thread.claim);
+    return { ...thread, ...(thread.claim !== undefined ? { claim: liveClaim ?? null } : {}), sourceStatus };
   }
   async create(b: any, author: string) { return this.submit(b, author, false); }
   async reply(b: any, author: string) { return this.submit(b, author, true); }
@@ -247,7 +287,7 @@ export class Annotations {
     const old = current.receipts.find((r: any) => r.changeId === b.changeId);
     if (old) { requireThat(old.requestDigest === requestDigest, 'conflict', 'Update changeId names different content or author.'); return { ...current, receipt: old }; }
     requireThat(current.version === b.expectedVersion, 'stale', 'Annotation advanced; read the current thread before updating.', { actualVersion: current.version });
-    requireThat(b.status !== undefined || b.pinned !== undefined || b.handoff !== undefined || b.editMessage !== undefined, 'invalid', 'Specify status, pinned, handoff or editMessage to update.');
+    requireThat(b.status !== undefined || b.pinned !== undefined || b.handoff !== undefined || b.claim !== undefined || b.editMessage !== undefined, 'invalid', 'Specify status, pinned, handoff, claim or editMessage to update.');
     const version = current.version + 1, at = now();
     let messages = current.messages;
     if (b.editMessage) {
@@ -263,11 +303,47 @@ export class Annotations {
         draft: { source: { kind: 'inline' }, sha256: digest(b.editMessage.text), text: b.editMessage.text },
       });
     }
-    const nextHandoff = b.handoff === undefined
-      ? current.handoff
-      : b.handoff === null
-        ? null
-        : { requestedAt: at, requestedBy: author, ...(b.handoff.targetConversationId !== undefined ? { targetConversationId: b.handoff.targetConversationId } : {}) };
+    const baseEpoch = currentHandoffEpochOf(current);
+    const reopeningHandedOff = b.status === 'open' && current.status === 'resolved' && Boolean(current.handoff);
+    let nextHandoff: any;
+    let nextLastEpoch: number | undefined = typeof current.lastHandoffEpoch === 'number' ? current.lastHandoffEpoch : undefined;
+    let handoffEpochAdvanced = false;
+    if (b.handoff === undefined) {
+      if (reopeningHandedOff) {
+        const nextEpoch = baseEpoch + 1;
+        nextHandoff = { ...current.handoff, requestedAt: at, requestedBy: author, epoch: nextEpoch };
+        nextLastEpoch = nextEpoch;
+        handoffEpochAdvanced = true;
+      } else {
+        nextHandoff = current.handoff;
+      }
+    } else if (b.handoff === null) {
+      nextHandoff = null;
+      if (baseEpoch > 0) nextLastEpoch = baseEpoch;
+    } else {
+      const nextEpoch = baseEpoch + 1;
+      nextHandoff = {
+        requestedAt: at,
+        requestedBy: author,
+        epoch: nextEpoch,
+        ...(b.handoff.targetConversationId !== undefined ? { targetConversationId: b.handoff.targetConversationId } : {}),
+      };
+      nextLastEpoch = nextEpoch;
+      handoffEpochAdvanced = true;
+    }
+    // Advisory TTL claim lease: expires automatically and never blocks human edits, resolve, reassign or delete.
+    let nextClaim: any = current.claim;
+    if (b.claim === null) {
+      nextClaim = null;
+    } else if (b.claim && typeof b.claim === 'object') {
+      const rawTtl = typeof b.claim.ttlMs === 'number' && Number.isFinite(b.claim.ttlMs) ? Math.trunc(b.claim.ttlMs) : this.limits.defaultClaimTtlMs;
+      const ttlMs = Math.min(this.limits.maxClaimTtlMs, Math.max(1000, rawTtl));
+      const expiresAt = new Date(Date.parse(at) + ttlMs).toISOString();
+      const label = typeof b.claim.label === 'string' && b.claim.label.trim() ? b.claim.label.trim().slice(0, 128) : undefined;
+      nextClaim = { principal: author, ...(label ? { label } : {}), claimedAt: at, expiresAt, ttlMs };
+    } else if (handoffEpochAdvanced || b.status === 'resolved' || b.handoff === null) {
+      if (nextClaim !== undefined) nextClaim = null;
+    }
     const receipt = { changeId: b.changeId, requestDigest, version, author, at };
     const receipts = [...current.receipts, receipt].slice(-this.limits.maxReceipts);
     const next: any = {
@@ -277,6 +353,8 @@ export class Annotations {
       ...(b.status !== undefined ? { status: b.status } : {}),
       ...(b.pinned !== undefined ? { pinned: !!b.pinned } : {}),
       ...(nextHandoff !== undefined ? { handoff: nextHandoff } : {}),
+      ...(nextLastEpoch !== undefined ? { lastHandoffEpoch: nextLastEpoch } : {}),
+      ...(nextClaim !== undefined ? { claim: nextClaim } : {}),
       receipts,
       receipt,
       retainedFromVersion: receipts[0].version,
@@ -336,7 +414,19 @@ export class Annotations {
     const requestDigest = digest(canonical({ b, author, reply }));
     const old = current?.receipts.find((r: any) => r.changeId === b.changeId);
     if (old) { requireThat(old.requestDigest === requestDigest, 'conflict', 'Annotation changeId names different content or author.'); return { ...current, receipt: old }; }
-    requireThat((current?.version ?? 0) === b.expectedVersion, 'stale', 'Annotation version changed; reconcile missing receipts without replay.', { actualVersion: current?.version ?? 0 });
+    if (reply && b.handoffEpoch !== undefined) {
+      requireThat(Number.isSafeInteger(b.handoffEpoch) && b.handoffEpoch > 0, 'invalid', 'handoffEpoch must be a positive integer.');
+      const currentEpoch = currentHandoffEpochOf(current);
+      if (currentEpoch > b.handoffEpoch) {
+        requireThat(false, 'stale', 'Handoff epoch advanced; read the current note before replying.', {
+          reason: 'stale_handoff_epoch',
+          actualVersion: current?.version ?? 0,
+          currentHandoffEpoch: currentEpoch,
+          latestText: current?.messages?.at(-1)?.draft?.text ?? '',
+        });
+      }
+    }
+    requireThat((current?.version ?? 0) === b.expectedVersion, 'stale', 'Annotation version changed; reconcile missing receipts without replay.', { actualVersion: current?.version ?? 0, ...(currentHandoffEpochOf(current) > 0 ? { currentHandoffEpoch: currentHandoffEpochOf(current) } : {}) });
     const resolvedReplyTo = reply ? (typeof b.replyTo === 'string' && b.replyTo.length > 0 ? b.replyTo : current?.messages?.at(-1)?.id) : undefined;
     requireThat(reply ? Boolean(current && resolvedReplyTo && current.messages.some((m: any) => m.id === resolvedReplyTo)) : !current && b.expectedVersion === 0, 'condition', 'Creation requires a new thread; replies require an explicit existing message.');
     requireThat(current || all.length < this.limits.maxThreads, 'limit', 'Annotation thread budget reached; submitted content is retained.', { limit: 'maxThreads', maximum: this.limits.maxThreads });
@@ -463,6 +553,8 @@ export class Annotations {
       status: current?.status ?? 'open',
       pinned: current?.pinned ?? b.pinned ?? true,
       ...(current?.handoff !== undefined ? { handoff: current.handoff } : {}),
+      ...(typeof current?.lastHandoffEpoch === 'number' ? { lastHandoffEpoch: current.lastHandoffEpoch } : {}),
+      ...(current?.claim !== undefined ? { claim: reply && current.claim?.principal === author ? null : current.claim } : {}),
       reads: current?.reads ?? [],
       receipts,
       receipt,

@@ -26,7 +26,7 @@ export class ClaudeAcpConversation extends AcpConversation {
     const disallowedTools = process.env.RHO_CLAUDE_KEEP_ALL_TOOLS === '1'
       ? (o.disallowedTools ?? [])
       : [...new Set([...defaultClaudeDisallowedTools, ...(o.disallowedTools ?? [])])];
-    super({ ...o, command: o.command ?? acpCommand('claude'), ...(o.command ? {} : { client: 'claude' as const }),
+    super({ ...o, supportsSessionSystemPrompt: o.supportsSessionSystemPrompt ?? true, command: o.command ?? acpCommand('claude'), ...(o.command ? {} : { client: 'claude' as const }),
       // Default ENABLE_TOOL_SEARCH=auto so Rho's compact progressive gateway pins cleanly in the
       // Turn-1 prefix cache without mid-run ToolSearch cache busts, while disallowedTools keeps
       // unused CLI-TUI schemas (~49 KB) out of every turn and CLAUDE_CODE_ENABLE_TODO_TOOLS stays

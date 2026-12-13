@@ -43,10 +43,15 @@ export interface AcpConversationOptions {
   // Trusted embedding configuration, never supplied by a model or a prompt.
   command: { file: string; args: string[] }; env?: NodeJS.ProcessEnv;
   model?: string; sessionMeta?: acp.NewSessionRequest['_meta'];
-  // What the embedding application tells the Agent about this session, appended to the
-  // Agent's own system prompt (ACP systemPrompt, append mode) when the session is created
-  // and when it is loaded again. Trusted embedding configuration, like the command.
+  // What the embedding application tells the Agent about this session. Sent via the
+  // non-standard ACP `systemPrompt` append extension ONLY when `supportsSessionSystemPrompt`
+  // is true (first-party Claude/Codex adapters) or the Agent advertises `systemPrompt` in its
+  // `initialize` capabilities; strict ACP v1 agents receive the instructions once as a
+  // fenced context block prepended to the first prompt turn. Trusted embedding configuration.
   instructions?: string;
+  // Explicit opt-in for the non-standard `NewSessionRequest.systemPrompt` extension.
+  // First-party Claude/Codex adapters set this true; generic ACP v1 agents default to false.
+  supportsSessionSystemPrompt?: boolean;
   // The person's choices among the settings the Agent offers (model, effort, mode…), by
   // ACP setting id. Applied once the session exists and before any message is sent; a
   // setting or value the Agent does not offer fails the message instead of being dropped.
@@ -78,6 +83,7 @@ export class AcpConversation implements AgentConversation {
   private identity: AgentSessionIdentity | null = null;
   private canCloseSession = false;
   private canDeleteSession = false;
+  private pendingPromptInstructions: string | undefined;
   private settings: acp.SessionConfigOption[] = [];
   private phase: 'setup' | 'prompt' | 'idle' = 'idle';
   private fault: string | null = null;
@@ -194,12 +200,21 @@ export class AcpConversation implements AgentConversation {
       if (initialized.protocolVersion !== 1) throw new Error('The selected Agent does not support ACP v1.');
       this.canCloseSession = initialized.agentCapabilities?.sessionCapabilities?.close != null;
       this.canDeleteSession = initialized.agentCapabilities?.sessionCapabilities?.delete != null;
+      const caps: any = initialized.agentCapabilities;
+      const sendSystemPrompt = Boolean(
+        o.instructions && (
+          o.supportsSessionSystemPrompt === true
+          || Boolean(caps?.systemPrompt)
+          || Boolean(caps?._meta?.systemPrompt)
+          || Boolean(caps?.sessionCapabilities?.systemPrompt)
+        )
+      );
+      this.pendingPromptInstructions = o.instructions && !sendSystemPrompt ? o.instructions : undefined;
       const params = { cwd: o.cwd, mcpServers: o.mcpServers, ...(o.sessionMeta ? { _meta: o.sessionMeta } : {}),
-        ...(o.instructions ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: o.instructions }] } } : {}) } as acp.NewSessionRequest;
+        ...(sendSystemPrompt ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: o.instructions! }] } } : {}) } as acp.NewSessionRequest;
       let model: string | undefined;
       this.observationOrigin = this.sessionId ? 'history' : 'initial';
       if (this.sessionId) {
-        const caps: any = initialized.agentCapabilities;
         if (caps?.loadSession) {
           const loaded = await connection.agent.request(acp.methods.agent.session.load, { ...params, sessionId: this.sessionId });
           this.settings = (loaded as { configOptions?: acp.SessionConfigOption[] | null }).configOptions ?? [];
@@ -213,7 +228,6 @@ export class AcpConversation implements AgentConversation {
           throw new Error('This Agent cannot load the original session. Nothing was resent.');
         }
       } else if (o.forkFrom) {
-        const caps: any = initialized.agentCapabilities;
         if (!caps?.sessionCapabilities?.fork) throw new Error('This Agent cannot continue a copy of a session. Nothing was sent.');
         const forked: any = await connection.agent.request('session/fork' as any, { ...params, sessionId: o.forkFrom } as any);
         if (typeof forked?.sessionId !== 'string' || forked.sessionId === o.forkFrom) throw new Error('The Agent did not create a separate copy of the session. Nothing was sent.');
@@ -309,7 +323,15 @@ export class AcpConversation implements AgentConversation {
       if (turn.signal.aborted) return { state: 'stopped', result: null, exit: this.exit, problem: null };
       if (this.identity?.model) turn.event({ type: 'model', model: this.identity.model });
       this.phase = 'prompt'; sent = true;
-      const response = await this.connection!.agent.request(acp.methods.agent.session.prompt, { sessionId: this.sessionId!, prompt: [{ type: 'text', text: turn.text }] });
+      let promptText = turn.text;
+      if (this.pendingPromptInstructions) {
+        // Escape leading `/slash` tokens with U+2060 word joiner so strict ACP agents never
+        // interpret workspace instructions as client slash commands.
+        const safeInstructions = this.pendingPromptInstructions.replace(/^(\s*)\//gm, '$1/\u2060');
+        promptText = `[Rho workspace session context]\n${safeInstructions}\n[/Rho workspace session context]\n\n${turn.text}`;
+        this.pendingPromptInstructions = undefined;
+      }
+      const response = await this.connection!.agent.request(acp.methods.agent.session.prompt, { sessionId: this.sessionId!, prompt: [{ type: 'text', text: promptText }] });
       const reason = response.stopReason;
       const state = reason === 'end_turn' ? 'completed' : reason === 'cancelled' ? 'stopped' : 'failed';
       return { state, exit: null, problem: null, result: { isError: state === 'failed', kind: 'acp', reason, steps: null,

@@ -11,6 +11,8 @@ export interface GenericAcpOptions extends Omit<AcpConversationOptions, 'command
 export class GenericAcpConversation extends AcpConversation {
   constructor(o: GenericAcpOptions) {
     // A supplied command skips the missing-client check: the operator named the program.
-    super({ ...o, command: o.command });
+    // Strict ACP v1 default: do not send non-standard `systemPrompt` in `session/new`/`session/load`
+    // unless explicitly opted in or advertised by the Agent's `initialize` capabilities.
+    super({ ...o, supportsSessionSystemPrompt: o.supportsSessionSystemPrompt ?? false, command: o.command });
   }
 }

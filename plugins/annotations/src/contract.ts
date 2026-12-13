@@ -641,7 +641,15 @@ const handoffSchema = obj({
   requestedAt: { type: 'string', format: 'date-time' },
   requestedBy: text,
   targetConversationId: { anyOf: [text, { type: 'null' }] },
+  epoch: version,
 }, ['requestedAt', 'requestedBy']);
+const claimSchema = obj({
+  principal: text,
+  label: { type: 'string', minLength: 1, maxLength: 128 },
+  claimedAt: { type: 'string', format: 'date-time' },
+  expiresAt: { type: 'string', format: 'date-time' },
+  ttlMs: { type: 'integer', minimum: 1000, maximum: 900000 },
+}, ['principal', 'claimedAt', 'expiresAt']);
 
 const tp = annotationSchemas.thread.properties as any;
 tp.decisions = { type: 'array', maxItems: 256, items: decision };
@@ -649,6 +657,8 @@ tp.kind = { enum: ['question', 'note', 'explanation'] };
 tp.status = { enum: ['open', 'resolved'] };
 tp.pinned = { type: 'boolean' };
 tp.handoff = { anyOf: [handoffSchema, { type: 'null' }] };
+tp.lastHandoffEpoch = version;
+tp.claim = { anyOf: [claimSchema, { type: 'null' }] };
 tp.reads = { type: 'array', maxItems: 128, items: readReceipt };
 
 export const inputs = {
@@ -672,6 +682,7 @@ export const inputs = {
       expectedVersion: version,
       changeId,
       replyTo: text,
+      handoffEpoch: version,
       draft: draftSchema,
       text: noteText,
       resources: replyResources,
@@ -685,6 +696,7 @@ export const inputs = {
     status: { enum: ['open', 'resolved'] },
     pinned: { type: 'boolean' },
     handoff: { anyOf: [obj({ targetConversationId: { anyOf: [text, { type: 'null' }] } }, []), { type: 'null' }] },
+    claim: { anyOf: [obj({ ttlMs: { type: 'integer', minimum: 1000, maximum: 900000 }, label: { type: 'string', minLength: 1, maxLength: 128 } }, []), { type: 'null' }] },
     editMessage: obj({ messageId: { type: 'string', pattern: '^[a-f0-9]{64}$' }, text: noteText }, ['messageId', 'text']),
   }, ['annotationId', 'expectedVersion', 'changeId']),
   'annotation.delete': obj({
