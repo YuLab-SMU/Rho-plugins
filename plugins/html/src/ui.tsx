@@ -146,9 +146,11 @@ export function HtmlView(props: HtmlViewProps) {
     return () => { live = false; clearTimeout(timer); };
   }, [buffer?.content, buffer?.path, showSource, shell]);
   // The frame asks for the page once it is ready; a link it hands back opens a project file.
-  const frame = useRef<HTMLIFrameElement>(null), [outside, setOutside] = useState('');
+  const frame = useRef<HTMLIFrameElement>(null), [outside, setOutside] = useState(''), [frameReady, setFrameReady] = useState(false);
   useEffect(() => {
     let loaded = false;
+    let readyTimer: number | null = null;
+    setFrameReady(false);
     const visualProbes = new Map<string, (report: unknown) => void>();
     const registerHost = (window as unknown as {
       __rhoRegisterVisualFrameProbe?: (el: HTMLIFrameElement | null, fn: (timeoutMs: number) => Promise<unknown>) => () => void;
@@ -162,7 +164,13 @@ export function HtmlView(props: HtmlViewProps) {
     })) : undefined;
     function message(event: MessageEvent) {
       if (!frame.current || event.source !== frame.current.contentWindow || typeof event.data !== 'object' || !event.data) return;
-      if (event.data.type === 'rho-html-ready' && page) { loaded = true; frame.current.contentWindow!.postMessage({ type: 'rho-html-page', html: page.prepared.html }, '*'); return; }
+      if (event.data.type === 'rho-html-ready' && page) {
+        loaded = true;
+        frame.current.contentWindow!.postMessage({ type: 'rho-html-page', html: page.prepared.html }, '*');
+        if (readyTimer !== null) window.clearTimeout(readyTimer);
+        readyTimer = window.setTimeout(() => { readyTimer = null; setFrameReady(true); }, 60);
+        return;
+      }
       if (event.data.type === 'rho-visual-report' && page && event.data.token === page.prepared.probeToken && typeof event.data.probeId === 'string') {
         const done = visualProbes.get(event.data.probeId);
         if (done) { visualProbes.delete(event.data.probeId); done(event.data.report ?? { state: 'ok' }); }
@@ -175,7 +183,7 @@ export function HtmlView(props: HtmlViewProps) {
       }
     }
     window.addEventListener('message', message);
-    return () => { unregister?.(); visualProbes.clear(); window.removeEventListener('message', message); };
+    return () => { if (readyTimer !== null) window.clearTimeout(readyTimer); unregister?.(); visualProbes.clear(); window.removeEventListener('message', message); };
   }, [page, buffer?.path, shell]);
 
   const editable = ['document.edit', 'document.undoOwn', 'document.revert', 'document.change.read'].every(m => allowed(ops, m));
@@ -194,7 +202,8 @@ export function HtmlView(props: HtmlViewProps) {
       editable={editable} saveable={allowed(ops, 'document.save')} askable={allowed(ops, 'context.create')} extensionsFor={shell?.languageExtensions} />
   </div>;
   const prepared = page?.prepared, unread = prepared?.unread ?? [];
-  return <div className="rho-html" aria-label={buffer ? buffer.path : 'HTML page'}>
+  const viewState = failure || problem ? 'error' : !page || !frameReady ? 'loading' : 'ready';
+  return <div className="rho-html" data-rho-view-state={viewState} aria-label={buffer ? buffer.path : 'HTML page'}>
     {header ?? <div className="rho-html-bar">{modes}</div>}
     {prepared && prepared.web > 0 && <p className="rho-html-note">This page names {prepared.web} {prepared.web === 1 ? 'file' : 'files'} on the web, which it shows without.</p>}
     {unread.length > 0 && <p className="rho-html-note">Shown without {unread.length === 1 ? 'a project file it names' : unread.length + ' project files it names'}: {unread.slice(0, 4).join(', ')}{unread.length > 4 ? '…' : ''}</p>}
