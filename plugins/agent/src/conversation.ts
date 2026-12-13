@@ -85,7 +85,7 @@ export function visibleError(error: unknown, env: NodeJS.ProcessEnv = process.en
   for (const [key, value] of Object.entries(env)) if (value && /TOKEN|KEY|SECRET|PASSWORD|BASE_URL/i.test(key)) text = text.split(value).join('[private]');
   return text.replace(/https?:\/\/[^\s"'<>]+/g, '[private URL]').slice(0, 2048);
 }
-export { ClaudeAcpConversation, type ClaudeAcpOptions } from './claude-acp.js';
+export { ClaudeAcpConversation, defaultClaudeDisallowedTools, type ClaudeAcpOptions } from './claude-acp.js';
 export { writeClaudePlugin, claudePluginLimits, type ClaudePlugin, type ClaudePluginSkill, type ClaudePluginHook } from './claude-plugin.js';
 export { CodexAcpConversation, type CodexAcpOptions } from './codex-acp.js';
 export { GenericAcpConversation, type GenericAcpOptions } from './generic-acp.js';

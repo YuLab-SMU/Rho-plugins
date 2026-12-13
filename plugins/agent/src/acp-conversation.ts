@@ -112,7 +112,11 @@ export class AcpConversation implements AgentConversation {
       const name = ('name' in u && typeof u.name === 'string' ? u.name : undefined) ?? (typeof meta?.toolName === 'string' ? meta.toolName : undefined);
       const toolName = name ?? u.title;
       if (toolName && this.toolTitles.size < 512) this.toolTitles.set(u.toolCallId,toolName.slice(0,1024));
-      const operation = /^(mcp__rho__|mcp\.rho\.)rho_call$/.test(toolName ?? '') && typeof input?.operation === 'string' ? input.operation : undefined;
+      const operation = /^(mcp__rho__|mcp\.rho\.)rho_call$/.test(toolName ?? '') && typeof input?.operation === 'string'
+        ? input.operation
+        : /^(mcp__rho__|mcp\.rho\.)rho_kernel_run$/.test(toolName ?? '')
+          ? 'kernel.run'
+          : undefined;
       const title = stepText(u.title), detail = toolDetail(input);
       const purpose = typeof input?.command === 'string' ? stepText(input.description, 200) : undefined;
       const toolKind = 'kind' in u && toolKinds.includes(u.kind as AgentToolKind) ? u.kind as AgentToolKind : undefined;

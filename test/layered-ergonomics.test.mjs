@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { canonical, digest } from '@rho-workspace/plugin-contracts';
 import { LayeredMcp } from '../plugins/agent/dist/layered.js';
-import { mcpToolsForConnection, normalizeGraphReadInput } from '../plugins/agent/dist/mcp-entry.js';
+import { mcpToolsForConnection, normalizeGraphReadInput, normalizeKernelRunInput } from '../plugins/agent/dist/mcp-entry.js';
+import { defaultClaudeDisallowedTools } from '../plugins/agent/dist/conversation.js';
 import { writeClaudePlugin } from '../plugins/agent/dist/claude-plugin.js';
 import { Annotations, readOpenAnnotationSummaries } from '../plugins/annotations/dist/index.js';
 import { Tables, declarationValidator as tableDeclarationValidator } from '../plugins/tables/dist/index.js';
@@ -145,6 +146,7 @@ test('WP11-WP13a: operation-only cached rho_call, rho_graph_read envelope unwrap
     { profile: 'layered-business', methods: ['kernel.run', 'action.lookup'] },
     {
       invoke: async (method, input, ref) => {
+        if (method === 'capability.index') return { ok: true, value: { entries: [] } };
         seenCalls.push({ method, input, ref });
         return { ok: true, value: { ran: true } };
       },
@@ -279,5 +281,107 @@ test('WP11-WP13a: operation-only cached rho_call, rho_graph_read envelope unwrap
     );
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('WP16-WP20: auto-resolve authorized rho_call, mismatched contractRef healing, leaked envelope strip, data.page shorthand, rho_kernel_run & disallowed CLI tools', async () => {
+  const mkContract = (method, owner, inputSchema) => {
+    const content = { method, owner, inputSchema, outputSchema: { type: 'object' }, definitions: {}, requiredSkillRefs: [] };
+    return { ref: digest(canonical(content)), kind: 'contract', content };
+  };
+  const lookupContract = mkContract('action.lookup', 'rho', {
+    type: 'object', additionalProperties: false,
+    properties: { operationId: { type: 'string', minLength: 1 } },
+    required: ['operationId'],
+  });
+  const listContract = mkContract('resource.list', 'files', {
+    type: 'object', additionalProperties: false,
+    properties: { operationId: { type: 'string', minLength: 1 } },
+    required: ['operationId'],
+  });
+  const pageContract = mkContract('data.page', 'tables', {
+    type: 'object', additionalProperties: false,
+    properties: {
+      resource: {
+        type: 'object', additionalProperties: false,
+        properties: { id: { type: 'string', minLength: 1 }, version: { type: 'string', pattern: '^[a-f0-9]{64}$' } },
+        required: ['id', 'version'],
+      },
+      offset: { type: 'integer', minimum: 0 },
+      limit: { type: 'integer', minimum: 1 },
+    },
+    required: ['resource'],
+  });
+  const catalog = { 'action.lookup': lookupContract, 'resource.list': listContract, 'data.page': pageContract };
+  const calls = [];
+  let resolveCount = 0;
+
+  const layer = new LayeredMcp(
+    { profile: 'layered-business', methods: ['action.lookup', 'resource.list', 'data.page'] },
+    {
+      invoke: async (method, input, ref) => {
+        if (method === 'capability.index') {
+          const search = input.query?.search;
+          const entries = Object.values(catalog)
+            .filter(c => !search || c.content.method.includes(search))
+            .map(c => ({ id: c.content.method, owner: c.content.owner, contractRef: c.ref }));
+          return { ok: true, value: { catalogRef: '1'.repeat(64), entries } };
+        }
+        if (method === 'capability.resolve') {
+          resolveCount++;
+          const items = (input.selected ?? []).map(id => catalog[id]).filter(Boolean);
+          return { ok: true, value: { items } };
+        }
+        calls.push({ method, input, ref });
+        return { ok: true, value: { ok: true } };
+      },
+      retain: async () => {},
+    },
+  );
+
+  // 1. Uncached authorized operation auto-resolves in 1 step and caches contract for subsequent calls.
+  const r1 = await layer.call({ operation: 'action.lookup', input: { operationId: 'op-1' } });
+  assert.equal(r1.ok, true);
+  assert.equal(resolveCount, 1);
+  assert.equal(calls[0].method, 'action.lookup');
+  assert.equal(calls[0].ref, lookupContract.ref);
+
+  // 2. Mismatched neighboring contractRef pasted onto an authorized operation self-heals to the target operation's contract.
+  const r2 = await layer.call({
+    operation: 'resource.list',
+    contractRef: lookupContract.ref,
+    input: { operationId: 'op-1', contractRef: lookupContract.ref, operation: 'resource.list' },
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(calls[1].method, 'resource.list');
+  assert.equal(calls[1].ref, listContract.ref);
+  assert.deepEqual(calls[1].input, { operationId: 'op-1' });
+
+  // 3. data.page accepts `resource: "<id>@<ver>"` and `{ resourceId, version }` shorthand.
+  const ver = 'c'.repeat(64);
+  const r3 = await layer.call({ operation: 'data.page', input: { resource: `res-1@${ver}` } });
+  assert.equal(r3.ok, true);
+  assert.deepEqual(calls[2].input, { resource: { id: 'res-1', version: ver } });
+
+  const r4 = await layer.call({ operation: 'data.page', input: { resourceId: 'res-2', version: ver, limit: 25 } });
+  assert.equal(r4.ok, true);
+  assert.deepEqual(calls[3].input, { resource: { id: 'res-2', version: ver }, limit: 25 });
+
+  // 4. Unauthorized operation is still strictly rejected without widening scope.
+  await assert.rejects(
+    layer.call({ operation: 'kernel.run', input: { language: 'python', code: '1+1', changeId: 'x' } }),
+    e => e.kind === 'condition' || e.kind === 'scope',
+  );
+
+  // 5. rho_kernel_run conditional exposure, byte budget, and input normalization.
+  const withKernel = mcpToolsForConnection({ profile: 'layered-business', methods: ['graph.read', 'visual.read', 'kernel.run'] });
+  assert.deepEqual(withKernel.map(t => t.name), ['rho_index', 'rho_resolve', 'rho_call', 'rho_read', 'rho_graph_read', 'rho_visual_read', 'rho_kernel_run']);
+  assert.ok(Buffer.byteLength(JSON.stringify(withKernel)) <= 4500, `7-tool bytes=${Buffer.byteLength(JSON.stringify(withKernel))}`);
+  const normKr = normalizeKernelRunInput({ language: 'PY', code: 'print(1)' }, () => 'kr-auto-1');
+  assert.deepEqual(normKr, { language: 'python', code: 'print(1)', changeId: 'kr-auto-1', waitMs: 120000 });
+
+  // 6. defaultClaudeDisallowedTools filters non-ACP heavy CLI/TUI tools.
+  for (const name of ['DesignSync', 'Monitor', 'SendMessage', 'CronCreate', 'EnterWorktree', 'EnterPlanMode']) {
+    assert.ok(defaultClaudeDisallowedTools.includes(name), `missing ${name}`);
   }
 });

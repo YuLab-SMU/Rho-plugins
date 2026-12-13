@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { retainAgentIntent } from './agent-intents.js';
-import { mcpTools as baseTools, buildRhoGraphReadTool, buildRhoVisualReadTool, mcpToolsForConnection, normalizeGraphReadInput, normalizeVisualReadInput } from './mcp-entry.js';
+import { mcpTools as baseTools, buildRhoGraphReadTool, buildRhoVisualReadTool, buildRhoKernelRunTool, mcpToolsForConnection, normalizeGraphReadInput, normalizeVisualReadInput, normalizeKernelRunInput } from './mcp-entry.js';
 import { LayeredMcp } from './layered.js';
 import { ResultPages, resultLimits } from './result-pages.js';
 import { Ajv } from 'ajv';
@@ -99,7 +99,13 @@ async function knowledgeStore(descriptor: string, who: { projectId: string; prof
   };
 }
 const knowledge = await knowledgeStore(descriptor, connection);
-const layer = new LayeredMcp(connection, { invoke, retain: (method, input) => retainAgentIntent(descriptor, c, method, input, Number(process.env.RHO_MAX_AGENT_INTENTS ?? 256)), remember: object => knowledge.remember(object), forget: ref => knowledge.forget(ref) }, cacheEntries, cacheBytes);
+const layer = new LayeredMcp(
+  connection,
+  { invoke, retain: (method, input) => retainAgentIntent(descriptor, c, method, input, Number(process.env.RHO_MAX_AGENT_INTENTS ?? 256)), remember: object => knowledge.remember(object), forget: ref => knowledge.forget(ref) },
+  cacheEntries,
+  cacheBytes,
+  { autoResolve: process.env.RHO_MCP_REQUIRE_EXPLICIT_RESOLVE !== '1' },
+);
 layer.seed(await knowledge.load());
 const results = new ResultPages(path.dirname(descriptor), digest(c.projectId + ':' + c.externalSessionId + ':' + c.token), async operation => {
   const index = await layer.index({ search: operation });
@@ -119,11 +125,15 @@ const ajv = new Ajv({ strict: false, allowUnionTypes: true, validateFormats: fal
 const baseValidators = Object.fromEntries(baseTools.map(t => [t.name, ajv.compile(t.inputSchema)]));
 const graphStandardValidator = ajv.compile(buildRhoGraphReadTool('standard').inputSchema);
 const visualStandardValidator = ajv.compile(buildRhoVisualReadTool('standard').inputSchema);
+const kernelStandardValidator = ajv.compile(buildRhoKernelRunTool('standard').inputSchema);
 
 const pkgVersion = await fs.readFile(new URL('../package.json', import.meta.url), 'utf8').then(t => String(JSON.parse(t).version ?? '0.5.0')).catch(() => '0.5.0');
 const hasGraphGrant = () => process.env.RHO_DISABLE_WORK_GRAPH !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('graph.read');
 const hasVisualGrant = () => process.env.RHO_DISABLE_VISUAL_LENS !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('visual.read');
+const hasKernelGrant = () => process.env.RHO_DISABLE_KERNEL_TOOL !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('kernel.run');
 const hasSkillsGrant = () => connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('skill.list') && connection.methods.includes('skill.read');
+const kernelRunPrefix = 'kr-' + digest(c.projectId + ':' + c.externalSessionId + ':' + process.pid + ':' + Date.now()).slice(0, 8);
+let kernelRunSeq = 0;
 const legacyWorkGraphUri = 'skill://rho/layered-work-graph/SKILL.md';
 const skillUri = (owner: string, name: string) => `skill://${owner}/${name}/SKILL.md`;
 const skillSummary = (skill: { id: string; intent?: string; presentation?: { description?: string }; content?: string }) => {
@@ -177,11 +187,149 @@ function formatVisualMcpReply(result: any) {
   }
   return { content, isError: false };
 }
+const INTERNAL_RUN_DIR_RE = /^(?:\.\/)?\.rho[\\/]plugins[\\/]runs[\\/][a-f0-9]{64}(?:[\\/](.*))?$/i;
+const INTERNAL_RUN_ARTIFACT_RE = /^(?:\.\/)?\.rho[\\/]plugins[\\/]runs[\\/][a-f0-9]{64}[\\/]artifacts[\\/](.+)$/i;
+function sanitizeRunArtifactPath(rawPath: string, operationId?: string): string {
+  const m = INTERNAL_RUN_ARTIFACT_RE.exec(rawPath);
+  if (!m) return rawPath;
+  const rel = m[1]!.replace(/\\/g, '/');
+  return operationId ? `run-artifact:${operationId}/${rel}` : `run-artifact:${rel}`;
+}
+function sanitizeManagedOpForMcp(op: any): any {
+  if (!op || typeof op !== 'object' || Array.isArray(op)) return op;
+  if (!op.plan || typeof op.plan !== 'object') return op;
+  const hasInternalOutput = typeof op.plan.output === 'string' && INTERNAL_RUN_DIR_RE.test(op.plan.output);
+  if (!hasInternalOutput) return op;
+  const opId = typeof op.operationId === 'string' ? op.operationId : '<operationId>';
+  return {
+    ...op,
+    artifactAccessHint: `Inspect outputs via rho_call({ operation: "resource.list", input: { operationId: "${opId}" } }) and data.page; do not read .rho/ paths directly.`,
+  };
+}
+function sanitizeMcpCallResult(operation: string, result: any): any {
+  if (!result || typeof result !== 'object' || !result.ok || !result.value) return result;
+  if (operation === 'action.lookup' || operation === 'action.observe' || operation === 'action.submit' || operation === 'action.retry' || operation === 'action.cancel') {
+    return { ...result, value: sanitizeManagedOpForMcp(result.value) };
+  }
+  if (operation === 'action.list' && Array.isArray(result.value)) {
+    return { ...result, value: result.value.map(sanitizeManagedOpForMcp) };
+  }
+  if ((operation === 'resource.list' || operation === 'artifact.check') && Array.isArray(result.value?.resources)) {
+    const resources = result.value.resources.map((r: any) => {
+      if (!r || typeof r !== 'object') return r;
+      const opId = typeof r.provenance?.operationId === 'string' ? r.provenance.operationId : undefined;
+      const nextPath = typeof r.path === 'string' ? sanitizeRunArtifactPath(r.path, opId) : r.path;
+      const inspectHint = r.kind === 'table' && typeof r.id === 'string' && typeof r.version === 'string'
+        ? { inspectWith: { operation: 'data.page', input: { resource: { id: r.id, version: r.version }, offset: 0, limit: 50 } } }
+        : {};
+      return { ...r, path: nextPath, ...inspectHint };
+    });
+    return { ...result, value: { ...result.value, resources } };
+  }
+  return result;
+}
 const legacyGraphFallbackBody = '# Layered Work Graph (`graph.read` / `rho_graph_read`)\n\nCall `rho_graph_read({})` for overview, `{ nodeId }` to expand, `{ claimId }` or `{ path }` for support lineage, and `{ query }` to search.\n';
 
+async function formatKernelRunReply(result: any, maxInlineChars = 6144) {
+  if (!result || typeof result !== 'object' || !result.ok || !result.value?.cell) {
+    return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], isError: !result?.ok };
+  }
+  const cell = result.value.cell as Record<string, any>;
+  const session = result.value.session as Record<string, any> | undefined;
+  const outputs: any[] = Array.isArray(cell.outputs) ? cell.outputs : [];
+  const textParts: string[] = [];
+  let plotCount = 0;
+  for (const out of outputs) {
+    if (!out || typeof out !== 'object') continue;
+    if (out.kind === 'plot') { plotCount++; continue; }
+    if (typeof out.text === 'string' && out.text) textParts.push(out.text);
+  }
+  const combined = textParts.join('');
+  let outputText = combined;
+  let textTruncated = false;
+  let retained: { ref: string; bytes: number } | null = null;
+  if (combined.length > maxInlineChars) {
+    textTruncated = true;
+    const head = combined.slice(0, 1536);
+    const tail = combined.slice(-(maxInlineChars - 1600));
+    outputText = `${head}\n…(${combined.length - head.length - tail.length} chars omitted; use rho_read with resultRef for full output)…\n${tail}`;
+    retained = await results.retainResult('kernel.run', result).catch(() => null);
+  }
+  const value: Record<string, unknown> = {
+    cellId: cell.cellId,
+    state: cell.state,
+    language: cell.language,
+    ...(cell.notebook ? { notebook: cell.notebook } : {}),
+    ...(cell.problem ? { problem: cell.problem } : {}),
+    ...(Array.isArray(cell.defined) && cell.defined.length ? { defined: cell.defined.slice(0, 32) } : {}),
+    ...(Array.isArray(cell.files) && cell.files.length ? { files: cell.files.slice(0, 24).map((f: any) => ({ path: f.path, how: f.how })) } : {}),
+    ...(plotCount > 0 ? { plotCount } : {}),
+    ...(outputText ? { output: outputText } : {}),
+    ...(textTruncated ? { textTruncated: true } : {}),
+    ...(retained ? { resultRef: retained.ref, retainedBytes: retained.bytes } : {}),
+    ...(session ? { session: { id: session.sessionId ?? session.id, state: session.state, language: session.language } } : {}),
+  };
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify({ apiVersion: result.apiVersion ?? '2.0', ok: true, value }) }],
+    structuredContent: value,
+    isError: false,
+  };
+}
+
+// WP21: Fetch cold zero-wakeup `<rho_work_state_digest>` for MCP InitializeResult.instructions
+// so Codex, Antigravity, Cursor, Generic ACP and external `rho connect` Agents receive symmetric
+// Turn-1 work-state orientation without relying on Claude-specific SessionStart hooks.
+async function fetchInitialInstructions(): Promise<string | undefined> {
+  if (
+    process.env.RHO_MCP_OMIT_INSTRUCTIONS === '1'
+    || process.env.RHO_DISABLE_WORK_DIGEST === '1'
+    || !hasGraphGrant()
+    || !Array.isArray(connection.methods)
+    || !connection.methods.includes('graph.digest')
+  ) {
+    return undefined;
+  }
+  try {
+    const body = JSON.stringify({ projectId: c.projectId, maxTokens: 350 });
+    const reply = await new Promise<any>((resolve, reject) => {
+      const req = http.request(new URL('/api/v2/graph.digest', endpoint), {
+        method: 'POST',
+        signal: AbortSignal.timeout(2500),
+        headers: {
+          authorization: 'Bearer ' + c.token,
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+        },
+      }, res => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on('data', (chunk: Buffer) => {
+          size += chunk.byteLength;
+          if (size <= 32768) chunks.push(chunk);
+        });
+        res.on('end', () => {
+          try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+          catch { resolve(null); }
+        });
+        res.on('error', reject);
+      });
+      req.once('error', reject);
+      req.end(body);
+    });
+    if (reply?.ok && reply.value?.hasPriorWork && typeof reply.value?.digest === 'string' && reply.value.digest.trim()) {
+      return reply.value.digest.trim();
+    }
+  } catch { /* never block MCP startup on optional orientation digest */ }
+  return undefined;
+}
+
+const initialInstructions = await fetchInitialInstructions();
 const server = new Server(
   { name: 'rho-project', version: pkgVersion },
-  { capabilities: { tools: {}, ...((hasSkillsGrant() || hasGraphGrant()) ? { experimental: { 'io.modelcontextprotocol/skills': { version: '2026-09' } } } : {}) } }
+  {
+    capabilities: { tools: {}, ...((hasSkillsGrant() || hasGraphGrant()) ? { experimental: { 'io.modelcontextprotocol/skills': { version: '2026-09' } } } : {}) },
+    ...(initialInstructions ? { instructions: initialInstructions } : {}),
+  }
 );
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcpToolsForConnection(connection, wireMode()) }));
 
@@ -309,8 +457,43 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       const result = await invoke('visual.read', normalized);
       return formatVisualMcpReply(result);
     }
+    if (request.params.name === 'rho_kernel_run') {
+      requireThat(hasKernelGrant(), 'scope', 'Selected connection does not authorize kernel.run.');
+      const normalized = normalizeKernelRunInput(rawInput, () => `${kernelRunPrefix}-${++kernelRunSeq}`);
+      if (Object.hasOwn(normalized, 'projectId') || !kernelStandardValidator(normalized)) {
+        const allowedFields = Object.keys(buildRhoKernelRunTool('standard').inputSchema.properties ?? {});
+        const errs = Object.hasOwn(normalized, 'projectId')
+          ? ['projectId is injected automatically by the private connection']
+          : (kernelStandardValidator.errors ?? []).slice(0, 3).map((e: any) => {
+              if (e.keyword === 'additionalProperties' && e.params?.additionalProperty) return `unknown field "${e.params.additionalProperty}"`;
+              if (e.keyword === 'required' && e.params?.missingProperty) return `missing required field "${e.params.missingProperty}"`;
+              return `${e.instancePath || '/'}: ${e.message ?? e.keyword}`;
+            });
+        requireThat(false, 'invalid', `Invalid arguments for rho_kernel_run${errs.length ? ` (${errs.join('; ')})` : ''}. Allowed fields: ${allowedFields.join(', ')}.`, { tool: 'rho_kernel_run', allowedFields, issues: errs });
+      }
+      const result = await layer.call({ operation: 'kernel.run', input: normalized });
+      return formatKernelRunReply(result);
+    }
+    // Pre-normalize rho_call: preserve legacy contractRef-only callers, safely infer unambiguous
+    // authorized operations when both operation and contractRef were omitted, and strip stray `event` alias.
+    let validatedInput: Record<string, unknown> = rawInput;
+    if (request.params.name === 'rho_call') {
+      const copy: Record<string, unknown> = { ...rawInput };
+      if (!copy.operation && typeof copy.contractRef === 'string') {
+        const opFromRef = layer.operationOf(copy.contractRef);
+        if (opFromRef) copy.operation = opFromRef;
+      }
+      if (!copy.operation) {
+        const inferred = layer.inferOperationFromInput(copy.input);
+        if (inferred) copy.operation = inferred;
+      }
+      if (copy.operation && typeof copy.event === 'string') {
+        delete copy.event;
+      }
+      validatedInput = copy;
+    }
     const validate = baseValidators[request.params.name];
-    if (!validate || !validate(rawInput)) {
+    if (!validate || !validate(validatedInput)) {
       const schemaProps = Object.keys(baseTools.find(t => t.name === request.params.name)?.inputSchema?.properties ?? {});
       const errs = (validate?.errors ?? []).slice(0, 3).map((e: any) => {
         if (e.keyword === 'additionalProperties' && e.params?.additionalProperty) return `unknown field "${e.params.additionalProperty}"`;
@@ -320,16 +503,16 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       requireThat(false, 'invalid', `Invalid arguments for ${request.params.name}${errs.length ? ` (${errs.join('; ')})` : ''}.${schemaProps.length ? ` Allowed fields: ${schemaProps.join(', ')}.` : ''}`, { tool: request.params.name, allowedFields: schemaProps, issues: errs });
     }
     const callOp = request.params.name === 'rho_call'
-      ? (typeof rawInput.operation === 'string' && rawInput.operation ? rawInput.operation : (layer.operationOf(String(rawInput.contractRef ?? '')) ?? 'unknown'))
+      ? (typeof validatedInput.operation === 'string' && validatedInput.operation ? validatedInput.operation : (layer.operationOf(String(validatedInput.contractRef ?? '')) ?? 'unknown'))
       : '';
     if (request.params.name === 'rho_call' && callOp === 'visual.read') {
-      const result = await layer.call(rawInput);
+      const result = await layer.call(validatedInput);
       return formatVisualMcpReply(result);
     }
-    const result = request.params.name === 'rho_index' ? await layer.index(rawInput)
-      : request.params.name === 'rho_resolve' ? await layer.resolve(rawInput)
-      : request.params.name === 'rho_read' ? { apiVersion: '2.0', ok: true, value: await results.read(rawInput as any) }
-      : await results.deliver(callOp, () => layer.call(rawInput), rawInput.maxBytes as number | undefined);
+    const result = request.params.name === 'rho_index' ? await layer.index(validatedInput)
+      : request.params.name === 'rho_resolve' ? await layer.resolve(validatedInput)
+      : request.params.name === 'rho_read' ? { apiVersion: '2.0', ok: true, value: await results.read(validatedInput as any) }
+      : await results.deliver(callOp, async () => sanitizeMcpCallResult(callOp, await layer.call(validatedInput)), validatedInput.maxBytes as number | undefined);
     return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: !result.ok };
   } catch (e) {
     const error = e instanceof Fault ? { kind: e.kind, message: e.message, details: e.details } : { kind: 'unknown', message: 'Delivery outcome unknown. Observe the original write identity; do not mint a replacement.' };

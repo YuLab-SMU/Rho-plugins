@@ -139,7 +139,7 @@ Object.assign(layeredSchemas.McpIndexInput.properties, {
 });
 layeredSchemas.McpIndexInput.required = [];
 layeredSchemas.McpResolveInput.required = ['catalogRef', 'selected'];
-layeredSchemas.McpCallInput.required = ['input'];
+layeredSchemas.McpCallInput.required = ['operation', 'input'];
 layeredSchemas.McpCallInput.properties.maxBytes = { type: 'integer', minimum: 1024, maximum: 65536 };
 layeredSchemas.McpReadInput = {
   type: 'object', additionalProperties: false,

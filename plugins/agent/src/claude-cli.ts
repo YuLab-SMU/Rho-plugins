@@ -22,6 +22,7 @@ export class ClaudeCliConversation implements AgentConversation {
       'rho_index', 'rho_resolve', 'rho_call', 'rho_read',
       ...(process.env.RHO_DISABLE_WORK_GRAPH === '1' ? [] : ['rho_graph_read']),
       ...(process.env.RHO_DISABLE_VISUAL_LENS === '1' ? [] : ['rho_visual_read']),
+      ...(process.env.RHO_DISABLE_KERNEL_TOOL === '1' ? [] : ['rho_kernel_run']),
     ];
     const args = ['-p', '--output-format', 'stream-json', '--verbose', ...(o.confirmed ? ['--resume', o.sessionId] : ['--session-id', o.sessionId]),
       '--mcp-config', mcp, '--allowedTools', ...defaultRhoTools.map(name => 'mcp__rho__' + name),
@@ -69,7 +70,7 @@ export class ClaudeCliConversation implements AgentConversation {
         turn.event({ type: 'retry', retry: null });
         for (const b of content) {
           if (b?.type === 'text' && typeof b.text === 'string' && b.text.trim()) turn.event({ type: 'step', step: { kind: 'text', at: now(), text: b.text } });
-          if (b?.type === 'tool_use') turn.event({ type: 'step', step: { kind: 'tool', at: now(), id: String(b.id), tool: String(b.name), ...(b.name === 'mcp__rho__rho_call' && typeof b.input?.operation === 'string' ? { operation: b.input.operation } : {}), outcome: 'requested' } });
+          if (b?.type === 'tool_use') turn.event({ type: 'step', step: { kind: 'tool', at: now(), id: String(b.id), tool: String(b.name), ...(b.name === 'mcp__rho__rho_call' && typeof b.input?.operation === 'string' ? { operation: b.input.operation } : b.name === 'mcp__rho__rho_kernel_run' ? { operation: 'kernel.run' } : {}), outcome: 'requested' } });
         }
       }
       if (record?.type === 'user') for (const b of content) if (b?.type === 'tool_result') turn.event({ type: 'step', step: { kind: 'tool', at: now(), id: b.tool_use_id, outcome: b.is_error ? 'rejected' : 'returned' } });

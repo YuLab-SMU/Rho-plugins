@@ -10,9 +10,7 @@ const legacyContracts = {
           "pattern": "^[A-Za-z0-9._:@-]{1,128}$"
         }
       },
-      "required": [
-        "operationId"
-      ]
+      "required": []
     },
     "outputSchema": {
       "type": "object",

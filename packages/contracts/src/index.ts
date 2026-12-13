@@ -9,7 +9,18 @@ export interface Resource {
   id: string; version: string; projectId: string; owner: string; kind: string; path: string; bytes: number;
   provenance: Record<string, any>; coverage: Record<string, any>; availability: 'available' | 'partial' | 'missing' | 'unknown'; storage: string; format?: Record<string, any> | string;
 }
-export const publicResource = ({ storage, ...resource }: Resource) => resource;
+const INTERNAL_RUN_ARTIFACT_RE = /^(?:\.\/)?\.rho[\\/]plugins[\\/]runs[\\/][a-f0-9]{64}[\\/]artifacts[\\/](.+)$/i;
+function sanitizeRunArtifactPath(rawPath: string, operationId?: string): string {
+  const m = INTERNAL_RUN_ARTIFACT_RE.exec(rawPath);
+  if (!m) return rawPath;
+  const rel = m[1]!.replace(/\\/g, '/');
+  return operationId ? `run-artifact:${operationId}/${rel}` : `run-artifact:${rel}`;
+}
+export const publicResource = ({ storage, ...resource }: Resource) => {
+  const opId = typeof resource.provenance?.operationId === 'string' ? resource.provenance.operationId : undefined;
+  const sanitized = sanitizeRunArtifactPath(resource.path, opId);
+  return sanitized === resource.path ? resource : { ...resource, path: sanitized };
+};
 
 export interface ResourceStore {
   root: string; projectId: string;

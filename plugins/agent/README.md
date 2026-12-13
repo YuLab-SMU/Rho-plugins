@@ -167,11 +167,11 @@ Unrepresented v1 variants are counted explicitly: reasoning, user/compaction con
 mode/command and notice updates have no display here. Visible prompt text remains in the turn ledger. These are
 selected observations, not a complete protocol transcript.
 
-Claude omits task tools for some provider/model names. The driver defaults
-`CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, as documented in the SDK's
-[todo tracking guide](https://code.claude.com/docs/en/agent-sdk/todo-tracking).
-Trusted environment configuration can override it. It exposes native planning tools;
-it does not pre-approve their execution or manufacture a plan from model prose.
+Claude omits task tools for some provider/model names. Because enabling them adds ~9.3 KB of
+schema per turn and induces redundant todo turns on short tasks, `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`
+is opt-in via trusted environment configuration rather than forced on every session (see the SDK's
+[todo tracking guide](https://code.claude.com/docs/en/agent-sdk/todo-tracking)). When enabled, it
+exposes native planning tools; it does not pre-approve their execution or manufacture a plan from model prose.
 
 `observeSessionFiles` checks explicitly referenced current project files separately.
 Its limits argument defaults to 16 files and 2 MiB per file; outside/internal paths,

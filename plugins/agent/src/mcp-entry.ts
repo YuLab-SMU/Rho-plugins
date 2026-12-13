@@ -4,8 +4,8 @@ import { layeredSchemas } from './layered-contract.js';
 // this metadata imports no server, connection file or Agent process.
 export const mcpTools = [
   { name: 'rho_index', description: 'List authorized Rho ops by owner/search (or query); returns catalogRef & contractRefs.', inputSchema: layeredSchemas.McpIndexInput },
-  { name: 'rho_resolve', description: 'Fetch contracts for selected ops; contractRef first, knownRefs skip cached.', inputSchema: layeredSchemas.McpResolveInput },
-  { name: 'rho_call', description: 'Call cached/resolved op by operation or contractRef & input; never repeat a write.', inputSchema: layeredSchemas.McpCallInput },
+  { name: 'rho_resolve', description: 'Fetch contracts for selected ops; knownRefs skip cached.', inputSchema: layeredSchemas.McpResolveInput },
+  { name: 'rho_call', description: 'Call an authorized Rho op by operation & input (auto-resolves contract); never repeat a write.', inputSchema: layeredSchemas.McpCallInput },
   { name: 'rho_read', description: 'Read a retained result ref by JSON pointer/offset or release it.', inputSchema: layeredSchemas.McpReadInput }
 ];
 
@@ -163,21 +163,86 @@ export function buildRhoGraphReadTool(wireMode: 'standard' | 'strict' = 'standar
   };
 }
 
+export const kernelRunInputSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    language: { type: 'string', enum: ['python', 'r'] },
+    code: { type: 'string', minLength: 1, maxLength: 65536 },
+    purpose: { type: 'string', maxLength: 200 },
+    notebook: { type: 'string', minLength: 1, maxLength: 128 },
+    waitMs: { type: 'integer', minimum: 0, maximum: 600000 },
+    changeId: { type: 'string', minLength: 1, maxLength: 128 }
+  },
+  required: ['language', 'code']
+};
+
+export function normalizeKernelRunWireSchema(wireMode: 'standard' | 'strict' = 'standard') {
+  if (wireMode !== 'strict') return structuredClone(kernelRunInputSchema);
+  const props: Record<string, Record<string, unknown>> = {};
+  const keys = Object.keys(kernelRunInputSchema.properties) as Array<keyof typeof kernelRunInputSchema.properties>;
+  for (const key of keys) {
+    const raw = structuredClone(kernelRunInputSchema.properties[key]) as Record<string, unknown>;
+    if (key === 'language' || key === 'code') {
+      props[key] = raw;
+      continue;
+    }
+    const scalarType = raw.type as string;
+    delete raw.minLength;
+    props[key] = { ...raw, type: [scalarType, 'null'] };
+  }
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: props,
+    required: keys
+  };
+}
+
+export function normalizeKernelRunInput(raw: Record<string, unknown> | null | undefined, autoChangeId?: () => string): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'string' && k !== 'code' && v.trim() === '') continue;
+    clean[k] = v;
+  }
+  if (typeof clean.language === 'string') {
+    const lower = clean.language.trim().toLowerCase();
+    clean.language = lower === 'py' || lower === 'python3' ? 'python' : lower;
+  }
+  if (!clean.changeId && autoChangeId) clean.changeId = autoChangeId();
+  if (clean.waitMs === undefined) clean.waitMs = 120000;
+  return clean;
+}
+
+export function buildRhoKernelRunTool(wireMode: 'standard' | 'strict' = 'standard') {
+  return {
+    name: 'rho_kernel_run',
+    title: 'Run Notebook Cell',
+    description: 'Run Python/R in persistent Rho Notebook session (shared variables/plots); inline stdout.',
+    inputSchema: normalizeKernelRunWireSchema(wireMode)
+  };
+}
+
 export function mcpToolsForConnection(connection: { profile?: string; methods?: string[] }, wireMode: 'standard' | 'strict' = 'standard') {
   const tools: Array<Record<string, unknown>> = [...mcpTools];
   const canReadGraph = process.env.RHO_DISABLE_WORK_GRAPH !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('graph.read');
   if (canReadGraph) tools.push(buildRhoGraphReadTool(wireMode));
   const canReadVisual = process.env.RHO_DISABLE_VISUAL_LENS !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('visual.read');
   if (canReadVisual) tools.push(buildRhoVisualReadTool(wireMode));
+  const canRunKernel = process.env.RHO_DISABLE_KERNEL_TOOL !== '1' && connection.profile !== 'layered-presentation' && Array.isArray(connection.methods) && connection.methods.includes('kernel.run');
+  if (canRunKernel) tools.push(buildRhoKernelRunTool(wireMode));
   return tools;
 }
 
 export const conditionalMcpTools = [
   { name: 'rho_graph_read', requiresMethod: 'graph.read', description: buildRhoGraphReadTool().description },
-  { name: 'rho_visual_read', requiresMethod: 'visual.read', description: buildRhoVisualReadTool().description }
+  { name: 'rho_visual_read', requiresMethod: 'visual.read', description: buildRhoVisualReadTool().description },
+  { name: 'rho_kernel_run', requiresMethod: 'kernel.run', description: buildRhoKernelRunTool().description }
 ];
 
 export const mcpEntry = {
   entry: './mcp', transport: 'stdio',
-  tools: [...mcpTools, buildRhoGraphReadTool(), buildRhoVisualReadTool()].map(({ name, description }) => ({ name, description })),
+  tools: [...mcpTools, buildRhoGraphReadTool(), buildRhoVisualReadTool(), buildRhoKernelRunTool()].map(({ name, description }) => ({ name, description })),
 };

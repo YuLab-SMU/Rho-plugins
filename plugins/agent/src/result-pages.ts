@@ -123,6 +123,18 @@ export class ResultPages {
       return envelope;
     });
   }
+  retainResult(operation: string, result: any): Promise<{ ref: string; bytes: number } | null> {
+    return this.serial(async () => {
+      const directory = await this.directory(), names = (await fs.readdir(directory)).filter(n => /^[a-f0-9]{64}\.json$/.test(n));
+      let retained = 0;
+      for (const name of names) retained += (await fs.stat(path.join(directory, name))).size;
+      const record = { operation, result }, size = bytes(record) + 1;
+      if (names.length >= this.limits.maxResults || retained + size > this.limits.maxRetainedBytes || size > this.limits.maxResultBytes) return null;
+      const ref = digest(JSON.stringify(record));
+      await atomicJson(path.join(directory, ref + '.json'), record);
+      return { ref, bytes: size };
+    });
+  }
   async read(input: { ref: string; path?: string; offset?: number; limit?: number; maxBytes?: number; release?: boolean }) {
     requireThat(/^[a-f0-9]{64}$/.test(input.ref), 'invalid', 'Invalid result reference.');
     const file = path.join(await this.directory(), input.ref + '.json');

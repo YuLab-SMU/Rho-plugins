@@ -22,6 +22,7 @@ export interface OpenAnnotationSummary {
   version?: number;
   replyTo?: string;
   messageCount?: number;
+  rowPreview?: string;
 }
 
 export interface ColdAnnotationThread extends OpenAnnotationSummary {
@@ -82,6 +83,23 @@ function summarizeThreadAnchor(t: any): {
   };
 }
 
+function formatCompactRowPreview(rows: unknown, maxChars = 180): string | undefined {
+  if (!Array.isArray(rows) || !rows.length) return undefined;
+  const first = rows[0];
+  if (!first || typeof first !== 'object' || Array.isArray(first)) return undefined;
+  const parts: string[] = [];
+  let len = 0;
+  for (const [k, v] of Object.entries(first as Record<string, unknown>)) {
+    if (v === undefined || v === null || v === '') continue;
+    const vs = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 48) : String(v);
+    const pair = `${k}=${vs}`;
+    if (parts.length > 0 && len + pair.length + 2 > maxChars) break;
+    parts.push(pair);
+    len += pair.length + 2;
+  }
+  return parts.length ? parts.join(', ') : undefined;
+}
+
 // Cold, zero-wakeup, zero-mutation summary of open annotations for Work Graph digests and reads.
 // Never creates directories or records read receipts.
 export async function readOpenAnnotationSummaries(projectRoot: string): Promise<OpenAnnotationSummary[]> {
@@ -99,6 +117,7 @@ export async function readOpenAnnotationSummaries(projectRoot: string): Promise<
       const hasAgentRead = reads.some((r: any) => typeof r?.principal === 'string' && r.principal.startsWith('agent:') && r.versionRead >= (t.version ?? 1));
       const hasAgentReply = (t.messages ?? []).some((m: any) => typeof m?.author === 'string' && m.author.startsWith('agent:'));
       const meta = summarizeThreadAnchor(t);
+      const rowPreview = formatCompactRowPreview(t.source?.rows);
       out.push({
         annotationId: String(t.annotationId),
         anchorSummary: meta.anchorSummary,
@@ -112,6 +131,7 @@ export async function readOpenAnnotationSummaries(projectRoot: string): Promise<
         ...(typeof t.version === 'number' ? { version: t.version } : {}),
         ...(typeof latest?.id === 'string' ? { replyTo: latest.id } : {}),
         messageCount: Array.isArray(t.messages) ? t.messages.length : 0,
+        ...(rowPreview ? { rowPreview } : {}),
       });
     }
     return out;
