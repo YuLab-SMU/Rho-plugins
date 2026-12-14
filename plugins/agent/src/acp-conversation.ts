@@ -323,15 +323,22 @@ export class AcpConversation implements AgentConversation {
       if (turn.signal.aborted) return { state: 'stopped', result: null, exit: this.exit, problem: null };
       if (this.identity?.model) turn.event({ type: 'model', model: this.identity.model });
       this.phase = 'prompt'; sent = true;
-      let promptText = turn.text;
+      let promptBlocks: acp.ContentBlock[] = [{ type: 'text', text: turn.text }];
       if (this.pendingPromptInstructions) {
         // Escape leading `/slash` tokens with U+2060 word joiner so strict ACP agents never
         // interpret workspace instructions as client slash commands.
         const safeInstructions = this.pendingPromptInstructions.replace(/^(\s*)\//gm, '$1/\u2060');
-        promptText = `[Rho workspace session context]\n${safeInstructions}\n[/Rho workspace session context]\n\n${turn.text}`;
+        const contextBlock = `[Rho workspace session context]\n${safeInstructions}\n[/Rho workspace session context]`;
+        if (/^\s*\//.test(turn.text)) {
+          // Preserve a user's leading `/command` at byte 0 of the first block so strict ACP
+          // agents still parse Turn-1 slash commands/skills while keeping workspace context.
+          promptBlocks = [{ type: 'text', text: turn.text }, { type: 'text', text: contextBlock }];
+        } else {
+          promptBlocks = [{ type: 'text', text: `${contextBlock}\n\n${turn.text}` }];
+        }
         this.pendingPromptInstructions = undefined;
       }
-      const response = await this.connection!.agent.request(acp.methods.agent.session.prompt, { sessionId: this.sessionId!, prompt: [{ type: 'text', text: promptText }] });
+      const response = await this.connection!.agent.request(acp.methods.agent.session.prompt, { sessionId: this.sessionId!, prompt: promptBlocks });
       const reason = response.stopReason;
       const state = reason === 'end_turn' ? 'completed' : reason === 'cancelled' ? 'stopped' : 'failed';
       return { state, exit: null, problem: null, result: { isError: state === 'failed', kind: 'acp', reason, steps: null,

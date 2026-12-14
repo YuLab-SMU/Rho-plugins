@@ -1,6 +1,6 @@
 import type { SessionConfigOption, SessionConfigSelectOption, SessionNotification } from '@agentclientprotocol/sdk';
 
-export const sessionObservationLimits = { maxPlanEntries: 32, maxTools: 32, maxLocations: 4, maxTextChars: 1024, maxConfigOptions: 12, maxConfigValues: 256 };
+export const sessionObservationLimits = { maxPlanEntries: 32, maxTools: 32, maxLocations: 4, maxTextChars: 1024, maxConfigOptions: 12, maxConfigValues: 256, maxCommands: 256 };
 export type ObservationOrigin = 'initial' | 'history' | 'live';
 export interface Stamp { at: string; origin: ObservationOrigin }
 export interface SessionTool extends Stamp {
@@ -12,6 +12,7 @@ export interface SessionTool extends Stamp {
 // and the like, with the values it accepts and the one in use. Names are the Agent's own.
 export interface ConfigValue { value: string; name: string; group?: string; description?: string }
 export interface ConfigOption { id: string; name: string; category?: string; description?: string; type: 'select' | 'boolean'; current: string | boolean; values?: ConfigValue[] }
+export interface ObservedCommand { name: string; description: string; hint?: string; kind?: 'skill' | 'command' }
 const short = (value: string | null | undefined, max: number) => !value ? undefined : value.length <= max ? value : value.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
 /** The settings an Agent reported, bounded: at most maxConfigOptions settings and maxConfigValues values each; the rest are counted. */
 export function configOptions(list: readonly SessionConfigOption[] | null | undefined, limits: Pick<typeof sessionObservationLimits, 'maxConfigOptions' | 'maxConfigValues'> = sessionObservationLimits) {
@@ -30,6 +31,7 @@ export interface SessionObservation {
   source: 'acp'; sessionId: string; sequence: number; at: string; connected: boolean;
   updates: number; historyUpdates: number; omitted: number; unrepresented: number;
   config?: (Stamp & { options: ConfigOption[]; omitted: number }) | null;
+  commands?: (Stamp & { items: ObservedCommand[]; omitted: number }) | null;
   plan: (Stamp & { entries: Array<{ content: string; status: 'pending' | 'in_progress' | 'completed'; priority: 'high' | 'medium' | 'low' }>; omitted: number }) | null;
   usage: (Stamp & { used: number; size: number; cost?: { amount: number; currency: string } | null }) | null;
   info: (Stamp & { title?: string | null; updatedAt?: string | null }) | null;
@@ -112,6 +114,23 @@ export class SessionObserver {
     } else if (u.sessionUpdate === 'config_option_update') {
       const { options, omitted } = configOptions(u.configOptions, this.limits);
       this.value.config = { ...stamp, options, omitted };
+    } else if (u.sessionUpdate === 'available_commands_update') {
+      const raw = Array.isArray(u.availableCommands) ? u.availableCommands : [];
+      const omitted = Math.max(0, raw.length - this.limits.maxCommands);
+      const items: ObservedCommand[] = [];
+      for (const entry of raw.slice(0, this.limits.maxCommands)) {
+        const name = short(entry?.name, 120);
+        if (!name) continue;
+        const description = short(entry?.description, 240) ?? name;
+        const input = entry?.input as { hint?: unknown } | null | undefined;
+        const hint = input && typeof input.hint === 'string' ? short(input.hint, 160) : undefined;
+        const meta = entry?._meta as Record<string, unknown> | null | undefined;
+        const isSkill = name.startsWith('$')
+          || Boolean(meta && (typeof meta.skillPath === 'string' || typeof (meta['jetbrains.air'] as Record<string, unknown> | undefined)?.skillPath === 'string' || typeof meta['jetbrains.air.skillPath'] === 'string'));
+        items.push({ name, description, ...(hint ? { hint } : {}), kind: isSkill ? 'skill' : 'command' });
+      }
+      this.value.commands = { ...stamp, items, omitted };
+      this.value.omitted += omitted;
     } else if (u.sessionUpdate !== 'agent_message_chunk') {
       // The remaining v1 variants are deliberately not rendered by this projection.
       // Count coverage instead of silently implying that it is a complete transcript.
