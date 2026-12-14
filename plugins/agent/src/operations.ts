@@ -427,9 +427,12 @@ const legacyOperationContracts = {
 
 const business = (schema: any) => structuredClone(schema);
 export { externalSessionSchemas } from './external-session-contract.js';
+export { localSkillSchemas } from './local-skills-contract.js';
 import { externalSessionOperations } from './external-session-contract.js';
+import { localSkillOperations } from './local-skills-contract.js';
 export const operationContracts = {
   ...externalSessionOperations,
+  ...localSkillOperations,
   ...activityOperationContracts,
   ...previewOperationContracts,
   ...legacyOperationContracts,
