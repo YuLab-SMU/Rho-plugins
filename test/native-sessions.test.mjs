@@ -272,3 +272,52 @@ test('Antigravity incremental tail reading redacts secrets, confines paths, and 
   assert.equal(delta.turns[0].id, 'step-9');
   assert.equal(delta.turns[0].reply, 'Second reply.');
 });
+
+test('Codex Guardian approval-assessment prompts and subagent rollouts are filtered from native sessions and incremental reads', async t => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rho-codex-filter-')));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+  const proj = path.join(dir, 'proj');
+  const day = path.join(dir, 'codex/sessions/2026/12/14');
+  for (const d of [proj, day, path.join(dir, 'claude')]) fs.mkdirSync(d, { recursive: true });
+  const sources = { codexHome: path.join(dir, 'codex'), claudeConfigDir: path.join(dir, 'claude') };
+
+  // 1. Real user session containing an interleaved Guardian approval assessment prompt.
+  const userFile = path.join(day, 'rollout-2026-12-14T10-00-00-019a0000-0000-7000-8000-000000000101.jsonl');
+  fs.writeFileSync(userFile, [
+    { timestamp: '2026-12-14T10:00:00Z', type: 'session_meta', payload: { id: '019a0000-0000-7000-8000-000000000101', cwd: proj, originator: 'codex_cli_rs', thread_source: 'user' } },
+    { timestamp: '2026-12-14T10:00:01Z', type: 'event_msg', payload: { type: 'user_message', message: 'The following is the Codex agent history added since your last approval assessment. Continue the same review for action X.' } },
+    { timestamp: '2026-12-14T10:00:02Z', type: 'event_msg', payload: { type: 'agent_message', message: 'Approved.' } },
+    { timestamp: '2026-12-14T10:00:03Z', type: 'event_msg', payload: { type: 'task_complete' } },
+    { timestamp: '2026-12-14T10:01:00Z', type: 'event_msg', payload: { type: 'user_message', message: 'Plot the UMAP clusters' } },
+    { timestamp: '2026-12-14T10:01:05Z', type: 'event_msg', payload: { type: 'agent_message', message: 'Saved umap.png.' } },
+    { timestamp: '2026-12-14T10:01:06Z', type: 'event_msg', payload: { type: 'task_complete' } },
+  ].map(l => JSON.stringify(l)).join('\n') + '\n');
+
+  // 2. Standalone Guardian-only rollout file.
+  const guardianOnly = path.join(day, 'rollout-2026-12-14T10-02-00-019a0000-0000-7000-8000-000000000102.jsonl');
+  fs.writeFileSync(guardianOnly, [
+    { timestamp: '2026-12-14T10:02:00Z', type: 'session_meta', payload: { id: '019a0000-0000-7000-8000-000000000102', cwd: proj, originator: 'codex_cli_rs' } },
+    { timestamp: '2026-12-14T10:02:01Z', type: 'event_msg', payload: { type: 'item_completed', turn_id: 'g1', item: { type: 'UserMessage', id: 'u-g1', content: [{ type: 'text', text: 'The following is the Codex agent history added since your last approval assessment. Continue the same review...' }] } } },
+    { timestamp: '2026-12-14T10:02:02Z', type: 'event_msg', payload: { type: 'item_completed', turn_id: 'g1', item: { type: 'AgentMessage', id: 'a-g1', content: [{ type: 'text', text: '{"decision":"approve"}' }] } } },
+  ].map(l => JSON.stringify(l)).join('\n') + '\n');
+
+  // 3. Spawned subagent rollout file (thread_source: 'subagent' & source.subagent).
+  const subagentFile = path.join(day, 'rollout-2026-12-14T10-03-00-019a0000-0000-7000-8000-000000000103.jsonl');
+  fs.writeFileSync(subagentFile, [
+    { timestamp: '2026-12-14T10:03:00Z', type: 'session_meta', payload: { id: '019a0000-0000-7000-8000-000000000103', cwd: proj, originator: 'Codex Desktop', thread_source: 'subagent', source: { subagent: { thread_spawn: { parent_thread_id: '019a0000-0000-7000-8000-000000000101', depth: 1 } } } } },
+    { timestamp: '2026-12-14T10:03:01Z', type: 'event_msg', payload: { type: 'user_message', message: 'Internal subagent prompt' } },
+    { timestamp: '2026-12-14T10:03:02Z', type: 'event_msg', payload: { type: 'agent_message', message: 'Subagent result' } },
+  ].map(l => JSON.stringify(l)).join('\n') + '\n');
+
+  const listed = listNativeSessions(proj, sources);
+  assert.equal(listed.sessions.length, 1, 'only the real user Codex session should be listed');
+  assert.equal(listed.sessions[0].title, 'Plot the UMAP clusters');
+
+  const read = await readNativeSession(proj, { session: listed.sessions[0].id }, sources);
+  assert.equal(read.turns.length, 1);
+  assert.equal(read.turns[0].prompt, 'Plot the UMAP clusters');
+
+  const inc = await readNativeSessionIncremental({ file: userFile, producer: 'codex', scope: { root: proj } });
+  assert.equal(inc.turns.length, 1);
+  assert.equal(inc.turns[0].prompt, 'Plot the UMAP clusters');
+});

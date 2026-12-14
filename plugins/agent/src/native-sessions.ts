@@ -213,10 +213,13 @@ const codexWhere = (originator: unknown) => {
   return /cli/i.test(o) ? 'Terminal' : /desktop/i.test(o) ? 'Codex app' : /vscode/i.test(o) ? 'VS Code' : /acp/i.test(o) ? 'Agent app' : o || 'Codex';
 };
 // The person's request inside a message that also lists attachments or context.
+// Filters Codex internal Guardian approval-assessment prompts and system wrappers so internal
+// classifier turns never appear as user questions in Overview or the Work Graph.
+const codexInternalPrompt = /^(?:The following is the Codex agent history added since your last approval assessment\.|You are reviewing a Codex agent action for approval\b|The following is the Codex agent transcript to review for approval\b)/i;
 function codexRequest(text: string) {
   const marker = text.lastIndexOf('## My request:');
   const value = (marker >= 0 ? text.slice(marker + '## My request:'.length) : text).trim();
-  if (!value || /^<(environment_context|user_instructions|external_[a-z_]+|turn_aborted)/.test(value) || value.startsWith('# AGENTS.md instructions')) return null;
+  if (!value || /^<(environment_context|user_instructions|external_[a-z_]+|turn_aborted)/.test(value) || value.startsWith('# AGENTS.md instructions') || codexInternalPrompt.test(value)) return null;
   return value;
 }
 function codexTurns(lines: string[], lastWrite: number, now: number) { return readAll(codexReader(lastWrite, now), lines); }
@@ -607,9 +610,17 @@ function claudeSummary(file: string, root: string) {
   if (cache.size > 4096) cache.delete(cache.keys().next().value!);
   return folder === root ? value : null;
 }
+function isCodexInternalSubsession(p: any): boolean {
+  if (!p || typeof p !== 'object') return false;
+  if (typeof p.thread_source === 'string' && /^(?:subagent|guardian|review|internal)$/i.test(p.thread_source)) return true;
+  if (p.source && typeof p.source === 'object' && ('subagent' in p.source || 'guardian' in p.source || 'approval_review' in p.source)) return true;
+  if (typeof p.agent_role === 'string' && /^(?:guardian|approval|review|subagent)/i.test(p.agent_role)) return true;
+  return false;
+}
 const codexMeta = (head: ReturnType<typeof readLines>) => {
   const meta = head.lines.length ? parse(head.lines[0]!) : null, p = meta?.type === 'session_meta' ? meta.payload : null;
-  return p && typeof p.id === 'string' && typeof p.cwd === 'string' ? p : null;
+  if (!p || typeof p.id !== 'string' || typeof p.cwd !== 'string' || isCodexInternalSubsession(p)) return null;
+  return p;
 };
 function codexSummary(file: string, root: string) {
   const stat = fs.statSync(file), key = stat.size + ':' + stat.mtimeMs;
