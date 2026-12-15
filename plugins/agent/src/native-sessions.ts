@@ -20,6 +20,7 @@ export function isNativeProducer(producer: string): producer is NativeProducer {
   return producer === 'claude-code' || producer === 'codex' || producer === 'antigravity' || producer === 'opencode';
 }
 export interface NativeSessionSources { claudeConfigDir?: string; codexHome?: string; antigravityDir?: string; opencodeDataDir?: string }
+export interface NativeSessionListOptions { includeSubagents?: boolean }
 export interface NativeSessionSummary extends ExternalSessionSummary {
   producer: NativeProducer;
   // Where the session was started, in the Agent's own record (Terminal, VS Code, Codex app, Antigravity, OpenCode…).
@@ -610,19 +611,41 @@ function claudeSummary(file: string, root: string) {
   if (cache.size > 4096) cache.delete(cache.keys().next().value!);
   return folder === root ? value : null;
 }
-function isCodexInternalSubsession(p: any): boolean {
+// Separate internal approval-classifier rollouts (Guardian / approval_review / internal — always
+// excluded so classifier noise never enters conversations or the Work Graph) from spawned worker
+// subagent rollouts (hidden from default top-level listings, yet opt-in discoverable with parent
+// linkage for drill-down and provenance in the Work Graph).
+function isCodexGuardianOrInternal(p: any): boolean {
   if (!p || typeof p !== 'object') return false;
-  if (typeof p.thread_source === 'string' && /^(?:subagent|guardian|review|internal)$/i.test(p.thread_source)) return true;
-  if (p.source && typeof p.source === 'object' && ('subagent' in p.source || 'guardian' in p.source || 'approval_review' in p.source)) return true;
-  if (typeof p.agent_role === 'string' && /^(?:guardian|approval|review|subagent)/i.test(p.agent_role)) return true;
+  if (typeof p.thread_source === 'string' && /^(?:guardian|review|internal)$/i.test(p.thread_source)) return true;
+  if (p.source && typeof p.source === 'object' && ('guardian' in p.source || 'approval_review' in p.source)) return true;
+  if (typeof p.agent_role === 'string' && /^(?:guardian|approval|review)/i.test(p.agent_role)) return true;
   return false;
+}
+function codexSubagentInfo(p: any): { subagent: true; parentSessionId?: string; agentRole?: string } | null {
+  if (!p || typeof p !== 'object') return null;
+  const sub = p.source && typeof p.source === 'object' ? p.source.subagent : null;
+  const isSub = (typeof p.thread_source === 'string' && /^subagent$/i.test(p.thread_source))
+    || Boolean(sub)
+    || (typeof p.agent_role === 'string' && /^subagent/i.test(p.agent_role));
+  if (!isSub) return null;
+  const spawn = sub && typeof sub === 'object' ? sub.thread_spawn ?? sub : null;
+  const parent = typeof spawn?.parent_thread_id === 'string' ? spawn.parent_thread_id
+    : typeof spawn?.parent_session_id === 'string' ? spawn.parent_session_id
+    : typeof p.parent_session_id === 'string' ? p.parent_session_id
+    : typeof p.parent_thread_id === 'string' ? p.parent_thread_id
+    : undefined;
+  const role = typeof p.agent_role === 'string' && p.agent_role.trim() ? p.agent_role.trim().slice(0, 64)
+    : typeof spawn?.role === 'string' && spawn.role.trim() ? spawn.role.trim().slice(0, 64)
+    : undefined;
+  return { subagent: true, ...(parent ? { parentSessionId: parent } : {}), ...(role ? { agentRole: role } : {}) };
 }
 const codexMeta = (head: ReturnType<typeof readLines>) => {
   const meta = head.lines.length ? parse(head.lines[0]!) : null, p = meta?.type === 'session_meta' ? meta.payload : null;
-  if (!p || typeof p.id !== 'string' || typeof p.cwd !== 'string' || isCodexInternalSubsession(p)) return null;
+  if (!p || typeof p.id !== 'string' || typeof p.cwd !== 'string' || isCodexGuardianOrInternal(p)) return null;
   return p;
 };
-function codexSummary(file: string, root: string) {
+function codexSummary(file: string, root: string, includeSubagents = false) {
   const stat = fs.statSync(file), key = stat.size + ':' + stat.mtimeMs;
   let kept = cache.get(file), head: ReturnType<typeof readLines> | undefined;
   if (kept?.key !== key) {
@@ -632,11 +655,12 @@ function codexSummary(file: string, root: string) {
     cache.set(file, kept);
   }
   if (kept.folder !== root) return null;
-  if (kept.value !== undefined) return kept.value;
+  if (kept.value !== undefined) return kept.value && kept.value.subagent && !includeSubagents ? null : kept.value;
   head ??= readLines(file, 'head', nativeSessionLimits.maxHeadBytes);
   const p = codexMeta(head);
   let value: Summary | null = null;
   if (p) {
+    const subInfo = codexSubagentInfo(p);
     const tail = head.truncated ? readLines(file, 'tail', nativeSessionLimits.maxTailBytes) : head;
     const firstTurns = codexTurns(head.lines, stat.mtimeMs, Date.now()), turns = head.truncated ? codexTurns(tail.lines, stat.mtimeMs, Date.now()) : firstTurns;
     let unfinished = false;
@@ -648,11 +672,12 @@ function codexSummary(file: string, root: string) {
     if (firstTurns.length || turns.length) value = {
       id: externalSessionId('codex', p.id), producer: 'codex', sessionId: p.id, title: titleOf(firstTurns[0]?.prompt, turns[0]?.prompt),
       lastAt: new Date(stat.mtimeMs).toISOString(), turns: turns.length, sourceCursor: stat.size, omittedTurns: head.truncated ? 1 : 0,
-      where: codexWhere(p.originator), resume: resumeCommand('codex', root, p.id), bytes: stat.size, unfinished
+      where: codexWhere(p.originator), resume: resumeCommand('codex', root, p.id), bytes: stat.size, unfinished,
+      ...(subInfo ?? {}),
     };
   }
   kept.value = value;
-  return value;
+  return value && value.subagent && !includeSubagents ? null : value;
 }
 function antigravitySummary(file: string, root: string, meta: AntigravityMeta, annotationTitle: string) {
   const stat = fs.statSync(file), key = stat.size + ':' + stat.mtimeMs + ':' + meta.title + ':' + annotationTitle + ':' + meta.source;
@@ -1044,7 +1069,8 @@ function discoverOpenCode(dataDir: string, root: string, nowMs: number): { found
   return { found, omitted };
 }
 
-function find(root: string, sources: Required<NativeSessionSources>) {
+function find(root: string, sources: Required<NativeSessionSources>, options: NativeSessionListOptions = {}) {
+  const includeSubagents = Boolean(options.includeSubagents);
   root = realpath(root);
   const now = Date.now(), found: Found[] = []; let omitted = 0;
   const live = claudeLive(sources.claudeConfigDir);
@@ -1067,7 +1093,7 @@ function find(root: string, sources: Required<NativeSessionSources>) {
   let scanned = 0;
   for (const file of codexFiles(sources.codexHome)) {
     if (++scanned > nativeSessionLimits.maxScanFiles) { omitted++; break; }
-    try { const value = codexSummary(file, root); add('codex', file, value, value && codexOpen(sources.codexHome, value.sessionId) ? { where: 'Codex' } : null); }
+    try { const value = codexSummary(file, root, includeSubagents); add('codex', file, value, value && codexOpen(sources.codexHome, value.sessionId) ? { where: 'Codex' } : null); }
     catch { omitted++; }
   }
   for (const meta of antigravityIndex(sources.antigravityDir)) {
@@ -1093,13 +1119,13 @@ function find(root: string, sources: Required<NativeSessionSources>) {
 }
 
 /** The Agents' own sessions whose working folder is `root`, newest first. Reads files only. */
-export function listNativeSessions(root: string, sources: NativeSessionSources = {}) {
-  const { found, omitted } = find(root, { ...nativeSources(), ...sources });
+export function listNativeSessions(root: string, sources: NativeSessionSources = {}, options: NativeSessionListOptions = {}) {
+  const { found, omitted } = find(root, { ...nativeSources(), ...sources }, options);
   return { sessions: found.map(f => f.summary), omitted };
 }
-/** One session's turns, read through its file (its last maxReadBytes when larger). */
+/** One session's turns, read through its file (its last maxReadBytes when larger). Also resolves explicit subagent session IDs for drill-down. */
 export async function readNativeSession(root: string, input: { session: string; before?: number; limit?: number }, sources: NativeSessionSources = {}) {
-  const { found } = find(root, { ...nativeSources(), ...sources });
+  const { found } = find(root, { ...nativeSources(), ...sources }, { includeSubagents: true });
   const hit = found.find(f => f.summary.id === input.session || f.sessionId === input.session);
   if (!hit) return null;
   const now = Date.now();
@@ -1206,8 +1232,8 @@ export interface NativeSessionFileEntry {
 }
 
 /** Lists discovered native session files for `root` together with their file path, inode and byte size for cursor tracking. */
-export function listNativeSessionFiles(root: string, sources: NativeSessionSources = {}): { entries: NativeSessionFileEntry[]; omitted: number } {
-  const { found, omitted } = find(root, { ...nativeSources(), ...sources });
+export function listNativeSessionFiles(root: string, sources: NativeSessionSources = {}, options: NativeSessionListOptions = {}): { entries: NativeSessionFileEntry[]; omitted: number } {
+  const { found, omitted } = find(root, { ...nativeSources(), ...sources }, options);
   const entries: NativeSessionFileEntry[] = [];
   for (const f of found) {
     try {

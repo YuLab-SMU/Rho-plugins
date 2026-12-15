@@ -33,4 +33,12 @@ export const operationContracts = {
     outputSchema: obj({ skill: maybe(skillSchema), change: changeSchema }),
     requires: [] as string[], effect: 'file' as const,
   },
+  // Records an explicit review/acknowledgement of a skill's current version without editing SKILL.md.
+  // Any unrecorded outside edit is captured first so the history stays contiguous; later edits
+  // immediately leave the new version unreviewed.
+  'skills.review': {
+    inputSchema: obj({ name: skillName, expectedVersion: version, changeId, reason, evidence: { type: 'array', maxItems: 16, items: evidenceSchema } }, ['name', 'expectedVersion', 'changeId']),
+    outputSchema: obj({ skill: maybe(skillSchema), change: changeSchema }),
+    requires: [] as string[], effect: 'metadata' as const,
+  },
 };

@@ -255,7 +255,7 @@ export class SkillsHost {
       }
       const mine = journal.changes.filter(c => c.skill === input.name), target = mine.find(c => c.id === input.change);
       requireThat(target, 'not_found', 'That change is not one of this skill\'s kept changes.');
-      requireThat(target.kind !== 'outside', 'invalid', 'A change made outside Rho is undone where it was made, or by recording the text you want.');
+      requireThat(target.kind !== 'outside' && target.kind !== 'reviewed', 'invalid', target.kind === 'reviewed' ? 'A review record does not change the skill file; edit or remove the skill instead.' : 'A change made outside Rho is undone where it was made, or by recording the text you want.');
       requireThat(!target.undoneBy, 'conflict', 'That change was already undone.');
       requireThat(mine.at(-1)!.id === target.id, 'conflict', 'This skill has changed since. Undo its newest change first.');
       const present = await this.current(input.name);
@@ -269,6 +269,29 @@ export class SkillsHost {
       this.options.onChange?.();
       const after = await this.current(input.name);
       return { skill: after && this.skill(input.name, after), change: await this.withDiff(record) };
+    });
+  }
+
+  async review(input: { name: string; expectedVersion: string; changeId: string; reason?: string; evidence?: Evidence[] }, by: string) {
+    return this.serial(async () => {
+      const reason = input.reason?.trim() || 'Reviewed and acknowledged';
+      const evidence = input.evidence ?? [];
+      const journal = await this.journal(), request = digest(JSON.stringify(['review', input.name, input.expectedVersion, reason, evidence]));
+      const known = journal.changes.find(c => c.changeId === input.changeId && c.by === by);
+      if (known) {
+        requireThat(known.request === request, 'conflict', 'This changeId already names a different change.');
+        const present = await this.current(input.name);
+        return { skill: present && this.skill(input.name, present), change: await this.withDiff(known) };
+      }
+      const present = await this.current(input.name);
+      requireThat(present, 'not_found', `There is no skill named ${input.name} in this project.`);
+      requireThat(present.version === input.expectedVersion, 'conflict', 'The skill changed since that version. Read it again before marking it reviewed.', { current: present.version });
+      await this.noticeOutside(journal, input.name, present);
+      await this.keep(present.content);
+      const record = await this.record(journal, { changeId: input.changeId, skill: input.name, kind: 'reviewed', by, reason, evidence, before: present.version, after: present.version, undoes: null, request }, present.content, present.content);
+      await atomicJson(path.join(await this.state(), 'changes.json'), journal);
+      this.options.onChange?.();
+      return { skill: this.skill(input.name, present), change: await this.withDiff(record) };
     });
   }
 

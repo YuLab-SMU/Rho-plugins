@@ -122,6 +122,36 @@ test('skills written by hand are listed with what Agents would make of them', as
   assert.deepEqual(skills.map(s => [s.name, s.description, s.changes, s.outside, !!s.problem]), [['lab-manual', 'Operating manual for the lab cluster. Use whenever running compute there.', 0, true, false], ['misnamed', 'x', 0, true, true]]);
   assert.equal((await host.read('lab-manual')).outside.since, null);
   assert.equal((await host.read('lab-manual')).skill.kind, 'project');
-  assert.deepEqual(plugin.operations.map(o => o.method), ['skills.list', 'skills.read', 'skills.change', 'skills.undo']);
+  assert.deepEqual(plugin.operations.map(o => o.method), ['skills.list', 'skills.read', 'skills.change', 'skills.undo', 'skills.review']);
   assert.ok(plugin.skills[0].content.includes('never results'));
+});
+
+test('skills.review records an explicit review without altering SKILL.md, notices outside edits first, and stays version-checked', async t => {
+  const root = await project(), host = new SkillsHost(root);
+  t.after(() => host.close());
+  await fs.mkdir(path.join(root, '.claude', 'skills', 'cohort-rule'), { recursive: true });
+  const raw = '---\nname: cohort-rule\ndescription: Keep donor pairing.\n---\n\n# Cohort rule\n- Pair by donor.\n';
+  await fs.writeFile(file(root, 'cohort-rule'), raw);
+  const initial = await host.read('cohort-rule');
+  assert.ok(initial.outside);
+  await assert.rejects(host.review({ name: 'cohort-rule', expectedVersion: '0'.repeat(64), changeId: 'rev-stale' }, person), { kind: 'conflict' });
+  const reviewed = await host.review({ name: 'cohort-rule', expectedVersion: initial.skill.version, changeId: 'rev-1', reason: 'Verified against study protocol.' }, person);
+  assert.equal(reviewed.change.kind, 'reviewed');
+  assert.equal(reviewed.change.by, person);
+  assert.equal(reviewed.change.before, initial.skill.version);
+  assert.equal(reviewed.change.after, initial.skill.version);
+  assert.equal(reviewed.change.added, 0);
+  assert.equal(reviewed.change.removed, 0);
+  assert.equal(await fs.readFile(file(root, 'cohort-rule'), 'utf8'), raw, 'SKILL.md bytes stay untouched');
+  const after = await host.read('cohort-rule');
+  assert.equal(after.outside, null);
+  assert.deepEqual(after.changes.map(c => c.kind), ['reviewed', 'outside']);
+  // Idempotent retry under same changeId returns the same record; conflicting request is rejected; review cannot be undone.
+  const retry = await host.review({ name: 'cohort-rule', expectedVersion: initial.skill.version, changeId: 'rev-1', reason: 'Verified against study protocol.' }, person);
+  assert.equal(retry.change.id, reviewed.change.id);
+  await assert.rejects(host.review({ name: 'cohort-rule', expectedVersion: initial.skill.version, changeId: 'rev-1', reason: 'Different note' }, person), { kind: 'conflict' });
+  await assert.rejects(host.undo({ name: 'cohort-rule', change: reviewed.change.id, changeId: 'undo-rev' }, person), { kind: 'invalid' });
+  // Later edit immediately marks the file as changed outside Rho again.
+  await fs.appendFile(file(root, 'cohort-rule'), '- Extra line.\n');
+  assert.equal((await host.list()).skills[0].outside, true);
 });

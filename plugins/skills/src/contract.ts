@@ -26,8 +26,9 @@ export const evidenceKinds = ['cell', 'conversation', 'file', 'annotation', 'pla
 export const evidenceSchema = obj({ kind: { enum: [...evidenceKinds] }, ref: { type: 'string', minLength: 1, maxLength: 256 }, label: { type: 'string', maxLength: 200 } }, ['kind', 'ref']);
 // recorded: written through Rho; removed: the skill taken away; undone: a change put back;
 // outside: the file was found changed by something other than Rho (an editor, Git, an Agent's own
-// file tools) and is kept as it was found.
-export const changeKinds = ['recorded', 'removed', 'undone', 'outside'] as const;
+// file tools) and is kept as it was found; reviewed: an explicit human acknowledgement of the
+// current SKILL.md version without modifying its bytes.
+export const changeKinds = ['recorded', 'removed', 'undone', 'outside', 'reviewed'] as const;
 export const changeSummarySchema = obj({
   id: changeRef, changeId: maybe(changeId), skill: skillName, kind: { enum: [...changeKinds] }, by: text, at: time,
   reason: { type: 'string' }, evidence: { type: 'array', items: evidenceSchema },

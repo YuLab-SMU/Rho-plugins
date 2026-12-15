@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { isNativeProducer, listNativeSessions, nativeSession, readNativeSession, readNativeSessionIncremental, redactSecrets, confineProjectPath } from '../plugins/agent/dist/native-sessions.js';
+import { isNativeProducer, listNativeSessions, listNativeSessionFiles, nativeSession, readNativeSession, readNativeSessionIncremental, redactSecrets, confineProjectPath } from '../plugins/agent/dist/native-sessions.js';
 
 function createAntigravityDb(dbFile, rows) {
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
@@ -320,4 +320,20 @@ test('Codex Guardian approval-assessment prompts and subagent rollouts are filte
   const inc = await readNativeSessionIncremental({ file: userFile, producer: 'codex', scope: { root: proj } });
   assert.equal(inc.turns.length, 1);
   assert.equal(inc.turns[0].prompt, 'Plot the UMAP clusters');
+
+  // Opt-in includeSubagents exposes spawned worker subagents with parent linkage while still excluding
+  // standalone Guardian/approval-assessment rollouts, and readNativeSession resolves them by explicit ID.
+  const withSubs = listNativeSessions(proj, sources, { includeSubagents: true });
+  assert.equal(withSubs.sessions.length, 2, 'subagent rollout should appear when includeSubagents is true, Guardian still excluded');
+  const sub = withSubs.sessions.find(s => s.subagent);
+  assert.ok(sub, 'subagent entry should be flagged');
+  assert.equal(sub.parentSessionId, '019a0000-0000-7000-8000-000000000101');
+  assert.equal(sub.title, 'Internal subagent prompt');
+  // Re-listing without includeSubagents must remain clean (no cache poisoning).
+  assert.equal(listNativeSessions(proj, sources).sessions.length, 1);
+  const subRead = await readNativeSession(proj, { session: sub.id }, sources);
+  assert.equal(subRead.turns.length, 1);
+  assert.equal(subRead.turns[0].reply, 'Subagent result');
+  const fileEntries = listNativeSessionFiles(proj, sources, { includeSubagents: true }).entries;
+  assert.ok(fileEntries.some(e => e.sessionId === sub.sessionId && e.summary.subagent === true));
 });

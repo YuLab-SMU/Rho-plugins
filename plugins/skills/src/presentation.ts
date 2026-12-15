@@ -25,4 +25,5 @@ export const operationPresentation = {
   'skills.read': { order: 20, displayName: 'Read a skill', description: "Reads one skill and its changes, each with who made it, why and from what.", readOnly: true, runsCode: false },
   'skills.change': { order: 30, displayName: 'Record in a skill', description: "Writes a skill in the project: a new one, a change with its reason and evidence, or its removal.", readOnly: false, runsCode: false },
   'skills.undo': { order: 40, displayName: 'Undo a change', description: "Puts a skill back as it was before its newest change.", readOnly: false, runsCode: false },
+  'skills.review': { order: 45, displayName: 'Mark a skill reviewed', description: "Records that the skill's current version was reviewed and acknowledged without editing SKILL.md.", readOnly: false, runsCode: false },
 } satisfies Record<string, EntryPresentation>;
