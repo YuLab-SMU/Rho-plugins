@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { canonical, digest } from '@rho-workspace/plugin-contracts';
 import { LayeredMcp } from '../plugins/agent/dist/layered.js';
-import { mcpToolsForConnection, normalizeGraphReadInput, normalizeKernelRunInput } from '../plugins/agent/dist/mcp-entry.js';
+import { mcpToolsForConnection, normalizeGraphReadInput, normalizeKernelRunInput, normalizeVisualReadInput } from '../plugins/agent/dist/mcp-entry.js';
 import { defaultClaudeDisallowedTools } from '../plugins/agent/dist/conversation.js';
 import { writeClaudePlugin } from '../plugins/agent/dist/claude-plugin.js';
 import { Annotations, readOpenAnnotationSummaries } from '../plugins/annotations/dist/index.js';
@@ -384,4 +384,11 @@ test('WP16-WP20: auto-resolve authorized rho_call, mismatched contractRef healin
   for (const name of ['DesignSync', 'Monitor', 'SendMessage', 'CronCreate', 'EnterWorktree', 'EnterPlanMode']) {
     assert.ok(defaultClaudeDisallowedTools.includes(name), `missing ${name}`);
   }
+
+  // 7. normalizeVisualReadInput infers mode="scan" and sanitizes free-form note labels.
+  assert.deepEqual(
+    normalizeVisualReadInput({ preset: 'delta', note: '  Verify S0\t->\nS1 split  ', targets: ['outputs/fig.png'] }),
+    { mode: 'scan', preset: 'delta', note: 'Verify S0 -> S1 split', targets: ['outputs/fig.png'] },
+  );
+  assert.deepEqual(normalizeVisualReadInput({ preset: 'integrity', note: '   \n\t ' }), { mode: 'scan', preset: 'integrity' });
 });

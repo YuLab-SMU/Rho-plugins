@@ -654,6 +654,7 @@ const claimSchema = obj({
 const tp = annotationSchemas.thread.properties as any;
 tp.decisions = { type: 'array', maxItems: 256, items: decision };
 tp.kind = { enum: ['question', 'note', 'explanation'] };
+tp.stance = { enum: ['revise', 'audit', 'protect', 'compare'] };
 tp.status = { enum: ['open', 'resolved'] };
 tp.pinned = { type: 'boolean' };
 tp.handoff = { anyOf: [handoffSchema, { type: 'null' }] };
@@ -671,6 +672,7 @@ export const inputs = {
       draft: draftSchema,
       text: noteText,
       kind: { enum: ['question', 'note', 'explanation'] },
+      stance: { enum: ['revise', 'audit', 'protect', 'compare'] },
       pinned: { type: 'boolean' },
       resources: replyResources,
     }, ['annotationId', 'expectedVersion', 'changeId', 'anchor']),
@@ -694,6 +696,7 @@ export const inputs = {
     expectedVersion: version,
     changeId,
     status: { enum: ['open', 'resolved'] },
+    stance: { anyOf: [{ enum: ['revise', 'audit', 'protect', 'compare'] }, { type: 'null' }] },
     pinned: { type: 'boolean' },
     handoff: { anyOf: [obj({ targetConversationId: { anyOf: [text, { type: 'null' }] } }, []), { type: 'null' }] },
     claim: { anyOf: [obj({ ttlMs: { type: 'integer', minimum: 1000, maximum: 900000 }, label: { type: 'string', minLength: 1, maxLength: 128 } }, []), { type: 'null' }] },

@@ -22,8 +22,10 @@ export const visualReadInputSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    mode: { type: 'string', enum: ['both', 'shot', 'tree'] },
-    target: { type: 'string', enum: ['live', 'headless'] },
+    mode: { type: 'string', enum: ['both', 'shot', 'tree', 'scan'] },
+    preset: { type: 'string', enum: ['delta', 'integrity', 'gallery', 'empathy'] },
+    targets: { type: 'array', items: { type: 'string' } },
+    target: { type: 'string', enum: ['live', 'headless', 'node'] },
     page: { type: 'string' },
     workspace: { type: 'string' },
     view: { type: 'string' },
@@ -65,6 +67,14 @@ export function normalizeVisualReadInput(raw: Record<string, unknown> | null | u
     if (typeof v === 'string' && v.trim() === '') continue;
     clean[k] = v;
   }
+  if (typeof clean.note === 'string') {
+    const trimmed = clean.note.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 256);
+    if (trimmed) clean.note = trimmed;
+    else delete clean.note;
+  }
+  if (!clean.mode && (clean.preset || clean.targets)) {
+    clean.mode = 'scan';
+  }
   if (!clean.page && clean.workspace) {
     clean.page = 'studio';
   }
@@ -75,7 +85,7 @@ export function buildRhoVisualReadTool(wireMode: 'standard' | 'strict' = 'standa
   return {
     name: 'rho_visual_read',
     title: 'Visual Lens',
-    description: 'Read-only WebUI visual lens: {} live/headless tree+image; mode="tree" fast text; view/page/workspace/lines.',
+    description: 'Read-only visual lens: mode="scan" (delta|integrity|gallery|empathy) contact sheet; "tree" or default WebUI.',
     annotations: visualReadAnnotations,
     inputSchema: normalizeVisualReadWireSchema(wireMode)
   };
@@ -86,13 +96,13 @@ export const graphReadInputSchema = {
   additionalProperties: false,
   properties: {
     mode: { type: 'string', enum: ['overview', 'node', 'support', 'search'] },
-    nodeId: { type: 'string', maxLength: 256, description: 'Node ID (w, l:..., t:..., a:..., s:...).' },
-    claimId: { type: 'string', maxLength: 256, description: 'Claim ID for support.' },
-    path: { type: 'string', maxLength: 1024, description: 'File path for support.' },
-    query: { type: 'string', minLength: 1, maxLength: 200, description: 'Search keyword/path.' },
-    before: { type: 'string', format: 'date-time', description: 'ISO-8601 cutoff.' },
-    limit: { type: 'integer', minimum: 1, maximum: 200 },
-    cursor: { type: 'string', maxLength: 512 }
+    nodeId: { type: 'string', description: 'Node ID (w, l:, t:, a:, s:, note:).' },
+    claimId: { type: 'string', description: 'Claim ID.' },
+    path: { type: 'string', description: 'File path.' },
+    query: { type: 'string', description: 'Search query.' },
+    before: { type: 'string', description: 'ISO-8601 cutoff.' },
+    limit: { type: 'integer' },
+    cursor: { type: 'string' }
   }
 };
 

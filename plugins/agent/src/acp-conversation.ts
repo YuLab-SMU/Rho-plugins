@@ -60,7 +60,7 @@ export interface AcpConversationOptions {
   // applies only when the person chose nothing for it in `config`, the Agent offers its value
   // and the session opened with a value it replaces, so a choice made in the Agent's own
   // settings stays. A loaded session keeps what it had.
-  preferred?: Record<string, { value: string | boolean; replaces: Array<string | boolean> }>;
+  preferred?: Record<string, { value: string | boolean; replaces: Array<string | boolean>; fallback?: string | boolean }>;
   observation?: SessionObservation; observe?: (observation: SessionObservation) => void;
   observationLimits?: Partial<typeof sessionObservationLimits>;
   // The person's installed client the selected adapter starts; a missing one fails the
@@ -237,7 +237,19 @@ export class AcpConversation implements AgentConversation {
         this.sessionId = created.sessionId; this.settings = created.configOptions ?? [];
         for (const [id, preferred] of Object.entries(o.preferred ?? {})) {
           const option = this.settings.find(x => x.id === id);
-          if (option && !(id in (o.config ?? {})) && preferred.replaces.includes(option.currentValue) && offers(option, preferred.value)) await this.set(id, preferred.value);
+          if (option && !(id in (o.config ?? {})) && preferred.replaces.includes(option.currentValue)) {
+            if (offers(option, preferred.value)) {
+              try {
+                await this.set(id, preferred.value);
+              } catch {
+                if (preferred.fallback !== undefined && offers(option, preferred.fallback)) {
+                  await this.set(id, preferred.fallback).catch(() => {});
+                }
+              }
+            } else if (preferred.fallback !== undefined && offers(option, preferred.fallback)) {
+              await this.set(id, preferred.fallback).catch(() => {});
+            }
+          }
         }
       }
       for (const [id, value] of Object.entries(o.config ?? {})) await this.set(id, value);

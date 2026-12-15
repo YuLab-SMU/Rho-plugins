@@ -9,9 +9,12 @@ import { atomicJson, confined, digest, now, readJson, requireThat, stateDirector
 import { operationContracts } from './operations.js';
 import { operationPresentation, presentation, skillPresentation } from './presentation.js';
 import { figureSummary, markName, markRow, matchMarks, parseMark, parseRecord, type MarkRef, type Where } from './record.js';
+import { auditFigureIntegrity, injectAgentFiducialOverlay } from './integrity.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 export { parseRecord, figureSummary, markRow, matchMarks, markName, parseMark, elementMarks, svgSource } from './record.js';
+export { auditFigureIntegrity, injectAgentFiducialOverlay } from './integrity.js';
+export type { FigureIntegrityIssue, FigureIntegrityKind, FigureIntegrityReport } from './integrity.js';
 export type { FigureRecord, FigureLayer, FigureSource, MarkRef, MarkRow, Where } from './record.js';
 
 // The R file a live R session sources to describe what its plots draw (see r/figures.R), and the
@@ -90,10 +93,12 @@ export class Figures {
     const selections = await this.selections(key);
     const view = input.form === 'view';
     if (input.form === 'selections') return { figure: { ...id, digest: figureDigest }, selections };
+    const integrity = auditFigureIntegrity(record);
     const result: Record<string, unknown> = {
       figure: { ...id, digest: figureDigest, cell: { number: cell.number, by: cell.by, purpose: cell.purpose, language: cell.language, endedAt: cell.endedAt, code: view ? undefined : cell.code }, output },
       selections: selections.map(s => view ? s : { ...s, marks: undefined }),
       ...(view ? { record } : { summary: figureSummary(record) }),
+      ...(integrity.issues.length > 0 ? { integrity } : {}),
     };
     let refs: MarkRef[] | null = null;
     if (input.selection) {

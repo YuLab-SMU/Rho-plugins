@@ -1,6 +1,46 @@
 // Pure sub-resource anchor helpers and cross-version projection for sticky notes.
 // Shared between the headless Annotations owner and browser plugin views.
 
+export type EpistemicStance = 'revise' | 'audit' | 'protect' | 'compare';
+export const EPISTEMIC_STANCES: readonly EpistemicStance[] = ['revise', 'audit', 'protect', 'compare'] as const;
+
+export interface StanceSuggestion {
+  stance: EpistemicStance;
+  reason: string;
+}
+
+const AUDIT_DEFER_RE = /(?:defer|暂缓|若缺|如果缺|缺少|缺乏|missing\s+\w|not\s+available|check\s+(?:whether|if)\b|核查是否|确认(?:是否|有没有)|待查|存疑|suspicious|前提(?:是否|不足))/i;
+const REVISE_RE = /(?:\b(?:switch\s+to|recompute|re-?run|replace|recalibrate|propagate|filter\s+out|exclude|re-?cluster|re-?normalize|apply\s+(?:the\s+)?(?:new|revised|updated)|update\s+(?:the\s+)?(?:config|pipeline|analysis|model|table|figure))\b|改为|重算|重跑|替换|修订|重新(?:计算|运行|聚类|归一化|校正)|纠偏|校准|切换为|切换到|传播到|更新下游)/i;
+const PROTECT_RE = /(?:\b(?:do\s+not\s+(?:touch|modify|change|overwrite|rerun)|keep\s+(?:untouched|intact|unchanged)|read-?only|preserve\s+as\s+baseline)\b|不要改|别动|零变动|保持原样|只读|锁定对照|保留基线|禁止覆写|严禁修改)/i;
+const COMPARE_RE = /(?:\b(?:compare|comparison|discrepancy|why\s+do(?:es)?|diff(?:erence)?\s+between|side-?by-?side|versus)\b|对比|比较|差异|为什么不一致|对照解释)/i;
+const AUDIT_QUESTION_RE = /(?:\b(?:audit|verify|double-?check|is\s+this|are\s+these|could\s+this\s+be)\b|核查|核验|怀疑|是否|[?？]\s*$)/i;
+
+/**
+ * Local, deterministic lexical stance suggestion for human sticky notes (UI pre-highlight & read-only advisory).
+ * Never rewrites the author's text; explicit human `stance` always takes precedence over this suggestion.
+ */
+export function suggestEpistemicStance(text: string | null | undefined): StanceSuggestion | null {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+  // Deferral / prerequisite-missing checks take top priority so Agents do not spin trying to force an edit.
+  if (AUDIT_DEFER_RE.test(clean)) {
+    return { stance: 'audit', reason: 'mentions missing prerequisites, uncertainty, or deferral check' };
+  }
+  if (REVISE_RE.test(clean)) {
+    return { stance: 'revise', reason: 'requests a recalibration, rule change, or downstream recomputation' };
+  }
+  if (PROTECT_RE.test(clean)) {
+    return { stance: 'protect', reason: 'marks this artifact or branch as read-only / untouched baseline' };
+  }
+  if (COMPARE_RE.test(clean)) {
+    return { stance: 'compare', reason: 'asks to compare versions or explain a discrepancy without overwriting' };
+  }
+  if (AUDIT_QUESTION_RE.test(clean)) {
+    return { stance: 'audit', reason: 'poses a verification question or suspicion to inspect first' };
+  }
+  return null;
+}
+
 export interface DocumentQuote {
   exact: string;
   prefix?: string;

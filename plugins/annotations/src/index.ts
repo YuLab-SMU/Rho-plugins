@@ -5,7 +5,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicJson, canonical, digest, now, readJson, requireThat, stateDirectory, type DocumentSnapshotSource, type ResourceRef } from '@rho-workspace/plugin-contracts';
 import { inputs, outputs, feedbackComposerPropsSchema } from './contract.js';
-import { lineRangeOf, quoteOf, rowSignature } from './projection.js';
+import { lineRangeOf, quoteOf, rowSignature, suggestEpistemicStance, type EpistemicStance } from './projection.js';
 export * from './projection.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 export const annotationLimits = {
@@ -31,6 +31,8 @@ export interface OpenAnnotationSummary {
   unread: boolean;
   handedOff: boolean;
   handoffEpoch?: number;
+  stance?: EpistemicStance;
+  suggestedStance?: EpistemicStance;
   claim?: AnnotationClaim;
   path?: string;
   anchorKind?: string;
@@ -155,6 +157,8 @@ export async function readOpenAnnotationSummaries(projectRoot: string): Promise<
       const rowPreview = formatCompactRowPreview(t.source?.rows);
       const handoffEpoch = t.handoff ? Math.max(1, currentHandoffEpochOf(t)) : undefined;
       const claim = activeClaimOf(t.claim);
+      const explicitStance: EpistemicStance | undefined = ['revise', 'audit', 'protect', 'compare'].includes(t.stance) ? t.stance : undefined;
+      const suggestedStance = explicitStance ? undefined : suggestEpistemicStance(preview)?.stance;
       out.push({
         annotationId: String(t.annotationId),
         anchorSummary: meta.anchorSummary,
@@ -162,6 +166,8 @@ export async function readOpenAnnotationSummaries(projectRoot: string): Promise<
         unread: !hasAgentRead && !hasAgentReply && !(latest?.author ?? '').startsWith('agent:'),
         handedOff: !!t.handoff,
         ...(handoffEpoch !== undefined ? { handoffEpoch } : {}),
+        ...(explicitStance ? { stance: explicitStance } : {}),
+        ...(suggestedStance ? { suggestedStance } : {}),
         ...(claim ? { claim } : {}),
         ...(meta.path ? { path: meta.path } : {}),
         ...(meta.anchorKind ? { anchorKind: meta.anchorKind } : {}),
@@ -202,12 +208,16 @@ export async function readAnnotationThreadCold(projectRoot: string, annotationId
       ...(typeof m.replyTo === 'string' ? { replyTo: m.replyTo } : {}),
     }));
     const rows = Array.isArray(t.source?.rows) ? t.source.rows.slice(0, 12) : undefined;
+    const explicitStance: EpistemicStance | undefined = ['revise', 'audit', 'protect', 'compare'].includes(t.stance) ? t.stance : undefined;
+    const suggestedStance = explicitStance ? undefined : suggestEpistemicStance(preview)?.stance;
     return {
       annotationId: String(t.annotationId),
       anchorSummary: meta.anchorSummary,
       preview,
       unread: !hasAgentRead && !hasAgentReply && !(latest?.author ?? '').startsWith('agent:'),
       handedOff: !!t.handoff,
+      ...(explicitStance ? { stance: explicitStance } : {}),
+      ...(suggestedStance ? { suggestedStance } : {}),
       status: String(t.status ?? 'open'),
       kind: String(t.kind ?? 'note'),
       ...(meta.path ? { path: meta.path } : {}),
@@ -287,7 +297,7 @@ export class Annotations {
     const old = current.receipts.find((r: any) => r.changeId === b.changeId);
     if (old) { requireThat(old.requestDigest === requestDigest, 'conflict', 'Update changeId names different content or author.'); return { ...current, receipt: old }; }
     requireThat(current.version === b.expectedVersion, 'stale', 'Annotation advanced; read the current thread before updating.', { actualVersion: current.version });
-    requireThat(b.status !== undefined || b.pinned !== undefined || b.handoff !== undefined || b.claim !== undefined || b.editMessage !== undefined, 'invalid', 'Specify status, pinned, handoff, claim or editMessage to update.');
+    requireThat(b.status !== undefined || b.stance !== undefined || b.pinned !== undefined || b.handoff !== undefined || b.claim !== undefined || b.editMessage !== undefined, 'invalid', 'Specify status, stance, pinned, handoff, claim or editMessage to update.');
     const version = current.version + 1, at = now();
     let messages = current.messages;
     if (b.editMessage) {
@@ -351,6 +361,7 @@ export class Annotations {
       version,
       messages,
       ...(b.status !== undefined ? { status: b.status } : {}),
+      ...(b.stance !== undefined && b.stance !== null ? { stance: b.stance } : {}),
       ...(b.pinned !== undefined ? { pinned: !!b.pinned } : {}),
       ...(nextHandoff !== undefined ? { handoff: nextHandoff } : {}),
       ...(nextLastEpoch !== undefined ? { lastHandoffEpoch: nextLastEpoch } : {}),
@@ -359,6 +370,7 @@ export class Annotations {
       receipt,
       retainedFromVersion: receipts[0].version,
     };
+    if (b.stance === null) delete next.stance;
     const state = all.map(t => t === current ? next : t);
     requireThat(Buffer.byteLength(JSON.stringify(state)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation metadata budget reached.');
     await atomicJson(await this.file(), state);
@@ -557,6 +569,7 @@ export class Annotations {
       messages: [...(current?.messages ?? []), message],
       ...(current?.decisions ? { decisions: current.decisions } : {}),
       kind: current?.kind ?? b.kind ?? (author.startsWith('agent:') ? 'explanation' : 'note'),
+      ...(current?.stance !== undefined ? { stance: current.stance } : b.stance !== undefined ? { stance: b.stance } : {}),
       status: current?.status ?? 'open',
       pinned: current?.pinned ?? b.pinned ?? true,
       ...(current?.handoff !== undefined ? { handoff: current.handoff } : {}),
