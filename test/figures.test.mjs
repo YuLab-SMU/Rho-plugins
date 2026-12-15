@@ -527,3 +527,29 @@ test('the plugin declares its operations and a skill that names them', () => {
   assert.deepEqual(plugin.skills[0].requires, ['figure.read', 'figure.select']);
   assert.equal(plugin.skills[0].verify.command, 'npm run test:figures');
 });
+
+test('identical PNGs retain drawing-time table keys and selections for each saved path', { skip: pySkip }, async () => {
+  const { root, host, figures, run } = await pySession();
+  try {
+    await run('import pandas as pd, matplotlib.pyplot as plt\nreal=pd.DataFrame({"id":["R1","R2","R3"],"x":[2,4,7],"y":[19,23,29]})');
+    const first = await run('other=real.copy(); other["id"]=["W1","W2","W3"]\nplt.scatter(real.x,real.y)\nreal["id"]=["N1","N2","N3"]\nplt.savefig("one.png")');
+    const { selection } = await figures.select({ path: 'one.png', marks: ['0.0'], changeId: 'pick' }, 'browser:local');
+    const other = await run('plt.scatter(real.x,real.y)\nplt.savefig("two.png")');
+    const sha256 = first.cell.saved[0].sha256;
+    assert.equal(other.cell.saved[0].sha256, sha256);
+    const found = await figures.read({ path: 'one.png', selection: selection.selectionId });
+    assert.equal(found.rows[0].key.value, 'R1');
+    assert.equal(found.figure.cellId, first.cell.cellId);
+    assert.equal(found.figure.digest, selection.digest);
+    assert.equal((await figures.brief({ path: 'one.png' }, selection.selectionId, 1)).rows[0].values.id, 'R1');
+    await assert.rejects(figures.read({ sha256 }), e => e.kind === 'conflict');
+    await assert.rejects(figures.read({ path: 'two.png', selection: selection.selectionId }), e => e.kind === 'conflict');
+    const ambiguous = await run('plt.scatter([2,4,7],[19,23,29])');
+    const layer = (await record(host, ambiguous.cell.cellId)).figure.layers[0];
+    assert.equal(layer.source, null);
+    assert.match(layer.notes.join(' '), /Several tables/);
+  } finally {
+    await host.close({ detach: false, save: false });
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

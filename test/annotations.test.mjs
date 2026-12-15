@@ -183,6 +183,7 @@ test('sticky notes v2: draftless text, read receipts, handoff/resolve, extended 
       text: 'Inspect outlier cluster',
       anchor: { kind: 'figure', figure: { path: 'results/volcano.png', sha256: '4'.repeat(64) }, layer: 0, marks: ['0:12', '0:19'], entities: { keyColumn: 'GENE', values: ['MKI67', 'HLA-DRA'] }, bbox: { x: 0.2, y: 0.3, width: 0.1, height: 0.1 } },
     }, 'browser:local');
+    assert.equal(projectFigureNote(figNote, { path: 'another.png', sha256: '4'.repeat(64) }).applies, false);
     const figProj = projectFigureNote(figNote, {
       path: 'results/volcano.png',
       sha256: '5'.repeat(64),

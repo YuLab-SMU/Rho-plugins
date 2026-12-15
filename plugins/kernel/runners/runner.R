@@ -551,7 +551,9 @@ printed <- function(x, limits, label) {
 describe_value <- function(x, msg, name, code, trail) {
   limits <- msg$limits; facts <- list()
   fact <- function(label, value) if (!is.null(value) && length(value) && !all(is.na(value))) facts[[length(facts) + 1]] <<- list(label = label, value = clip(paste(value, collapse = " "), 200))
-  kind <- kind_of(x)
+  # ggplot2 3.x plots are lists. Draw them on the inspection device when
+  # requested, while retaining their traversable parts for ordinary reads.
+  kind <- if (isTRUE(msg$picture) && inherits(x, "ggplot")) "other" else kind_of(x)
   out <- list(name = name, expression = code, trail = trail, kind = kind, type = class(x)[1], size = size_of(x), bytes = as.numeric(utils::object.size(x)))
   if (kind == "table") {
     # A matrix or a two-way table of counts keeps its rows and columns.

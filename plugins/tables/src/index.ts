@@ -23,6 +23,13 @@ export function csvColumnNames(header: string[]): string[] {
     taken.add(named); return named;
   });
 }
+// The same record boundaries as data.page, including quoted newlines. A cold
+// profile consumes one record at a time without retaining the parsed table.
+export function visitDelimitedRecords(data: Buffer, delimiter: string, visit: (row: string[]) => void) {
+  parse(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024,
+    on_record: (row: string[]) => { visit(row); return null; } });
+}
+
 // Opening an observed CSV supplies a lexical view, with no guessed numeric,
 // missing-value or entity semantics. The usual table reader validates all rows.
 export function lexicalCsvDeclaration(data: Buffer, relative: string): Declaration {

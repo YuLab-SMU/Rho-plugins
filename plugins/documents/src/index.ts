@@ -160,6 +160,12 @@ export class Documents {
     try { const text = await fs.readFile(await this.basePath(doc.id), 'utf8'); return digest(text) === doc.diskDigest ? text : null; }
     catch (e: any) { if (e.code === 'ENOENT') return null; throw e; }
   }
+  // Compare an incoming section replacement against the exact baseline of
+  // this shared draft, not a newer disk file. The caller still edits by revision.
+  async editBase(id: string, expectedVersion: number) {
+    const doc = await this.current(id, expectedVersion);
+    return doc.dirty ? this.base(doc) : doc.content;
+  }
   async list(): Promise<DocumentState[]> {
     const d = await this.directory();
     const names = (await fs.readdir(d)).filter(n => /^[a-f0-9]{64}\.json$/.test(n));

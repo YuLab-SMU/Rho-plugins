@@ -88,6 +88,8 @@ export type Output = { kind: 'stdout' | 'stderr' | 'warning' | 'error'; text: st
 export interface SavedFigure { number: number; path: string; bytes: number; sha256: string; figure?: FigureSummary; figureProblem?: string }
 export interface CellRecord {
   cellId: string; changeId: string; by: string; sessionId: string; language: Language; code: string; purpose: string | null;
+  // Relative I/O belongs to this place and session, even after session eviction.
+  placeId?: string;
   // The notebook it was run in; none for the project's own notebook.
   notebook?: string;
   queuedAt: string; startedAt: string | null; endedAt: string | null; state: typeof cellStates[number]; number: number;
@@ -160,7 +162,9 @@ export const lineageLimits = { files: 32 };
 // after serverctlReadMs; a session through serverctl lasts at most serverctlSessionS, serverctl's
 // own limit for a command, after which serverctl ends it; a server's skill is read up to
 // serverSkillBytes.
-export const kernelLimits = { maxCells: 500, maxReceipts: 4096, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
+// After maxReceipts detailed replies, keep compact identities in the project's
+// kernel state. At maxRetiredRequests refuse new work rather than forget a retry.
+export const kernelLimits = { maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
   // Completing a line: a line of at most completeLineChars is asked of the session, which gives
   // at most completeItems names and counts the rest; one that has not answered within
   // completeTimeoutMs is interrupted and the answer is timeout.
@@ -385,7 +389,12 @@ export async function inspectKernelLeases(projectRoot: string): Promise<KernelLe
   return summaries;
 }
 
+type RetiredRun = Pick<KernelRunReceipt, 'requestDigest' | 'cellId' | 'sessionId' |
+  'queuedAt' | 'startedAt' | 'endedAt' | 'state' | 'number' | 'bytes'> & { placeId?: string };
+const requestKey = (by: string, changeId: string) => digest(canonical([by, changeId]));
+
 interface PersistedKernelState {
+  retiredRuns?: Record<string, RetiredRun>;
   sessions: SessionRecord[];
   cells: CellRecord[];
   receipts?: KernelRunReceipt[];
@@ -401,7 +410,9 @@ const runRequestDigest = (input: {
   replaces?: string;
   place?: string;
   interpreter?: string;
+  restore?: boolean;
 }) => digest(canonical({
+  ...(input.restore !== undefined ? { restore: input.restore } : {}),
   language: input.language,
   code: input.code,
   notebook: input.notebook ?? null,
@@ -438,6 +449,28 @@ const fallbackSessionRecord = (cell: Pick<CellRecord, 'sessionId' | 'language' |
   ...(cell.notebook ? { notebook: cell.notebook } : {}),
 });
 
+// A remote lease is evidence of a session to reconcile, never proof that its PID is
+// live on this machine. Enumerate identities only; cold observers do not contact SSH.
+export async function remoteKernelLeaseIds(projectRoot: string): Promise<string[]> {
+  const dir = path.join(projectRoot, '.rho', 'plugins', 'kernel', 'remote-leases');
+  const names = await fs.readdir(dir).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  return names.filter(name => /^s-[a-f0-9]{16}\.json$/.test(name)).map(name => name.slice(0, -5));
+}
+const unverifiedRemote = 'Remote status is unverified. Showing the last observed state until reconnection.';
+
+// Older cells stored their place only on the session or its eviction receipt.
+function inheritCellPlaces(state: PersistedKernelState) {
+  const places = new Map((state.sessions ?? []).map(s => [s.sessionId, s.place?.placeId]));
+  for (const r of state.receipts ?? []) if (r.session?.place) places.set(r.sessionId, r.session.place.placeId);
+  for (const c of state.cells ?? []) {
+    const place = places.get(c.sessionId);
+    if (place && !c.placeId) c.placeId = place;
+  }
+}
+
 // Cold, zero-wakeup, zero-mutation read of all retained Notebook history on disk.
 // Never creates directories, connects to supervisor sockets, or dispatches queued cells.
 export async function readKernelHistory(projectRoot: string): Promise<{
@@ -450,13 +483,18 @@ export async function readKernelHistory(projectRoot: string): Promise<{
   const stateFile = path.join(resolvedRoot, '.rho', 'plugins', 'kernel', 'state.json');
   const state = await readJson<PersistedKernelState | null>(stateFile, null);
   if (!state) return { sessions: [], cells: [], checkpoints: [], omitted: 0 };
+  inheritCellPlaces(state);
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   const cells = Array.isArray(state.cells) ? state.cells : [];
   const checkpoints = Array.isArray(state.checkpoints) ? state.checkpoints : [];
   const receipts = Array.isArray(state.receipts) ? state.receipts : [];
   const leases = await inspectKernelLeases(resolvedRoot).catch(() => [] as KernelLeaseSummary[]);
   const liveLeaseIds = new Set(leases.filter(l => l.supervisorAlive || l.runnerAlive).map(l => l.sessionId));
+  const remoteIds = new Set(await remoteKernelLeaseIds(resolvedRoot));
   const projectedSessions = sessions.map(s => {
+    if (s.place && remoteIds.has(s.sessionId) && s.state !== 'ended') {
+      return { ...structuredClone(s), problem: unverifiedRemote };
+    }
     if (s.state === 'ended' || liveLeaseIds.has(s.sessionId)) return structuredClone(s);
     const saved = checkpoints.find(c => c.language === s.language && (c.notebook ?? null) === (s.notebook ?? null));
     return {
@@ -481,6 +519,7 @@ export async function readKernelHistory(projectRoot: string): Promise<{
         problem: 'Rho closed before this cell ran.',
       };
     }
+    if (remoteIds.has(c.sessionId)) return { ...structuredClone(c), problem: unverifiedRemote };
     if (liveLeaseIds.has(c.sessionId)) return structuredClone(c);
     return {
       ...structuredClone(c),
@@ -624,6 +663,7 @@ export class KernelHost {
   private sessions: SessionRecord[] | null = null;
   private cells: CellRecord[] = [];
   private receipts: KernelRunReceipt[] = [];
+  private retiredRuns = new Map<string, RetiredRun>();
   private checkpoints: CheckpointRecord[] = [];
   private supervisorSeqs: Record<string, number> = {};
   private live = new Map<string, Live>();
@@ -761,7 +801,12 @@ export class KernelHost {
     while (this.receipts.length > maxReceipts) {
       const idx = this.receipts.findIndex(r => ended(r.state) && !this.cells.some(c => c.cellId === r.cellId));
       if (idx < 0) break;
-      this.receipts.splice(idx, 1);
+      const old = this.receipts.splice(idx, 1)[0]!;
+      const { requestDigest, cellId, sessionId, queuedAt, startedAt, endedAt, state, number, bytes } = old;
+      this.retiredRuns.set(requestKey(old.by, old.changeId), {
+        requestDigest, cellId, sessionId, queuedAt, startedAt, endedAt, state, number, bytes,
+        ...(old.session?.place ? { placeId: old.session.place.placeId } : {}),
+      });
     }
   }
   private sessionFor(cell: Pick<CellRecord, 'sessionId' | 'language' | 'notebook' | 'by' | 'queuedAt' | 'endedAt' | 'number' | 'program' | 'version'>, receipt?: KernelRunReceipt): SessionRecord {
@@ -774,11 +819,13 @@ export class KernelHost {
   private async readRecord() {
     const folder = await this.folder();
     const state = await readJson<PersistedKernelState>(path.join(folder, 'state.json'), { sessions: [], cells: [] });
+    inheritCellPlaces(state);
     this.programs = state.programs ?? {};
     this.checkpoints = state.checkpoints ?? [];
     this.supervisorSeqs = state.supervisorSeqs ?? {};
     this.sessions = state.sessions; this.cells = state.cells;
     this.receipts = Array.isArray(state.receipts) ? state.receipts : [];
+    this.retiredRuns = new Map(Object.entries(state.retiredRuns ?? {}));
     let changed = false;
     const root = await fs.realpath(this.root).catch(() => this.root);
     for (const s of state.sessions) if (s.state !== 'ended') {
@@ -795,7 +842,10 @@ export class KernelHost {
         const remoteLeaseFile = path.join(folder, 'remote-leases', `${s.sessionId}.json`);
         const remoteLease = await readJson<RemoteLeaseFile | null>(remoteLeaseFile, null);
         const place = remoteLease ? (await this.placeState()).places.find(p => p.placeId === remoteLease.placeId) ?? null : null;
-        if (remoteLease && place) {
+        if (remoteLease && place && remoteLease.sessionId === s.sessionId &&
+            remoteLease.placeId === s.place.placeId && remoteLease.language === s.language &&
+            remoteLease.notebook === s.notebook && remoteLease.startedAt === s.startedAt &&
+            place.destination === s.place.destination && /^\.cache\/rho\/remote-sessions\/shim-[a-f0-9]{16}\.py$/.test(remoteLease.shimPath)) {
           const reattached = await this.reattachRemoteFromLease(s, state.cells, root, place, remoteLease, remoteLeaseFile, this.supervisorSeqs[s.sessionId] ?? 0);
           if (reattached.ok) {
             if (reattached.changed) changed = true;
@@ -807,6 +857,9 @@ export class KernelHost {
             continue;
           }
           await fs.rm(remoteLeaseFile, { force: true }).catch(() => {});
+        } else if (remoteLease) {
+          s.problem = unverifiedRemote;
+          continue;
         }
       }
       if (lease) {
@@ -836,6 +889,7 @@ export class KernelHost {
   private save() {
     clearTimeout(this.saveTimer); this.saveTimer = undefined;
     this.writing = this.writing.then(async () => atomicJson(path.join(await this.folder(), 'state.json'), {
+      retiredRuns: Object.fromEntries(this.retiredRuns),
       sessions: this.sessions ?? [], cells: this.cells, receipts: this.receipts, programs: this.programs,
       checkpoints: this.checkpoints, supervisorSeqs: this.supervisorSeqs,
     }));
@@ -844,6 +898,12 @@ export class KernelHost {
   // Output arrives in many small pieces; it is written at most twice a second.
   private soon() { this.options.onChange?.(); this.saveTimer ??= setTimeout(() => void this.save(), 500); }
   private changed() { void this.save().then(() => this.options.onChange?.()); }
+
+  // A detached transport must not authorize replacing a potentially running workspace.
+  connectedRemoteSessionIds() {
+    return new Set([...this.live.values()].filter(l => l.remoteShim && !l.remoteShim.detached &&
+      !l.processExited && l.child && !l.stopping).map(l => l.record.sessionId));
+  }
 
   // Explicit service-lifecycle reattachment to any surviving local or remote supervised sessions.
   // Never dispatches queued cells that had not started before the previous host exited.
@@ -938,6 +998,7 @@ export class KernelHost {
       requireThat(knownReceipt.requestDigest === reqDigest, 'conflict', 'This change identity already names a different cell.');
       const reconstructed: CellRecord = {
         cellId: knownReceipt.cellId,
+        ...(knownReceipt.session?.place ? { placeId: knownReceipt.session.place.placeId } : {}),
         changeId: knownReceipt.changeId,
         by: knownReceipt.by,
         sessionId: knownReceipt.sessionId,
@@ -962,6 +1023,21 @@ export class KernelHost {
       };
       return { cell: reconstructed, evicted: true };
     }
+    const retired = this.retiredRuns.get(requestKey(input.by, input.changeId));
+    if (retired) {
+      requireThat(retired.requestDigest === reqDigest, 'conflict', 'This change identity already names a different cell.');
+      const { requestDigest: _digest, ...identity } = retired;
+      return { evicted: true, cell: {
+        ...identity, by: input.by, changeId: input.changeId, language: input.language, code: input.code,
+        ...(input.notebook ? { notebook: input.notebook } : {}), ...(input.replaces ? { replaces: input.replaces } : {}),
+        purpose: null, outputs: [], kept: 0, cut: true, interrupt: null,
+        problem: 'The original result is no longer retained. The cell was not repeated.',
+      } };
+    }
+    requireThat(this.retiredRuns.size + this.receipts.length < this.limits.maxRetiredRequests +
+      Math.max(this.limits.maxReceipts, this.limits.maxCells), 'limit',
+      'Notebook request history is full. Increase maxRetiredRequests to retain more identities before submitting new cells.',
+      { limit: 'maxRetiredRequests', maximum: this.limits.maxRetiredRequests });
     requireThat(input.code.trim().length > 0 && Buffer.byteLength(input.code) <= this.limits.maxCodeBytes, 'invalid', `Write code of at most ${this.limits.maxCodeBytes} bytes.`, { limit: 'maxCodeBytes' });
     requireThat(input.notebook === undefined || new RegExp(notebookPattern).test(input.notebook), 'invalid', 'Name the notebook by the identity its cells carry.');
     // A cell run in place of an earlier one: that one has ended and is of this notebook and language.
@@ -984,6 +1060,7 @@ export class KernelHost {
     }
     live.record.cells++;
     const cell: CellRecord = { cellId: id('k-'), changeId: input.changeId, by: input.by, sessionId: live.record.sessionId, language: input.language, code: input.code, purpose: input.purpose?.trim().slice(0, 200) || null,
+      ...(live.place ? { placeId: live.place.placeId } : {}),
       ...(input.notebook ? { notebook: input.notebook } : {}), ...(replaced ? { replaces: replaced.cellId } : {}),
       queuedAt: now(), startedAt: null, endedAt: null, state: 'queued', number: live.record.cells, outputs: [], bytes: 0, kept: 0, cut: false, interrupt: null, problem: null, defined: [], removed: [], used: [], files: [] };
     this.cells.push(cell); live.queue.push(cell);
@@ -1354,6 +1431,7 @@ export class KernelHost {
     const res = await this.connectRemoteAttach(place, lease.shimPath, lease.sessionId, fromSeq, root, 10000);
     if (!res.ok) {
       if (res.gone) return { ok: false, changed: settledQueued, gone: true };
+      record.problem = unverifiedRemote;
       // Host temporarily unreachable: keep Live entry in detached state so later calls auto-reconnect!
       let settle = () => {}, resolveReady = () => {};
       const endedPromise = new Promise<void>(r => { settle = r; });
@@ -1726,7 +1804,20 @@ export class KernelHost {
       live.pendingRestore = null;
       const finishReady = async () => {
         if (restoreTarget && !live.stopping && !live.processExited) {
-          await this.restoreInto(live, restoreTarget).catch(() => {});
+          try {
+            await this.restoreInto(live, restoreTarget);
+          } catch (error) {
+            // Never pump the queue into a partially restored interpreter. Keep the
+            // original checkpoint for repair or an explicit Start clean decision.
+            record.problem = 'Checkpoint restore failed: ' + String(error instanceof Error ? error.message : error).slice(0, 500);
+            live.stopping = true;
+            this.stopSupervisor(live);
+            this.endRunnerInput(live);
+            this.signal(live, 'SIGTERM');
+            setTimeout(() => this.signal(live, 'SIGKILL'), this.limits.stopGraceMs).unref();
+            this.changed();
+            return;
+          }
         }
         if (!live.stopping && !live.processExited && record.state !== 'ended') record.state = 'idle';
         live.resolveReady();
@@ -1827,7 +1918,7 @@ export class KernelHost {
       this.upsertReceipt(live.current);
       this.finish(live.current);
     }
-    for (const cell of live.queue) { Object.assign(cell, { state: 'not-run', endedAt: now(), problem: record.version === null ? record.problem ?? 'The session did not start.' : 'The session ended before this cell ran.' }); this.upsertReceipt(cell); this.finish(cell); }
+    for (const cell of live.queue) { Object.assign(cell, { state: 'not-run', endedAt: now(), problem: record.problem ?? (record.version === null ? 'The session did not start.' : 'The session ended before this cell ran.') }); this.upsertReceipt(cell); this.finish(cell); }
     const endedSnap = sessionSummarySnapshot(record);
     for (const r of this.receipts) if (r.sessionId === record.sessionId) r.session = endedSnap;
     if (this.live.get(slot(record.language, record.notebook)) === live) this.live.delete(slot(record.language, record.notebook));
@@ -1921,7 +2012,7 @@ export class KernelHost {
   private async restoreInto(live: Live, ckpt: CheckpointRecord) {
     const targetDir = path.join(await this.folder(), 'checkpoints', scopeKey(ckpt.language, ckpt.notebook), ckpt.checkpointId);
     const exists = await fs.stat(targetDir).then(s => s.isDirectory(), () => false);
-    if (!exists) return;
+    if (!exists) throw new Error('Saved checkpoint directory is missing.');
     const limits = this.limits, timeoutMs = limits.checkpointRestoreTimeoutMs;
     const msg: any = await new Promise(resolve => {
       const lookId = id('rs-');
@@ -1930,11 +2021,12 @@ export class KernelHost {
       const slow = setTimeout(() => this.signal(live, 'SIGINT'), timeoutMs);
       const giveUp = setTimeout(() => tell({ ok: false, problem: 'Restoring the saved checkpoint took too long.' }), timeoutMs + limits.inspectGiveUpMs);
       live.looking = { id: lookId, done: reply => { clearTimeout(slow); clearTimeout(giveUp); if (live.looking?.id === lookId) live.looking = null; tell(reply); } };
-      this.writeRunner(live, JSON.stringify({ op: 'restore', id: lookId, dir: targetDir, packages: ckpt.packages, maxVariables: limits.maxVariables }) + '\n');
+      this.writeRunner(live, JSON.stringify({ op: 'restore', id: lookId, dir: targetDir, packages: ckpt.packages,
+        expectedNames: ckpt.variables.map(v => v.name), expectedCount: ckpt.variables.length + ckpt.variablesOmitted,
+        expectedBytes: ckpt.bytes, maxVariables: limits.maxVariables }) + '\n');
     });
-    if (!msg?.ok) {
-      live.record.problem = typeof msg?.problem === 'string' ? msg.problem : 'The saved checkpoint could not be restored.';
-      return;
+    if (!msg?.ok || msg.failed?.length) {
+      throw new Error(msg?.problem || msg?.failed?.[0]?.problem || 'The saved checkpoint could not be restored.');
     }
     const items: Variable[] = msg.variables?.items ?? ckpt.variables;
     const omitted = Number(msg.variables?.omitted ?? ckpt.variablesOmitted) || 0;
@@ -2368,19 +2460,28 @@ export class KernelHost {
     return { cell: { cellId: cell.cellId, number: cell.number, by: cell.by, purpose: cell.purpose, code: cell.code, language: cell.language, endedAt: cell.endedAt, sessionId: cell.sessionId }, output: structuredClone(output), bytes: await fs.readFile(file) };
   }
 
-  // The figure a cell kept for a file it saved, found by the file's bytes: the newest cell that saved
-  // those bytes. A file written since by anything else has other bytes and no figure.
+  // Identical rendered bytes may have different row bindings. Keep the latest
+  // occurrence per path, loading another record only when the caller names it.
   async savedFigure(sha256: string) {
     await this.load();
     let problem: string | undefined;
+    const matches = new Map<string, { cell: CellRecord; saved: SavedFigure }>();
     for (const cell of [...this.cells].reverse()) for (const saved of [...(cell.saved ?? [])].reverse()) {
-      if (saved.sha256 !== sha256) continue;
-      if (!saved.figure) { problem ??= saved.figureProblem; continue; }
+      if (saved.sha256 === sha256 && !matches.has(saved.path)) matches.set(saved.path, { cell, saved });
+    }
+    const read = async (filePath: string) => {
+      const match = matches.get(filePath);
+      requireThat(match, 'not_found', 'Multiple files have these bytes. Name the original saved figure path.');
+      const { cell, saved } = match;
+      requireThat(saved.figure, 'not_found', saved.figureProblem ?? 'This saved file has no figure record.', { saved: true });
       const file = path.join(await this.plots(), `${cell.cellId}-s${saved.number}.figure.json`);
       const stat = await fs.stat(file).catch(() => null);
-      if (!stat || stat.size > this.limits.maxFigureBytes) { problem ??= 'The figure record is no longer kept.'; continue; }
+      requireThat(stat && stat.size <= this.limits.maxFigureBytes, 'not_found', 'The figure record is no longer kept.', { saved: true });
       return { cell: { cellId: cell.cellId, number: cell.number, by: cell.by, purpose: cell.purpose, code: cell.code, language: cell.language, endedAt: cell.endedAt, sessionId: cell.sessionId }, output: structuredClone(saved), bytes: await fs.readFile(file) };
-    }
+    };
+    const newest = matches.keys().next().value;
+    if (matches.size > 1) return { byPath: read };
+    if (newest !== undefined) return read(newest);
     // Also resolve plot variables described during kernel.inspect (cached under inspected-*.figure.json)
     // so Variables -> ObjectView supports interactive hover, brushing, Table linking and Agent selection.
     const inspectedList = await readJson<InspectedFigureEntry[]>(path.join(await this.folder(), 'inspected-figures.json'), []);

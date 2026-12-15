@@ -26,11 +26,11 @@ export const pythonExtension = fileURLToPath(new URL('../py/figures.py', import.
 // Where a figure record comes from: the Notebook cell that drew it, the plot's output and the
 // record's bytes, as the kernel kept them.
 export interface FigureCell { cellId: string; number: number; by: string; purpose: string | null; code: string; language: string; endedAt: string | null; sessionId: string }
-// A figure saved to a project file (ggsave, png() and dev.off(), savefig) is found by the file's bytes: saved(sha256) returns the
-// record of the newest cell that saved them.
+type SavedRecord = { cell: FigureCell; output: unknown; bytes: Uint8Array };
+// Multiple files can have the same pixels but different provenance.
 export interface FigureSourcePort {
   record(cellId: string, plot: number): Promise<{ cell: FigureCell; output: unknown; bytes: Uint8Array }>;
-  saved?(sha256: string): Promise<{ cell: FigureCell; output: unknown; bytes: Uint8Array }>;
+  saved?(sha256: string): Promise<SavedRecord | { byPath(path: string): Promise<SavedRecord> }>;
 }
 // A figure is named by the cell and plot that drew it, or by the project file it was saved as: its
 // path (the file as it is now) or the SHA-256 of the bytes a page shows.
@@ -75,7 +75,9 @@ export class Figures {
       sha256 = await fileDigest(file);
     }
     requireThat(sha256Pattern.test(sha256), 'invalid', 'sha256 is the hex SHA-256 of the file\'s bytes.');
-    const found = await this.port.saved(sha256);
+    const candidate = await this.port.saved(sha256);
+    requireThat(!('byPath' in candidate) || ref.path, 'conflict', 'Several saved figures have these bytes. Name the original path to identify the data.');
+    const found = 'byPath' in candidate ? await candidate.byPath(ref.path!) : candidate;
     const saved = found.output as { path?: string };
     return { ...found, id: { path: ref.path ?? saved.path ?? '', sha256, cellId: found.cell.cellId }, key: `file-${sha256.slice(0, 32)}`, parts: ['file', sha256] };
   }
@@ -90,7 +92,12 @@ export class Figures {
   async read(input: FigureRef & { form?: 'summary' | 'view' | 'selections'; marks?: string[]; selection?: string; where?: Where[]; limit?: number }) {
     const { cell, output, bytes, id, key } = await this.resolve(input);
     const record = parseRecord(bytes), figureDigest = digest(bytes);
-    const selections = await this.selections(key);
+    const kept = await this.selections(key);
+    const selections = kept.filter(s => s.digest === figureDigest && s.cellId === cell.cellId);
+    if (input.selection && kept.some(s => s.selectionId === input.selection)) {
+      requireThat(selections.some(s => s.selectionId === input.selection), 'conflict',
+        'This selection belongs to a different figure record. Open the original source to inspect it.');
+    }
     const view = input.form === 'view';
     if (input.form === 'selections') return { figure: { ...id, digest: figureDigest }, selections };
     const integrity = auditFigureIntegrity(record);
@@ -141,6 +148,7 @@ export class Figures {
     const folder = await this.folder(key), file = path.join(folder, selectionId + '.json');
     const known = await readJson<Selection | null>(file, null);
     if (known) {
+      requireThat(known.digest === figureDigest && known.cellId === id.cellId, 'conflict', 'This change identity belongs to a different figure record.');
       requireThat(known.marks.length === marks.length && known.marks.every((m, i) => m === marks[i]) && known.note === note, 'conflict', 'This change identity already names a different selection.');
       return { selection: known };
     }

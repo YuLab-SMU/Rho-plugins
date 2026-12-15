@@ -130,6 +130,10 @@ def saved_figure(figure, fname, kwargs):
     files[full] = (pending, describe(figure, pending, **options))
 
 def watch_savefig(module):
+    for scope in extensions:
+        if callable(scope.get('watch_scatter')):
+            try: scope['watch_scatter'](namespace)
+            except Exception: pass
     Figure = getattr(module, 'Figure', None)
     if Figure is None or getattr(Figure.savefig, '_rho', False): return
     original = Figure.savefig
@@ -900,6 +904,13 @@ def external_handle(value):
         return True
     return False
 
+def checkpoint_digest(stream):
+    import hashlib
+    checksum = hashlib.sha256()
+    for block in iter(lambda: stream.read(1024 * 1024), b''):
+        checksum.update(block)
+    return checksum.hexdigest()
+
 def save_checkpoint(msg):
     import pickle, shutil
     reply = lambda answer: emit({'id': msg['id'], 'kind': 'checkpointed', **answer})
@@ -921,6 +932,9 @@ def save_checkpoint(msg):
             candidates.append((bytes_of(val), name, val))
         candidates.sort(key=lambda item: (item[0], item[1]))
         entries, kept, skipped, total = [], [], [], 0
+        # Share pickle identity across files. Advance the memo only after a
+        # successful, within-budget write: skipped objects cannot be referenced.
+        memo = None
         for idx, (est, name, val) in enumerate(candidates):
             info = {'name': name, 'type': type(val).__name__, 'size': size_of(val), 'bytes': est, 'summary': summary_of(val)}
             if external_handle(val):
@@ -933,7 +947,10 @@ def save_checkpoint(msg):
             target = os.path.join(tmp_dir, 'vars', file_name)
             used_serializer = 'pickle'
             try:
-                with open(target, 'wb') as f: pickle.dump(val, f, protocol=pickle.HIGHEST_PROTOCOL)
+                with open(target, 'wb') as f:
+                    writer = pickle.Pickler(f, protocol=pickle.HIGHEST_PROTOCOL)
+                    if memo is not None: writer.memo = memo
+                    writer.dump(val)
             except Exception as first_err:
                 if os.path.exists(target):
                     try: os.remove(target)
@@ -958,12 +975,15 @@ def save_checkpoint(msg):
                 skipped.append({**info, 'reason': 'exceeds-budget', 'problem': f'Serializes to {bytes_label(actual)}, past the checkpoint limit ({bytes_label(min(max_obj, max_bytes))}).'})
                 continue
             total += actual
-            entries.append({'name': name, 'file': file_name, 'bytes': actual, 'serializer': used_serializer})
+            if used_serializer == 'pickle': memo = writer.memo
+            with open(target, 'rb') as stream:
+                entries.append({'name': name, 'file': file_name, 'bytes': actual,
+                                'sha256': checkpoint_digest(stream), 'serializer': used_serializer})
             kept.append({**info, 'bytes': est or actual})
         kept.sort(key=lambda item: item['name'])
         modules = [[k, v.__name__] for k, v in namespace.items() if not k.startswith('_') and isinstance(v, types.ModuleType) and getattr(v, '__name__', None)]
         with open(os.path.join(tmp_dir, 'meta.json'), 'w', encoding='utf-8') as f:
-            json.dump({'entries': entries, 'modules': modules}, f, ensure_ascii=False)
+            json.dump({'entries': entries, 'modules': modules, 'sharedMemo': True}, f, ensure_ascii=False)
         if os.path.exists(folder): shutil.rmtree(folder, ignore_errors=True)
         os.replace(tmp_dir, folder)
         reply({'ok': True, 'bytes': total, 'packages': [m[1] for m in modules], 'variables': kept[:most], 'variablesOmitted': max(0, len(kept) - most), 'skipped': skipped[:most]})
@@ -972,6 +992,13 @@ def save_checkpoint(msg):
     except Exception as error:
         reply({'ok': False, 'problem': f'{type(error).__name__}: {error}'})
 
+class CheckpointStream:
+    # One unpickler across the verified pickle fragments, without concatenating
+    # their contents in RAM. Old independent pickles use a fresh reader instead.
+    def read(self, size): return self.current.read(size)
+    def readline(self): return self.current.readline()
+    def readinto(self, buffer): return self.current.readinto(buffer)
+
 def restore_checkpoint(msg):
     import importlib, pickle
     reply = lambda answer: emit({'id': msg['id'], 'kind': 'restored', **answer})
@@ -979,30 +1006,51 @@ def restore_checkpoint(msg):
         folder = msg['dir']
         meta_path = os.path.join(folder, 'meta.json')
         most = int(msg.get('maxVariables') or 200)
-        if not os.path.isfile(meta_path):
-            return reply({'ok': True, 'variables': variables(most), 'missingPackages': []})
+        if not os.path.isfile(meta_path) or os.path.islink(meta_path):
+            raise ValueError('Checkpoint metadata is missing or inaccessible.')
         with open(meta_path, encoding='utf-8') as f: meta = json.load(f)
+        entries = meta['entries']
+        names = {entry['name'] for entry in entries}
+        if (len(names) != len(entries) or len(entries) != msg.get('expectedCount', len(entries))
+                or not set(msg.get('expectedNames', [])).issubset(names)
+                or sum(e['bytes'] for e in entries) != msg.get('expectedBytes', sum(e['bytes'] for e in entries))
+                or [m[1] for m in meta['modules']][:200] != msg.get('packages', [])):
+            raise ValueError('Checkpoint contents do not match the saved manifest.')
         dill = None
         try: import dill as _dill; dill = _dill
         except Exception: pass
-        missing, failed = [], []
+        stream = CheckpointStream()
+        reader = pickle.Unpickler(stream) if meta.get('sharedMemo') else None
+        restored = {}
         quiet_out, quiet_err = io.StringIO(), io.StringIO()
         sys.stdout, sys.stderr = quiet_out, quiet_err
         try:
-            for alias, mod_name in meta.get('modules') or []:
-                try: namespace[alias] = importlib.import_module(mod_name)
-                except Exception: missing.append(mod_name)
-            for entry in meta.get('entries') or []:
-                pkl = os.path.join(folder, 'vars', entry['file'])
-                if not os.path.isfile(pkl): continue
-                try:
-                    with open(pkl, 'rb') as f:
-                        namespace[entry['name']] = dill.load(f) if entry.get('serializer') == 'dill' and dill is not None else pickle.load(f)
-                except Exception as err:
-                    failed.append({'name': entry['name'], 'problem': clip(f'{type(err).__name__}: {err}', 200)})
+            for alias, mod_name in meta['modules']:
+                restored[alias] = importlib.import_module(mod_name)
+            for entry in entries:
+                name, filename = entry['name'], entry['file']
+                if not re.fullmatch(r'[0-9]+\.pkl', filename):
+                    raise ValueError(f'Invalid checkpoint filename for {name}.')
+                pkl = os.path.join(folder, 'vars', filename)
+                if os.path.islink(os.path.dirname(pkl)) or os.path.islink(pkl) or not os.path.isfile(pkl):
+                    raise ValueError(f'Missing checkpoint value: {name}.')
+                with open(pkl, 'rb') as f:
+                    if os.fstat(f.fileno()).st_size != entry['bytes'] or (
+                            'sha256' in entry and checkpoint_digest(f) != entry['sha256']):
+                        raise ValueError(f'Corrupt checkpoint value: {name}.')
+                    f.seek(0)
+                    if entry.get('serializer') == 'dill':
+                        if dill is None: raise ImportError('This checkpoint requires dill.')
+                        restored[name] = dill.load(f)
+                    elif reader is not None:
+                        stream.current = f
+                        restored[name] = reader.load()
+                    else:
+                        restored[name] = pickle.load(f)
         finally:
             sys.stdout, sys.stderr = real_out, real_err
-        reply({'ok': True, 'variables': variables(most), 'missingPackages': missing, 'failed': failed})
+        namespace.update(restored)
+        reply({'ok': True, 'variables': variables(most), 'missingPackages': []})
     except KeyboardInterrupt:
         reply({'ok': False, 'problem': 'Restoring the checkpoint was interrupted.'})
     except Exception as error:

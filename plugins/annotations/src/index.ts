@@ -289,6 +289,22 @@ export class Annotations {
   }
   async create(b: any, author: string) { return this.submit(b, author, false); }
   async reply(b: any, author: string) { return this.submit(b, author, true); }
+  // Validate the entire batch against a private snapshot, including sequential
+  // replies on one thread. Actual submissions still enforce their conditions.
+  async prepareReplies(items: any[], author: string) {
+    const preview = await this.state();
+    const prepared = [];
+    for (const item of items) {
+      const thread = preview.find(t => t.annotationId === item.annotationId);
+      const old = thread?.receipts.find((r: any) => r.changeId === item.changeId);
+      const input = item.expectedVersion !== undefined ? item : {
+        ...item, expectedVersion: old ? old.version - 1 : thread?.version ?? 0, requireHandoffEpoch: true,
+      };
+      await this.submit(input, author, true, preview);
+      prepared.push(input);
+    }
+    return prepared;
+  }
   async update(b: any, author: string, localOwner = false) {
     requireThat(/^[A-Za-z0-9._:@-]{1,128}$/.test(b.annotationId) && /^[A-Za-z0-9._:@-]{1,128}$/.test(b.changeId) && Number.isSafeInteger(b.expectedVersion) && b.expectedVersion > 0, 'invalid', 'Invalid update identity or version.');
     const all = await this.state(), current = all.find(t => t.annotationId === b.annotationId);
@@ -420,9 +436,9 @@ export class Annotations {
     requireThat(Buffer.byteLength(JSON.stringify(state)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation metadata budget reached.');
     await atomicJson(await this.file(), state); return next;
   }
-  private async submit(b: any, author: string, reply: boolean) {
+  private async submit(b: any, author: string, reply: boolean, preview?: any[]) {
     requireThat(/^[A-Za-z0-9._:@-]{1,128}$/.test(b.annotationId) && /^[A-Za-z0-9._:@-]{1,128}$/.test(b.changeId) && Number.isSafeInteger(b.expectedVersion), 'invalid', 'Invalid annotation identity or conditional version.');
-    const all = await this.state(), current = all.find(t => t.annotationId === b.annotationId);
+    const all = preview ?? await this.state(), current = all.find(t => t.annotationId === b.annotationId);
     const requestDigest = digest(canonical({ b, author, reply }));
     const old = current?.receipts.find((r: any) => r.changeId === b.changeId);
     if (old) { requireThat(old.requestDigest === requestDigest, 'conflict', 'Annotation changeId names different content or author.'); return { ...current, receipt: old }; }
@@ -582,7 +598,9 @@ export class Annotations {
     };
     const next = [...all.filter(t => t.annotationId !== b.annotationId), result];
     requireThat(Buffer.byteLength(JSON.stringify(next)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation metadata byte budget reached.', { limit: 'maxAnnotationBytes', maximum: this.limits.maxAnnotationBytes });
-    await atomicJson(await this.file(), next); return result;
+    if (preview) preview.splice(0, preview.length, ...next);
+    else await atomicJson(await this.file(), next);
+    return result;
   }
   async prepareRestore(threads: any[]) {
     const current = await this.state(), report = [];

@@ -76,7 +76,7 @@ const records = new Map<string, Promise<ResolvedView>>();
 const resolvedRecords = new Map<string, ResolvedView>();
 type Ref = { cellId?: string; plot?: number; path?: string; sha256?: string };
 const refOf = (cellId?: string, plot?: number, file?: FigureFile): Ref => file ? { path: file.path, sha256: file.sha256 } : { cellId, plot };
-const refKey = (ref: Ref) => ref.sha256 ? 'file:' + ref.sha256 : ref.cellId + ':' + ref.plot;
+const refKey = (ref: Ref) => ref.sha256 ? 'file:' + ref.sha256 + ':' + (ref.path ?? '') : ref.cellId + ':' + ref.plot;
 function readView(client: UiClient, projectId: string, ref: Ref) {
   const key = projectId + ':' + refKey(ref);
   let pending = records.get(key);

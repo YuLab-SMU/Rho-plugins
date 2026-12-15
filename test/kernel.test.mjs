@@ -1295,3 +1295,68 @@ test('readKernelPlacesCold reads configured remote places without creating state
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('Python restores shared references together and stops on same-size checkpoint corruption', async () => {
+  const root = await project();
+  const host = new KernelHost(root);
+  const by = 'browser:local';
+  const run = (changeId, code) => host.run({ by, changeId, language: 'python', code, waitMs: 20000 });
+  const stop = async session => {
+    await host.stop(session.sessionId, by);
+    for (let i = 0; i < 200; i++) {
+      const state = await host.read();
+      if (state.sessions.find(s => s.sessionId === session.sessionId)?.state === 'ended')
+        return state.checkpoints.find(c => c.autoRestore);
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    assert.fail('The session did not stop.');
+  };
+  try {
+    const original = await run('start', 'x=[]; y=x; nested={"child": x}; scale=12');
+    await stop(original.session);
+    const restored = await run('resume', 'x.append(1); print(x is y is nested["child"], y)');
+    assert.equal(text(restored.cell), 'True [1]\n');
+    const checkpoint = await stop(restored.session);
+    const folder = path.join(root, '.rho/plugins/kernel/checkpoints');
+    const files = await fs.readdir(folder, { recursive: true });
+    const meta = path.join(folder, files.find(name => name.includes(checkpoint.checkpointId) && name.endsWith('meta.json')));
+    const { entries } = JSON.parse(await fs.readFile(meta, 'utf8'));
+    const file = path.join(path.dirname(meta), 'vars', entries.find(e => e.name === 'scale').file);
+    const bytes = await fs.readFile(file);
+    bytes[bytes.length - 2] ^= 1;
+    await fs.writeFile(file, bytes);
+    const failed = await run('fail', 'print(globals().get("scale", 1))');
+    assert.equal(failed.cell.state, 'not-run');
+    assert.match(failed.session.problem, /Corrupt checkpoint value: scale/);
+    assert.equal(text(failed.cell), '');
+    assert.ok((await host.read()).checkpoints.some(c => c.checkpointId === checkpoint.checkpointId));
+    await host.start({ language: 'python', restore: false }, by);
+    assert.equal(text((await run('clean', 'print("x" in globals())')).cell), 'False\n');
+  } finally {
+    await host.close({ detach: false, save: false });
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('retired run identities survive restart and reject changed requests and history overflow', async () => {
+  const root = await project();
+  const options = { limits: { maxCells: 2, maxReceipts: 3, maxRetiredRequests: 1 } };
+  let host = new KernelHost(root, options);
+  const run = (changeId, code = 'with open("effects", "a") as f: f.write("x")') =>
+    host.run({ language: 'python', changeId, code, by: 'agent:a', waitMs: 15000 });
+  try {
+    const first = await run('one');
+    for (const id of ['two', 'three', 'four']) assert.equal((await run(id)).cell.state, 'done');
+    await host.close({ detach: false, save: false });
+    host = new KernelHost(root, options);
+    const replay = await run('one');
+    assert.equal(replay.cell.cellId, first.cell.cellId);
+    assert.equal(replay.cell.cut, true);
+    await assert.rejects(run('one', 'print(2)'), e => e.kind === 'conflict');
+    await assert.rejects(run('five'), e => e.kind === 'limit');
+    assert.equal(await fs.readFile(path.join(root, 'effects'), 'utf8'), 'xxxx');
+  } finally {
+    await host.close({ detach: false, save: false });
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

@@ -29,7 +29,7 @@
 # A describer never changes the session: the ids it gives artists are taken back, and its output and
 # warnings are discarded. The protected resources are the session's time and the state folder: it
 # stops after maxSeconds, refuses more than maxMarks marks and writes no record over maxBytes.
-import contextlib, io, json, math, os, platform, re, sys, time, uuid, warnings
+import contextlib, io, json, math, os, platform, re, sys, time, uuid, warnings, weakref
 import xml.etree.ElementTree as ET
 
 limits = {'maxMarks': 50000, 'maxSeconds': 20, 'maxBytes': 16 * 1024 * 1024, 'maxColumns': 40,
@@ -149,7 +149,37 @@ def as_table(name, value):
         return Table(name, value.shape[0], [str(j) for j in range(value.shape[1])], lambda c: value[:, int(c)])
     return None
 
-# The tables the cell's code names come first: a figure is bound to what its code drew from.
+# An artist may outlive its cell. Capture a bounded copy of a uniquely identified
+# DataFrame at draw time; coordinate equality alone does not identify its rows.
+_scatter_sources = weakref.WeakKeyDictionary()
+
+def watch_scatter(namespace):
+    import functools
+    from matplotlib.axes import Axes
+    original = Axes.scatter
+    if getattr(original, '_rho', False): return
+    @functools.wraps(original)
+    def scatter(ax, x, y, *args, **kwargs):
+        artist = original(ax, x, y, *args, **kwargs)
+        try:
+            pd, np = sys.modules.get('pandas'), _np()
+            if pd is None or not all(isinstance(v, pd.Series) for v in (x, y)): return artist
+            candidates = []
+            for name, df in namespace.items():
+                if name.startswith('_') or not isinstance(df, pd.DataFrame) or len(df) != len(x): continue
+                if all(v.name in df and np.shares_memory(v.to_numpy(), df[v.name].to_numpy()) for v in (x, y)):
+                    candidates.append((name, df))
+            if len(candidates) == 1:
+                name, df = candidates[0]
+                cells = sum(t.rows * len(t.names) for t in _scatter_sources.values() if t is not None)
+                _scatter_sources[artist] = (as_table(name, df.copy(deep=True))
+                    if cells + df.size <= limits['maxTableCells'] and len(_scatter_sources) < limits['maxTables'] else None)
+        except Exception: pass  # Observation cannot change the plotting call.
+        return artist
+    scatter._rho = True
+    Axes.scatter = scatter
+
+# The tables the cell's code names come first in the bounded search.
 def session_tables(namespace, prefer=()):
     out = []
     first = [n for n in prefer if n in namespace]
@@ -201,7 +231,30 @@ def rows_of(drawn, col, u=None):
             if k == n: break
     return np.asarray(out, dtype=np.int64) if k == n else None
 
-def match_table(cols, tables, deadline):
+def match_table(cols, tables, deadline, layer):
+    best = None
+    ambiguous = False
+    for table in dict.fromkeys(tables):
+        found = match_one_table(cols, [table], deadline)
+        if not found: continue
+        if best is None or found['differ'] < best['differ']:
+            best, ambiguous = found, False
+        elif found['differ'] == best['differ']:
+            # A filtered view and its parent can name exactly the same keyed
+            # rows. Keep the earlier plot layer's source only with that proof.
+            first = best['table']
+            key = first.key()
+            def keys(t, rows):
+                return (t.index if key == t.index_name else t.values(key))[rows]
+            if not (key and key == table.key() and best['mapping'] == found['mapping']
+                    and _np().array_equal(keys(first, best['rows']), keys(table, found['rows']))):
+                ambiguous = True
+    if ambiguous:
+        layer.notes.append('Several tables match these coordinates. The source rows are unknown.')
+        return None
+    return best
+
+def match_one_table(cols, tables, deadline):
     np = _np()
     x, y = cols['x'], cols['y']
     n = len(x)
@@ -725,7 +778,16 @@ def describe(fig, namespace, saving, deadline, prefer=()):
             if tables is None: tables = session_tables(namespace, prefer)
             # A table another layer of the same plot is bound to is compared first.
             mine = [o.table for o in layers if o.plot == l.plot and o.source is not None]
-            found = match_table({'x': l.columns['x'], 'y': l.columns['y']}, mine + [t for t in tables if t not in mine], deadline)
+            artist = l.units[0][0] if l.units else None
+            names = {t.name for t in mine}
+            candidates = mine + [t for t in tables if t.name not in names]
+            if artist is not None and artist in _scatter_sources:
+                snapshot = _scatter_sources[artist]
+                if snapshot is None:
+                    l.notes.append('The drawing-time table exceeded the snapshot budget. Source rows are unknown.')
+                    continue
+                candidates = [snapshot]
+            found = match_table({'x': l.columns['x'], 'y': l.columns['y']}, candidates, deadline, l)
             if found:
                 l.source, l.table, l.rows, l.mapping, l.how = found['table'].name, found['table'], found['rows'], found['mapping'], found.get('how')
                 if 'at' in found: l.notes.append('All %d marks are drawn at %s = %s.' % (l.n, found['other'], ('%.6g' % found['at'])))

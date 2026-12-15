@@ -35,9 +35,9 @@ A ggplot saved to a project file with `ggsave()` in a Notebook cell is kept as a
 that file. When the page starts on ggsave's device, `saved_page()` names the plot, ggsave's
 file and the device's size; when the cell ends the page is described at that size and the
 record is kept with the cell's plots. The cell's `saved` list names the file with its bytes
-and SHA-256. A page that shows the file names it by those bytes, so the figure holds only
-while the file keeps them: once anything writes the file again it is a picture, until a
-cell saves it as a figure again. A file outside the project is not kept, nor one a session on
+and SHA-256. A page names the displayed bytes and the saved path. When multiple
+paths have identical bytes, a digest alone is ambiguous. A selection is valid only
+for its saving cell and figure record digest. Changed bytes need a new record. A file outside the project is not kept, nor one a session on
 a server saved.
 
 A page drawn on a file the code opened itself (`png()`, `jpeg()`, `tiff()`, `bmp()`, `svg()`,
@@ -139,6 +139,11 @@ described has neither `figure` nor `figureProblem`: nothing failed, nothing desc
   `kernel.run` and `kernel.read`. It reads the figure with `figure.read`, finds marks by
   condition (`where`), reads the rows of the person's selection, and points back with
   `figure.select`. Its marks are shown highlighted, with its note, on the original plot.
+
+For direct pandas Series passed to Matplotlib scatter, the describer can retain a
+drawing-time copy of the identified frame. Live copies use at most `maxTables`
+frames and `maxTableCells` cells in total. If that budget is exhausted or equally
+matching coordinates name different rows, the layer reports unknown source rows.
 
 ## Operations
 

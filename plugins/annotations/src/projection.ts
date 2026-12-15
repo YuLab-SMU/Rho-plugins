@@ -375,7 +375,8 @@ export function projectFigureNote(
   const anchor = thread.anchor;
   if (anchor?.kind !== 'figure') return { applies: false, state: 'outdated', marks: [], matchedValues: [] };
   const fig = anchor.figure ?? {};
-  const exactSha = !!(fig.sha256 && current.sha256 && fig.sha256 === current.sha256);
+  const conflictingPath = fig.path && current.path && fig.path !== current.path;
+  const exactSha = !conflictingPath && !!(fig.sha256 && current.sha256 && fig.sha256 === current.sha256);
   const sameCell = !!(fig.cellId && current.cellId && fig.cellId === current.cellId && fig.plot === current.plot);
   const samePath = !!(fig.path && current.path && fig.path === current.path);
   if (!exactSha && !sameCell && !samePath) return { applies: false, state: 'outdated', marks: [], matchedValues: [] };

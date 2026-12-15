@@ -25,8 +25,9 @@ was not described (`figureProblem`), and `figureRecord` returns the record besid
 PNG. A page the code saves to a project file on a device of its own (`ggsave`) is found by
 the extension's `saved_page()` and described when the cell ends, at the size it was saved
 at; the cell's `saved` names each such file with its bytes and SHA-256 and the figure's
-summary or `figureProblem`, and `savedFigure(sha256)` returns the record of the newest cell
-that saved those bytes. A file written again since has other bytes and no record. A device
+summary or `figureProblem`. When several paths have the same bytes, `savedFigure(sha256)`
+returns a `byPath` lookup for the latest matching record at each path. A unique match
+returns the record directly. Changed bytes need a new record. A device
 the code opens on a file (`png()`, `jpeg()`, `tiff()`, `bmp()`, `svg()`, `pdf()`, `cairo_pdf()`)
 is noted with its file: the runner traces those functions and `dev.off()` in grDevices, so
 `png` prints as a traced function. Its pages are recorded as they are drawn, and when
@@ -214,7 +215,7 @@ With `keepSessions: true`, a local session runs under a resident wrapper
 or Windows pipe recorded in `.rho/plugins/kernel/leases/`): `close()` detaches from it
 so its R or Python process, memory and any running cell survive a restart of Rho and
 reattach on the next `KernelHost`, while `close({ detach: false, save: true })` or a
-removed lease file ends it cleanly (or after `idleDetachMs`, 7 days, while detached).
+removed lease file ends it cleanly (or after `idleDetachMs`, 24 hours, while detached).
 Stopping an idle local session (`stop` with default `save: true`), or calling
 `checkpoint` (`kernel.checkpoint`, idempotent per caller and `changeId`), writes a
 notebook-scoped checkpoint under `.rho/plugins/kernel/checkpoints/`: R saves
@@ -229,8 +230,25 @@ generators, locks or unpicklable objects (`external-handle` / `unserializable`).
 `read()` lists active `checkpoints` without starting a process; the next `start()` or
 `run()` restores the saved checkpoint into the new session (`restoredFrom` records
 restored and skipped counts) unless `restore: false` asks for a clean start or
-`checkpoint({ discard: true })` deletes the saved checkpoint. Sessions on remote
-servers are not yet checkpointed or detached across Rho restarts.
+`checkpoint({ discard: true })` deletes the saved checkpoint. New Python pickles share a memo so
+aliases and nested references survive across retained values. The loader checks the
+manifest, byte counts and per-file SHA-256 before exposing restored values. Older
+independent pickles lack these digests. Values serialized separately by `dill` do
+not share the pickle memo. Failed restoration leaves queued cells `not-run` and
+retains the checkpoint for diagnosis.
+
+With `keepSessions` the Python shim on a POSIX remote host keeps a live interpreter
+through a transport disconnect or service restart, subject to `idleDetachMs` and
+the server's own limits. Service startup reconciles leases in
+`.rho/plugins/kernel/remote-leases/`. A cold read reports unverified status without
+connecting. A remote cell's `placeId` scopes its relative paths to that place.
+Remote sessions still have no disk checkpoint recovery.
+
+The kernel keeps detailed run receipts up to `maxReceipts` (4,096 by default, at
+least `maxCells`) and compact identities for up to `maxRetiredRequests` (65,536)
+older requests. A retry returns the original cell identity with unavailable output
+marked cut. A changed request conflicts. When the identity budget is full, new
+runs fail with `limit` until the configured budget is raised.
 
 Limits (`kernelLimits`, each configurable): one session per language, at most 16
 cells waiting in each, cells of at most 64 KiB of code, the first 256 KiB of each

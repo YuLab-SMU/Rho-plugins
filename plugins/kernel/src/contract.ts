@@ -119,7 +119,7 @@ export const outputSchema = obj({ kind: { enum: ['stdout', 'stderr', 'warning', 
 // cell left it, and the figure's summary or why it has none.
 export const savedFigureSchema = obj({ number: { type: 'integer', minimum: 1 }, path: text, bytes: { type: 'integer', minimum: 0 }, sha256: { type: 'string', pattern: '^[a-f0-9]{64}$' }, figure: figureSummarySchema, figureProblem: { type: 'string' } }, ['number', 'path', 'bytes', 'sha256']);
 export const cellSchema = obj({
-  cellId, changeId, by: text, sessionId, language, code: { type: 'string' }, purpose: maybe({ type: 'string' }),
+  cellId, changeId, by: text, sessionId, language, placeId, code: { type: 'string' }, purpose: maybe({ type: 'string' }),
   // The notebook it was run in, by that notebook's identity, whose session of its language ran it.
   // A cell run in the project's own notebook, and every cell recorded before notebooks had
   // identities, has none.
