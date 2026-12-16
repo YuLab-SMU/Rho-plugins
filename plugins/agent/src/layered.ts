@@ -269,23 +269,47 @@ export class LayeredMcp {
   // without altering legitimate domain payloads or bypassing contract verification.
   unwrapCallEnvelope(raw: Record<string, unknown>): Record<string, unknown> {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
-    const inner = raw.input;
-    if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return raw;
+    let base: Record<string, unknown> = raw;
+    if (typeof raw.input === 'string') {
+      const trimmed = raw.input.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          const parsed: unknown = JSON.parse(trimmed);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            base = { ...raw, input: parsed };
+          }
+        } catch {
+          return raw;
+        }
+      }
+    }
+    const inner = base.input;
+    if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return base;
     const innerRec = inner as Record<string, unknown>;
     const nestedPayload = innerRec.input;
-    if (!nestedPayload || typeof nestedPayload !== 'object' || Array.isArray(nestedPayload)) return raw;
+    if (!nestedPayload || typeof nestedPayload !== 'object' || Array.isArray(nestedPayload)) return base;
+    const nestedRec = nestedPayload as Record<string, unknown>;
     const hasInnerOp = typeof innerRec.operation === 'string' && innerRec.operation.length > 0;
     const hasInnerRef = typeof innerRec.contractRef === 'string' && /^[a-f0-9]{64}$/.test(innerRec.contractRef);
-    if (!hasInnerOp && !hasInnerRef) return raw;
-    const allowedEnvelopeKeys = new Set(['operation', 'contractRef', 'input', 'maxBytes']);
-    if (!Object.keys(innerRec).every(k => allowedEnvelopeKeys.has(k))) return raw;
-    if (typeof raw.operation === 'string' && raw.operation.length > 0 && hasInnerOp && raw.operation !== innerRec.operation) {
-      return raw;
+    const hasInnerChangeId = typeof innerRec.changeId === 'string' && innerRec.changeId.length > 0;
+    const hasOuterOp = typeof base.operation === 'string' && base.operation.length > 0;
+    if (!hasInnerOp && !hasInnerRef && !(hasOuterOp && hasInnerChangeId)) return base;
+    const allowedEnvelopeKeys = new Set(['operation', 'contractRef', 'input', 'maxBytes', 'changeId']);
+    if (!Object.keys(innerRec).every(k => allowedEnvelopeKeys.has(k))) return base;
+    if (hasOuterOp && hasInnerOp && base.operation !== innerRec.operation) {
+      return base;
     }
-    if (typeof raw.contractRef === 'string' && raw.contractRef.length > 0 && hasInnerRef && raw.contractRef !== innerRec.contractRef) {
-      return raw;
+    if (typeof base.contractRef === 'string' && base.contractRef.length > 0 && hasInnerRef && base.contractRef !== innerRec.contractRef) {
+      return base;
     }
-    const unwrapped: Record<string, unknown> = { ...raw, input: nestedPayload };
+    if (Object.hasOwn(innerRec, 'changeId')) {
+      if (!hasInnerChangeId) return base;
+      if (nestedRec.changeId !== undefined && nestedRec.changeId !== innerRec.changeId) return base;
+    }
+    const finalPayload = hasInnerChangeId && nestedRec.changeId === undefined
+      ? { ...nestedRec, changeId: innerRec.changeId }
+      : nestedRec;
+    const unwrapped: Record<string, unknown> = { ...base, input: finalPayload };
     if ((!unwrapped.operation || typeof unwrapped.operation !== 'string') && hasInnerOp) {
       unwrapped.operation = innerRec.operation;
     }
@@ -344,12 +368,23 @@ export class LayeredMcp {
     const object = record?.object;
     const operation = requestedOp ?? (object?.kind === 'contract' ? object.content.method : undefined);
     const mismatch = object?.kind === 'contract' && requestedOp && object.content.method !== requestedOp;
+    const ungrantedOp = Boolean(requestedOp && !explicitRef && !this.connection.methods.includes(requestedOp));
+    let ungrantedMessage = '';
+    if (ungrantedOp && requestedOp) {
+      const dot = requestedOp.indexOf('.');
+      const prefix = dot > 0 ? requestedOp.slice(0, dot) : '';
+      const siblings = prefix
+        ? this.connection.methods.filter(m => m.startsWith(`${prefix}.`)).slice(0, 6)
+        : [];
+      const siblingHint = siblings.length ? ` Available ${prefix}.* operations: ${siblings.join(', ')}.` : '';
+      ungrantedMessage = `Operation "${requestedOp}" is not available or granted on this connection.${siblingHint} Call rho_index to inspect granted operations.`;
+    }
     requireThat(
       Boolean(effectiveRef && object?.kind === 'contract' && operation && object.content.method === operation),
       'condition',
       mismatch
         ? `Contract ${String(effectiveRef).slice(0, 12)}… belongs to "${object.content.method}", not "${requestedOp}". Omit contractRef or pass operation "${object.content.method}".`
-        : `Resolve this complete selected contract first${requestedOp ? ` via rho_resolve({ catalogRef, selected: ["${requestedOp}"] })` : ' via rho_resolve'}; summary, stale references and partial pages cannot authorize execution.`,
+        : ungrantedMessage || `Resolve this complete selected contract first${requestedOp ? ` via rho_resolve({ catalogRef, selected: ["${requestedOp}"] })` : ' via rho_resolve'}; summary, stale references and partial pages cannot authorize execution.`,
     );
     requireThat(this.connection.methods.includes(operation) && (this.connection.profile !== 'layered-presentation' || ['workspace.observe', 'workspace.enhance'].includes(operation)), 'scope', 'Selected profile does not grant this operation.');
     requireThat(!this.connection.pluginFilter || object.content.owner === 'rho' || this.connection.pluginFilter.includes(object.content.owner), 'scope', 'Selected plugin filter excludes this operation.');

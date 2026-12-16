@@ -438,4 +438,39 @@ test('WP16-WP20: auto-resolve authorized rho_call, mismatched contractRef healin
     }),
     e => e.kind === 'condition' || e.kind === 'scope',
   );
+
+  // 9. Stringified JSON object `input`, duplicate-changeId double-nested envelopes, and ungranted-op hints.
+  const rJsonStr = await layer.call({
+    operation: 'action.lookup',
+    input: JSON.stringify({ operationId: 'op-json-str' }),
+  });
+  assert.equal(rJsonStr.ok, true);
+  assert.deepEqual(calls.at(-1).input, { operationId: 'op-json-str' });
+  assert.equal(layer.unwrapCallEnvelope({ operation: 'action.lookup', input: '{bad-json' }).input, '{bad-json');
+  assert.equal(layer.unwrapCallEnvelope({ operation: 'action.lookup', input: '[1,2]' }).input, '[1,2]');
+
+  // Identical changeId duplicated on outer envelope unwraps cleanly (with or without inner operation).
+  const unwrappedWithOp = layer.unwrapCallEnvelope({
+    operation: 'notes.append',
+    input: { changeId: 'chg-1', operation: 'notes.append', input: { changeId: 'chg-1', title: 'T' } },
+  });
+  assert.deepEqual(unwrappedWithOp, { operation: 'notes.append', input: { changeId: 'chg-1', title: 'T' } });
+  const unwrappedNoInnerOp = layer.unwrapCallEnvelope({
+    operation: 'notes.append',
+    input: { changeId: 'chg-2', input: { title: 'T2' } },
+  });
+  assert.deepEqual(unwrappedNoInnerOp, { operation: 'notes.append', input: { changeId: 'chg-2', title: 'T2' } });
+  // Conflicting outer vs inner changeId is never silently overwritten or unwrapped.
+  const conflicting = layer.unwrapCallEnvelope({
+    operation: 'notes.append',
+    input: { changeId: 'chg-a', input: { changeId: 'chg-b', title: 'T3' } },
+  });
+  assert.equal(conflicting.input.changeId, 'chg-a');
+  assert.deepEqual(conflicting.input.input, { changeId: 'chg-b', title: 'T3' });
+
+  // Unknown/ungranted operation without contractRef names available sibling operations instead of advising rho_resolve.
+  await assert.rejects(
+    layer.call({ operation: 'action.read', input: { operationId: 'op-1' } }),
+    e => e.kind === 'condition' && /not available or granted/.test(e.message) && /action\.lookup/.test(e.message) && !/rho_resolve/.test(e.message),
+  );
 });
