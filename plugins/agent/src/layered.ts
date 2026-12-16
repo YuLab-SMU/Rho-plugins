@@ -263,7 +263,44 @@ export class LayeredMcp {
     }
     return clean;
   }
-  async call(input: any) {
+  // Unwrap unambiguous double-nested `rho_call` envelopes such as
+  // `{ input: { operation: "notes.append", input: { ... } } }` or
+  // `{ operation: "notes.append", input: { operation: "notes.append", input: { ... } } }`
+  // without altering legitimate domain payloads or bypassing contract verification.
+  unwrapCallEnvelope(raw: Record<string, unknown>): Record<string, unknown> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+    const inner = raw.input;
+    if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return raw;
+    const innerRec = inner as Record<string, unknown>;
+    const nestedPayload = innerRec.input;
+    if (!nestedPayload || typeof nestedPayload !== 'object' || Array.isArray(nestedPayload)) return raw;
+    const hasInnerOp = typeof innerRec.operation === 'string' && innerRec.operation.length > 0;
+    const hasInnerRef = typeof innerRec.contractRef === 'string' && /^[a-f0-9]{64}$/.test(innerRec.contractRef);
+    if (!hasInnerOp && !hasInnerRef) return raw;
+    const allowedEnvelopeKeys = new Set(['operation', 'contractRef', 'input', 'maxBytes']);
+    if (!Object.keys(innerRec).every(k => allowedEnvelopeKeys.has(k))) return raw;
+    if (typeof raw.operation === 'string' && raw.operation.length > 0 && hasInnerOp && raw.operation !== innerRec.operation) {
+      return raw;
+    }
+    if (typeof raw.contractRef === 'string' && raw.contractRef.length > 0 && hasInnerRef && raw.contractRef !== innerRec.contractRef) {
+      return raw;
+    }
+    const unwrapped: Record<string, unknown> = { ...raw, input: nestedPayload };
+    if ((!unwrapped.operation || typeof unwrapped.operation !== 'string') && hasInnerOp) {
+      unwrapped.operation = innerRec.operation;
+    }
+    if ((!unwrapped.contractRef || typeof unwrapped.contractRef !== 'string') && hasInnerRef) {
+      unwrapped.contractRef = innerRec.contractRef;
+    }
+    if (unwrapped.maxBytes === undefined && typeof innerRec.maxBytes === 'number') {
+      unwrapped.maxBytes = innerRec.maxBytes;
+    }
+    return unwrapped;
+  }
+  async call(rawCallInput: any) {
+    const input = (rawCallInput && typeof rawCallInput === 'object' && !Array.isArray(rawCallInput))
+      ? this.unwrapCallEnvelope(rawCallInput as Record<string, unknown>)
+      : rawCallInput;
     const inferredOp = (!input.operation && !input.contractRef) ? this.inferOperationFromInput(input.input) : undefined;
     const requestedOp = typeof input.operation === 'string' && input.operation.length > 0 ? input.operation : inferredOp;
     const explicitRef = typeof input.contractRef === 'string' && input.contractRef.length > 0 ? input.contractRef : undefined;

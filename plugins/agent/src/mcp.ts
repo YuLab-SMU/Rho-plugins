@@ -478,7 +478,7 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
     // authorized operations when both operation and contractRef were omitted, and strip stray `event` alias.
     let validatedInput: Record<string, unknown> = rawInput;
     if (request.params.name === 'rho_call') {
-      const copy: Record<string, unknown> = { ...rawInput };
+      const copy: Record<string, unknown> = layer.unwrapCallEnvelope({ ...rawInput });
       if (!copy.operation && typeof copy.contractRef === 'string') {
         const opFromRef = layer.operationOf(copy.contractRef);
         if (opFromRef) copy.operation = opFromRef;

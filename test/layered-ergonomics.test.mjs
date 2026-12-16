@@ -391,4 +391,37 @@ test('WP16-WP20: auto-resolve authorized rho_call, mismatched contractRef healin
     { mode: 'scan', preset: 'delta', note: 'Verify S0 -> S1 split', targets: ['outputs/fig.png'] },
   );
   assert.deepEqual(normalizeVisualReadInput({ preset: 'integrity', note: '   \n\t ' }), { mode: 'scan', preset: 'integrity' });
+
+  // 8. Double-nested rho_call envelopes unwrap cleanly while preserving contract & scope checks.
+  const rNested1 = await layer.call({
+    input: {
+      operation: 'action.lookup',
+      input: { operationId: 'op-nested-1' },
+    },
+  });
+  assert.equal(rNested1.ok, true);
+  assert.equal(calls.at(-1).method, 'action.lookup');
+  assert.deepEqual(calls.at(-1).input, { operationId: 'op-nested-1' });
+
+  const rNested2 = await layer.call({
+    operation: 'resource.list',
+    input: {
+      operation: 'resource.list',
+      input: { operationId: 'op-nested-2' },
+    },
+  });
+  assert.equal(rNested2.ok, true);
+  assert.equal(calls.at(-1).method, 'resource.list');
+  assert.deepEqual(calls.at(-1).input, { operationId: 'op-nested-2' });
+
+  // Unauthorized nested operation is still rejected cleanly.
+  await assert.rejects(
+    layer.call({
+      input: {
+        operation: 'kernel.run',
+        input: { language: 'python', code: '1+1', changeId: 'x' },
+      },
+    }),
+    e => e.kind === 'condition' || e.kind === 'scope',
+  );
 });
