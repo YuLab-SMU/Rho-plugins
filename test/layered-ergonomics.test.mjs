@@ -391,6 +391,20 @@ test('WP16-WP20: auto-resolve authorized rho_call, mismatched contractRef healin
     { mode: 'scan', preset: 'delta', note: 'Verify S0 -> S1 split', targets: ['outputs/fig.png'] },
   );
   assert.deepEqual(normalizeVisualReadInput({ preset: 'integrity', note: '   \n\t ' }), { mode: 'scan', preset: 'integrity' });
+  // Coerce conflicting non-scan mode to "scan" when scan-only preset/targets are given without WebUI targets (e.g. headless Smoke A).
+  assert.deepEqual(
+    normalizeVisualReadInput({ mode: 'tree', panel: 'none', preset: 'integrity' }),
+    { mode: 'scan', preset: 'integrity' },
+  );
+  // Preserve explicit conflict when both scan-only preset and WebUI target page/workspace are provided (rejected cleanly without Chromium).
+  assert.deepEqual(
+    normalizeVisualReadInput({ mode: 'tree', page: 'studio', preset: 'integrity' }),
+    { mode: 'tree', page: 'studio', preset: 'integrity' },
+  );
+  assert.deepEqual(
+    normalizeVisualReadInput({ preset: 'integrity', includeImage: false }),
+    { mode: 'scan', preset: 'integrity', includeImage: false },
+  );
 
   // 8. Double-nested rho_call envelopes unwrap cleanly while preserving contract & scope checks.
   const rNested1 = await layer.call({

@@ -438,6 +438,9 @@ export class Annotations {
   }
   private async submit(b: any, author: string, reply: boolean, preview?: any[]) {
     requireThat(/^[A-Za-z0-9._:@-]{1,128}$/.test(b.annotationId) && /^[A-Za-z0-9._:@-]{1,128}$/.test(b.changeId) && Number.isSafeInteger(b.expectedVersion), 'invalid', 'Invalid annotation identity or conditional version.');
+    if (reply && b.resolve !== undefined) {
+      requireThat(typeof b.resolve === 'boolean', 'invalid', 'resolve must be a boolean.');
+    }
     const all = preview ?? await this.state(), current = all.find(t => t.annotationId === b.annotationId);
     const requestDigest = digest(canonical({ b, author, reply }));
     const old = current?.receipts.find((r: any) => r.changeId === b.changeId);
@@ -586,11 +589,11 @@ export class Annotations {
       ...(current?.decisions ? { decisions: current.decisions } : {}),
       kind: current?.kind ?? b.kind ?? (author.startsWith('agent:') ? 'explanation' : 'note'),
       ...(current?.stance !== undefined ? { stance: current.stance } : b.stance !== undefined ? { stance: b.stance } : {}),
-      status: current?.status ?? 'open',
+      status: reply && b.resolve === true ? 'resolved' : (current?.status ?? 'open'),
       pinned: current?.pinned ?? b.pinned ?? true,
       ...(current?.handoff !== undefined ? { handoff: current.handoff } : {}),
       ...(typeof current?.lastHandoffEpoch === 'number' ? { lastHandoffEpoch: current.lastHandoffEpoch } : {}),
-      ...(current?.claim !== undefined ? { claim: reply && current.claim?.principal === author ? null : current.claim } : {}),
+      ...(current?.claim !== undefined ? { claim: reply && (b.resolve === true || current.claim?.principal === author) ? null : current.claim } : {}),
       reads: current?.reads ?? [],
       receipts,
       receipt,

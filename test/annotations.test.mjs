@@ -259,5 +259,27 @@ test('sticky notes v2: draftless text, read receipts, handoff/resolve, extended 
       text: 'Verified with epoch 2.',
     }, 'agent:claude');
     assert.equal(fencedReply.messages.length, 3);
+    assert.equal(fencedReply.status, 'open');
+
+    // 6. Optional 1-step resolve: true on annotation.reply closes the thread atomically and preserves idempotency.
+    const resolvedReply = await annotations.reply({
+      annotationId: 'note-rows-1',
+      expectedVersion: fencedReply.version,
+      handoffEpoch: 2,
+      changeId: 'r-agent-resolve-1step',
+      text: 'Closing thread after verification.',
+      resolve: true,
+    }, 'agent:claude');
+    assert.equal(resolvedReply.status, 'resolved');
+    assert.equal(resolvedReply.messages.length, 4);
+    const idempotentResolved = await annotations.reply({
+      annotationId: 'note-rows-1',
+      expectedVersion: fencedReply.version,
+      handoffEpoch: 2,
+      changeId: 'r-agent-resolve-1step',
+      text: 'Closing thread after verification.',
+      resolve: true,
+    }, 'agent:claude');
+    assert.equal(idempotentResolved.version, resolvedReply.version);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });

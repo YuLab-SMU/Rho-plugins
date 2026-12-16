@@ -152,15 +152,50 @@ const skillOrder = (a: { id: string; owner?: string }, b: { id: string; owner?: 
   return rank(a) - rank(b) || a.id.localeCompare(b.id);
 };
 
+const MAX_TRACKED_SCAN_KEYS = 32;
+const lastScanImageByKey = new Map<string, string>();
+function visualScanDedupKey(input: Record<string, unknown>): string | null {
+  if (input.mode !== 'scan') return null;
+  const preset = typeof input.preset === 'string' ? input.preset : 'delta';
+  const targets = Array.isArray(input.targets) ? [...input.targets].map(String).sort() : null;
+  const maxWidth = typeof input.maxWidth === 'number' ? input.maxWidth : null;
+  return JSON.stringify({ preset, targets, maxWidth });
+}
+
 // Formats a `visual.read` reply into native MCP multimodal content blocks:
 // a compact JSON text summary (never dumping raw base64 into text tokens) paired with
 // a native `{ type: 'image', data, mimeType }` block when pixels were rendered.
-function formatVisualMcpReply(result: any) {
+// Deduplicates unchanged repeated `mode="scan"` sheets within the same MCP session
+// unless the caller explicitly sets `includeImage: true`.
+function formatVisualMcpReply(result: any, opts: { includeImage?: boolean; scanKey?: string | null } = {}) {
   if (!result || typeof result !== 'object' || !result.ok || !result.value || typeof result.value !== 'object') {
     return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], isError: !result?.ok };
   }
   const { image, ...rest } = result.value as Record<string, any>;
   const hasImage = image && typeof image === 'object' && typeof image.dataBase64 === 'string' && image.dataBase64.length > 0 && typeof image.mimeType === 'string';
+  const imageSha = hasImage && typeof image.sha256 === 'string' ? image.sha256 : null;
+  const unchangedScan = Boolean(
+    opts.includeImage === undefined
+    && opts.scanKey
+    && imageSha
+    && lastScanImageByKey.get(opts.scanKey) === imageSha,
+  );
+  const omitReason = !hasImage
+    ? null
+    : opts.includeImage === false
+      ? 'requested'
+      : unchangedScan
+        ? 'unchanged-since-last-scan'
+        : null;
+  const sendImage = hasImage && omitReason === null;
+  if (sendImage && opts.scanKey && imageSha) {
+    lastScanImageByKey.delete(opts.scanKey);
+    lastScanImageByKey.set(opts.scanKey, imageSha);
+    if (lastScanImageByKey.size > MAX_TRACKED_SCAN_KEYS) {
+      const oldest = lastScanImageByKey.keys().next().value;
+      if (oldest !== undefined) lastScanImageByKey.delete(oldest);
+    }
+  }
   const imageMeta = hasImage
     ? {
         mimeType: image.mimeType,
@@ -170,6 +205,7 @@ function formatVisualMcpReply(result: any) {
         bytes: image.bytes,
         sha256: image.sha256,
         ...(image.fallbackFrom ? { fallbackFrom: image.fallbackFrom } : {}),
+        ...(omitReason ? { omitted: omitReason } : {}),
       }
     : undefined;
   const textPayload = {
@@ -177,12 +213,13 @@ function formatVisualMcpReply(result: any) {
     value: {
       ...rest,
       ...(imageMeta ? { image: imageMeta } : {}),
+      ...(unchangedScan ? { imageUnchangedSinceLastScan: true } : {}),
     },
   };
   const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [
     { type: 'text', text: JSON.stringify(textPayload) },
   ];
-  if (hasImage) {
+  if (sendImage) {
     content.push({ type: 'image', data: image.dataBase64, mimeType: image.mimeType });
   }
   return { content, isError: false };
@@ -225,6 +262,16 @@ function sanitizeMcpCallResult(operation: string, result: any): any {
       return { ...r, path: nextPath, ...inspectHint };
     });
     return { ...result, value: { ...result.value, resources } };
+  }
+  if (operation === 'annotation.reply' && result.value.status === 'open' && result.value.handoff) {
+    return {
+      ...result,
+      value: {
+        ...result.value,
+        handoffSatisfied: true,
+        replyHint: 'Reply recorded and handoff satisfied (thread stays open for the person to review). Pass resolve: true on annotation.reply only when closing the thread; no separate annotation.update call is required.',
+      },
+    };
   }
   return result;
 }
@@ -453,9 +500,18 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
     if (request.params.name === 'rho_visual_read') {
       requireThat(hasVisualGrant(), 'scope', 'Selected connection does not authorize visual.read.');
       const normalized = normalizeVisualReadInput(rawInput);
+      const hasScanOnly = Boolean(normalized.preset || (Array.isArray(normalized.targets) && normalized.targets.length > 0));
+      requireThat(
+        !(hasScanOnly && normalized.mode && normalized.mode !== 'scan'),
+        'invalid',
+        `Conflicting rho_visual_read arguments: preset/targets only apply to mode="scan" (cannot combine mode="${String(normalized.mode)}" with page/workspace/view/chrome/lines). Call with { mode: "scan", preset: "integrity"|"delta" } for figure sheets, or omit preset/targets for WebUI views.`,
+      );
       requireThat(!Object.hasOwn(normalized, 'projectId') && visualStandardValidator(normalized), 'invalid', 'Input does not match the visual.read contract.');
-      const result = await invoke('visual.read', normalized);
-      return formatVisualMcpReply(result);
+      const includeImage = typeof normalized.includeImage === 'boolean' ? normalized.includeImage : undefined;
+      const wireInput = { ...normalized };
+      delete wireInput.includeImage;
+      const result = await invoke('visual.read', wireInput);
+      return formatVisualMcpReply(result, { includeImage, scanKey: visualScanDedupKey(wireInput) });
     }
     if (request.params.name === 'rho_kernel_run') {
       requireThat(hasKernelGrant(), 'scope', 'Selected connection does not authorize kernel.run.');

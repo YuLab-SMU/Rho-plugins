@@ -688,6 +688,7 @@ export const inputs = {
       draft: draftSchema,
       text: noteText,
       resources: replyResources,
+      resolve: { type: 'boolean' },
     }, ['annotationId', 'expectedVersion', 'changeId']),
     anyOf: [{ required: ['draft'] }, { required: ['text'] }],
   },

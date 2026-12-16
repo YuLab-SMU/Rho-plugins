@@ -34,7 +34,8 @@ export const visualReadInputSchema = {
     lines: { type: 'string' },
     note: { type: 'string' },
     format: { type: 'string', enum: ['webp', 'png'] },
-    maxWidth: { type: 'integer' }
+    maxWidth: { type: 'integer' },
+    includeImage: { type: 'boolean' }
   }
 };
 
@@ -72,8 +73,15 @@ export function normalizeVisualReadInput(raw: Record<string, unknown> | null | u
     if (trimmed) clean.note = trimmed;
     else delete clean.note;
   }
-  if (!clean.mode && (clean.preset || clean.targets)) {
-    clean.mode = 'scan';
+  const hasScanOnlyParam = Boolean(clean.preset || (Array.isArray(clean.targets) && clean.targets.length > 0));
+  const hasUiTargetParam = Boolean(clean.page || clean.workspace || clean.view || clean.chrome || clean.lines);
+  if (hasScanOnlyParam) {
+    if (!clean.mode) {
+      clean.mode = 'scan';
+    } else if (clean.mode !== 'scan' && !hasUiTargetParam) {
+      clean.mode = 'scan';
+      delete clean.panel;
+    }
   }
   if (!clean.page && clean.workspace) {
     clean.page = 'studio';
@@ -85,7 +93,7 @@ export function buildRhoVisualReadTool(wireMode: 'standard' | 'strict' = 'standa
   return {
     name: 'rho_visual_read',
     title: 'Visual Lens',
-    description: 'Read-only visual lens: mode="scan" (delta|integrity|gallery|empathy) contact sheet; "tree" or default WebUI.',
+    description: 'Read-only visual lens: mode="scan" (delta|integrity|gallery|empathy) sheet; "tree" or default WebUI.',
     annotations: visualReadAnnotations,
     inputSchema: normalizeVisualReadWireSchema(wireMode)
   };
