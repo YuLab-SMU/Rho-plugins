@@ -427,6 +427,31 @@ def named_at(names, values):
         out.append(hit[0] if len(hit) == 1 else None)
     return out
 
+# Use the SVG renderer itself to position the hit regions. This preserves the
+# original raster (including interpolation), tight cropping and inverted axes.
+def image_layer(ax, k, image, problems):
+    from matplotlib.collections import QuadMesh
+    np = _np()
+    grid = image.get_array()
+    if grid.ndim != 2:
+        problems.append('RGB and RGBA images have no scalar heatmap values.')
+        return None
+    if grid.size > limits['maxMarks'] or not grid.size or not image.get_transform().is_affine:
+        problems.append('This image exceeds the mark limit or uses non-affine coordinates.')
+        return None
+    r, c = grid.shape
+    left, right, bottom, top = image.get_extent()
+    if image.origin == 'upper': bottom, top = top, bottom
+    coords = np.stack(np.meshgrid(np.linspace(left, right, c+1), np.linspace(bottom, top, r+1)), axis=-1)
+    mesh = QuadMesh(coords, transform=image.get_transform(), alpha=0, zorder=image.get_zorder())
+    mesh._rho_image_overlay = True
+    mesh.set_array(grid.reshape(-1))
+    mesh.set_clip_on(image.get_clip_on())
+    if image.get_clip_path() is not None: mesh.set_clip_path(image.get_clip_path())
+    layer = mesh_layer(ax, k, mesh)
+    layer.overlay = (ax, mesh)
+    return layer
+
 def mesh_layer(ax, k, mesh):
     np = _np()
     array = mesh.get_array()
@@ -735,7 +760,10 @@ def tag_svg(text, token, units):
             # the highlight a selection puts on the use.
             for d in g.iter('{%s}defs' % SVG):
                 for p in d: p.attrib.pop('style', None)
-        for e_i, el in enumerate(els): el.set('data-rho', '%d.%d' % (u, e_i))
+        for e_i, el in enumerate(els):
+            el.set('data-rho', '%d.%d' % (u, e_i))
+            if getattr(artist, '_rho_image_overlay', False):
+                el.set('style', 'fill: transparent; pointer-events: all')
         named[u] = each
     return ET.tostring(root, encoding='unicode'), named, lost
 
@@ -765,7 +793,10 @@ def describe(fig, namespace, saving, deadline, prefer=()):
         layers.extend(line_layers(ax, k))
         layers.extend(patch_layers(ax, k))
         layers.extend(text_layers(ax, k))
-        if any(im.get_visible() for im in ax.images): problems.append('An image drawn with imshow is a picture: its cells are not bound.')
+        for im in ax.images:
+            if im.get_visible():
+                layer = image_layer(ax, k, im, problems)
+                if layer is not None: layers.append(layer)
         if time.monotonic() > deadline: raise Late()
     total = sum(l.n for l in layers)
     if total > limits['maxMarks']: raise ValueError('The plot draws %d marks, more than the %d a figure binds.' % (total, limits['maxMarks']))
@@ -837,11 +868,15 @@ def describe(fig, namespace, saving, deadline, prefer=()):
             units.append((i, artist, spec, marks))
     for ax, _ in zorders: ax.set_rasterization_zorder(None)
     buf = io.StringIO()
+    overlays = [l.overlay for l in layers if hasattr(l, 'overlay')]
     try:
+        for ax, mesh in overlays: ax.add_collection(mesh, autolim=False)
         with matplotlib.rc_context({'svg.fonttype': 'none', 'svg.hashsalt': 'rho', 'svg.image_inline': True}):
             options = {k: v for k, v in saving.items() if k in ('bbox_inches', 'pad_inches', 'facecolor', 'edgecolor', 'transparent', 'bbox_extra_artists')}
             fig.savefig(buf, format='svg', metadata={'Date': None}, **options)
     finally:
+        for _, mesh in overlays:
+            if mesh.axes is not None: mesh.remove()
         for artist, gid in old: artist.set_gid(gid)
         for artist in raster: artist.set_rasterized(True)
         for ax, z in zorders: ax.set_rasterization_zorder(z)
@@ -883,6 +918,37 @@ def describe(fig, namespace, saving, deadline, prefer=()):
     title = (suptitle.get_text() if suptitle is not None and suptitle.get_text() else None) or (plots[0]['title'] if plots else None)
     return {'svg': svg, 'problems': list(dict.fromkeys(problems)), 'units': out_units,
             'figure': {'kind': 'matplotlib', 'title': title, 'plots': plots, 'layers': out_layers}, 'marks': out_marks, 'sources': sources}
+
+def save_bound_png(figure, filename, rows, regions, *, source, key):
+    """Save an external PNG and declare the zero-based source rows of each artist.
+
+    regions is an iterable of (artist, row_indices), for example zip(bars, groups).
+    Use artists with a finite bounding box such as a bar or an individual patch.
+    """
+    import hashlib
+    import matplotlib
+    from pathlib import Path
+    file = Path(filename)
+    if file.suffix.lower() != '.png': raise ValueError('Expected a PNG filename.')
+    image = io.BytesIO()
+    with matplotlib.rc_context({'savefig.bbox': None}):
+        figure.savefig(image, format='png', dpi=figure.dpi)
+    data = image.getvalue()
+    width, height = (int.from_bytes(data[i:i+4], 'big') for i in (16, 20))
+    boxes = []
+    for artist, members in regions:
+        if artist.figure is not figure or not artist.get_visible(): raise ValueError('Unknown or hidden artist.')
+        x0, y0, x1, y1 = artist.get_window_extent().extents
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)): raise ValueError('Artist has no finite extent.')
+        left, top = max(0., float(x0)), max(0., height-float(y1))
+        right, bottom = min(width, float(x1)), min(height, height-float(y0))
+        if left >= right or top >= bottom: raise ValueError('Empty artist extent.')
+        boxes.append({'box': [left, top, right-left, bottom-top], 'rows': list(members)})
+    payload = dict(schema='rho.figure-map/1', sha256=hashlib.sha256(data).hexdigest(),
+                   rows=list(rows), source=source, key=key, regions=boxes)
+    text = json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(',', ':'))
+    file.write_bytes(data)
+    Path(str(file) + '.rho.json').write_text(text, encoding='utf-8')
 
 def describe_figure(figure, into, namespace=None, prefer=(), **saving):
     try:

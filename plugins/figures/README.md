@@ -1,6 +1,6 @@
 # Figures
 
-`@rho-workspace/plugin-figures` 0.4.0 keeps the plots a project's live R or Python session
+`@rho-workspace/plugin-figures` 0.5.1 keeps the plots a project's live R or Python session
 draws as figures whose marks know the rows they were drawn from. It is built into Rho and
 needs the Notebook (`kernel`).
 
@@ -45,8 +45,8 @@ A page drawn on a file the code opened itself (`png()`, `jpeg()`, `tiff()`, `bmp
 a ComplexHeatmap's `draw()` or a ggplot's `print()` written to `results/ma.png`. The Notebook's
 runner names the file and records the page as it is drawn; the extension describes the
 recorded page (base graphics, a heatmap) or the plot `page_object()` named (a ggplot) at the
-device's size. A file name numbered with `%d` is a figure for each page; a PDF of several pages
-is not described and says so; any other file keeps its last page. A device left open in one
+device's size. A file name numbered with `%d` is a figure for each page. A PDF can
+keep separate records for its pages. Other unnumbered files keep their last page. A device left open in one
 cell keeps drawing in the next, as in the R console, and its file is described in the cell
 that closes it. A page no describer knows (a lattice page) stays a picture without a problem.
 
@@ -127,8 +127,47 @@ like a ggplot saved with `ggsave()`: the Notebook's runner watches `Figure.savef
 is described as it was saved (with its `bbox_inches`), and the cell's `saved` list names the
 file with its bytes when the cell ends, also when the cell closed the figure.
 
-Other grid drawings and images drawn with `imshow` stay pictures. A plot output nothing
-described has neither `figure` nor `figureProblem`: nothing failed, nothing described them.
+Scalar `imshow` matrices with affine coordinates use a transparent cell grid
+over the original raster. Origin, extent and axis direction determine cell
+placement. RGB and RGBA images, non-affine transforms and grids over the mark
+budget keep their picture. Remote Notebook plots can carry interactive records
+when the application bundles the describers and the server has their dependencies.
+
+A closed R PDF or matplotlib `PdfPages` file saved in a local cell can be read
+with `{path: "report.pdf", page: 2}`. Page numbers start at 1. Each page uses
+the cell's saved plot budget (`maxPlots`, default 8), and its selections and table
+links stay on that page. Keep the Python writer within one cell. For unrecorded
+pages or an external PDF, use the original document.
+
+## External PNG files and grouped marks
+
+A script may provide a row map beside a PNG in the project. For example, with
+the plugin's `py` folder on the Python path, these two bars show the sum of the
+scores of their respective rows.
+
+```python
+import matplotlib.pyplot as plt
+from figures import save_bound_png
+
+rows = [{"id": "A", "score": 2}, {"id": "B", "score": 4}, {"id": "C", "score": 3}]
+groups = [[0, 1], [2]]
+fig, ax = plt.subplots()
+bars = ax.bar(["AB", "C"], [sum(rows[i]["score"] for i in g) for g in groups])
+save_bound_png(fig, "bars.png", rows, zip(bars, groups), source="scores", key="id")
+```
+
+Open `bars.png` or use `figure.read` with its path. Clicking AB selects both A
+and B. The producer declares membership using finite artist rectangles. Any
+language can write `bars.png.rho.json` with `schema` set to `rho.figure-map/1`,
+the PNG `sha256`, a `source` name, unique `key` column, scalar `rows` and
+`regions`. Each region gives `box` as left, top, width and height in pixels and
+`rows` as zero-based source indices. The application validates the digest,
+rectangle bounds and row references. A changed image requires a matching map.
+The declaration cannot establish how the producer computed an aggregate.
+
+Defaults are 4 MiB for `mapBytes`, 8 MiB for `imageBytes`, 50,000 for
+`mapMarks` (rows, regions and row references) and 64 for `mapColumns`.
+Exceeding a limit leaves the image available without a binding.
 
 ## Who uses it
 
@@ -151,11 +190,11 @@ A figure is named by `{cellId, plot}`, a plot a cell drew, or by a file a cell s
 `{path}` reads the file as it is now, `{sha256}` names exact bytes (a page passes the
 version it shows).
 
-`figure.read {cellId, plot | path | sha256, form?, marks?, selection?, where?, limit?}` returns the summary
+`figure.read {cellId, plot | path | sha256, page?, form?, marks?, selection?, where?, limit?}` returns the summary
 of a figure (or, with `form: 'view'`, the whole record for drawing it), the selections kept
 for it, and rows for marks named directly, by a kept selection or by a condition.
 
-`figure.select {cellId, plot | path | sha256, marks, note?, changeId}` keeps a selection. It is
+`figure.select {cellId, plot | path | sha256, page?, marks, note?, changeId}` keeps a selection. It is
 immutable and named by the figure, the principal and its `changeId`; a saved file's selections
 follow its bytes: the same request returns the same
 selection, and the same `changeId` with other marks is refused.

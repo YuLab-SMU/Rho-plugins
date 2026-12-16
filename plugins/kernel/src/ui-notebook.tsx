@@ -740,7 +740,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   // In a conversation's record, where a cell of another notebook was run.
   const elsewhere = (cell: Cell) => notebook || !cell.notebook ? undefined : notebooks?.[cell.notebook] ?? 'Another notebook';
   const latest = useMemo(() => latestSessions(read, notebook ?? null), [read, notebook]);
-  const checkpoints = useMemo(() => latestCheckpoints(read, notebook ?? null), [read, notebook]);
+  const checkpoints = useMemo(() => latestCheckpoints(read, notebook ?? null, places?.use), [read, notebook, places]);
   // The other views follow the notebook the person shows, presses or runs a cell in.
   const mark = () => { if (!scope) showNotebook(notebook ?? null); };
   useEffect(() => { if (!scope) firstNotebook(notebook ?? null); }, [notebook, scope]);
@@ -868,7 +868,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
     const got = await call(client, 'kernel.complete', { projectId, language: lang, line, ...(of ? { notebook: of } : {}) }).catch(() => null);
     if (got?.state === 'shown') return got.items.length ? { from: got.from, items: got.items } : null;
     const word = line.match(/[A-Za-z_.][\w.]*$/)?.[0] ?? '';
-    const fallbackVars = latestSessions(read, of ?? null)[lang]?.variables?.length ? latestSessions(read, of ?? null)[lang]!.variables : latestCheckpoints(read, of ?? null)[lang]?.variables ?? [];
+    const fallbackVars = latestSessions(read, of ?? null)[lang]?.variables?.length ? latestSessions(read, of ?? null)[lang]!.variables : latestCheckpoints(read, of ?? null, places?.use)[lang]?.variables ?? [];
     const names = word ? fallbackVars.filter(v => v.name.startsWith(word) && v.name !== word) : [];
     return names.length ? { from: line.length - word.length, items: names.map(v => ({ label: v.name, type: 'variable' })) } : null;
   };
@@ -885,7 +885,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   }
   async function stop(session: Session) {
     const name = languageName[session.language];
-    const saves = !session.place && session.state === 'idle' && (session.variables.length + session.variablesOmitted) > 0;
+    const saves = session.state === 'idle' && (session.variables.length + session.variablesOmitted) > 0;
     if (!window.confirm(saves ? `Stop the ${name} session? Serializable values within the checkpoint limit will be saved and restored on the next ${name} cell.` : `Stop the ${name} session${session.place ? ' on ' + session.place.label : ''}? The values defined in it are gone; the next ${name} cell starts a new session.`)) return;
     setAsking('stop:' + session.sessionId); setAskProblem('');
     try { await call(client, 'kernel.stop', { projectId, sessionId: session.sessionId }); void again(); }
@@ -1011,10 +1011,11 @@ export function latestSessions(read: Read | null, notebook: string | null = null
 }
 
 // Active saved checkpoints of one notebook (null: the project's own), by language.
-export function latestCheckpoints(read: Read | null, notebook: string | null = null) {
+export function latestCheckpoints(read: Read | null, notebook: string | null = null, use?: Partial<Record<Language, string>>, inactive = false) {
   const out: Partial<Record<Language, Checkpoint>> = {};
   for (const c of read?.checkpoints ?? []) {
-    if ((c.notebook ?? null) === notebook && c.autoRestore && (c.variables.length > 0 || c.variablesOmitted > 0 || c.skipped.length > 0)) {
+    if (use && (c.place?.placeId ?? 'local') !== (use[c.language] ?? 'local')) continue;
+    if ((c.notebook ?? null) === notebook && (c.autoRestore || inactive)) {
       if (!out[c.language] || c.createdAt > out[c.language]!.createdAt) out[c.language] = c;
     }
   }

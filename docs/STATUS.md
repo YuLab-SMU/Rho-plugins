@@ -2,7 +2,7 @@
 
 Updated: 2026-12-15.
 
-Notebook, Figures, Documents, Annotations and Tables preserve analysis context across restart and edits. Remote leases distinguish unverified observations from connected sessions. Failed Python restores block queued code, shared pickles retain aliases and compact run identities survive receipt eviction. Saved figures disambiguate identical files by path and validate selections against the original cell and record. Direct pandas scatter retains bounded drawing-time snapshots. R inspection supports list-backed ggplots. Shared draft bases, reply preflight and delimited record parsing are available to the application. See the [kernel](../plugins/kernel/README.md) and [figures](../plugins/figures/README.md) limits.
+Notebook, Figures, Documents, Annotations and Tables preserve analysis context across restart and edits. Remote leases distinguish unverified observations from connected sessions. SSH and serverctl support same-place disk recovery and independent notebook forks. A busy session can serve a dated preview without a memory fork. Interactive figures include remote inline plots, scalar `imshow` grids, recorded PDF pages and external PNG regions with explicit source rows. Failed Python restores block queued code, shared pickles retain aliases and compact run identities survive receipt eviction. Saved figures disambiguate identical files by path and validate selections against the original cell and record. Direct pandas scatter retains bounded drawing-time snapshots. R inspection supports list-backed ggplots. Shared draft bases, reply preflight and delimited record parsing are available to the application. See the [kernel](../plugins/kernel/README.md) and [figures](../plugins/figures/README.md) limits.
 
 Subagent rollout opt-in & explicit `skills.review` acknowledgement (Agent, Skills, source): `@rho-workspace/plugin-agent` separates Codex internal approval-classifier rollouts (`guardian`/`approval_review`/`internal`, still always excluded) from spawned worker subagent rollouts in `native-sessions.ts` (hidden from default top-level listings, yet opt-in via `{ includeSubagents: true }` with `subagent`, `parentSessionId` and `agentRole` metadata and cache-safe isolation, and resolvable by explicit ID in `readNativeSession`); `@rho-workspace/plugin-skills` adds append-only, version-checked, idempotent `skills.review` (`kind: 'reviewed'`, `effect: 'metadata'`) that captures any unrecorded outside edit first and acknowledges the current version without rewriting `SKILL.md` (preserving `skills.change` unchanged-body rejection).
 
@@ -22,7 +22,7 @@ Antigravity native sessions, sub-resource Sticky Notes and Studio intent preview
 
 Layered Work Graph v2.0 owner support (Agent, Kernel, source): `@rho-workspace/plugin-agent` adds `SessionStart` hook generation in `writeClaudePlugin`, byte-offset incremental native transcript tailing (`listNativeSessionFiles`, `readNativeSessionIncremental`) with project-scope path confinement and secret redaction, a `./mcp-entry` flat 8-parameter `rho_graph_read` tool with 4-vendor `RHO_WIRE_SCHEMA=standard|strict` normalization whenever a grant includes `graph.read`, and SEP-2640 `skills/list` & `skills/get` (`io.modelcontextprotocol/skills` serving `rho.work-graph`); `@rho-workspace/plugin-kernel` separates runtime-hooked file I/O (`cell.observedFiles` via R closure tracers on base/utils/tidyverse/arrow readers & writers and Python `sys.addaudithook` + lazy module hooks) from static `cell.files` mentions, and folds folder variables across `file.path`, `paste0`, `os.path.join` and `pathlib.Path` `/` in `analyzeScriptFlow`. `npm run build`, `test/boundaries.test.mjs`, `test/claude-plugin.test.mjs`, `test/native-sessions.test.mjs`, `test/external-session.test.mjs`, `test/kernel-script-flow.test.mjs`, `test/kernel-lineage.test.mjs` (18/18) and `test/kernel.test.mjs` runtime I/O checks pass.
 UI view readiness and flicker-free mounts (Kernel, Figures, Tables, Media, source): `rho.variables`, `rho.plots` and `rho.flow` accept an optional `notebook` view prop; `useKernel` / `usePlot` and `SemanticFigure` keep bounded synchronous resolved-snapshot caches (with `useLayoutEffect` SVG mounting in Figures and `data-rho-figure-state="empty"` for fallback-only non-notebook images); Kernel, Tables and Media panes expose `data-rho-view-state="loading|ready|empty|error"` for deterministic paint-settled capture. `npm run build`, `test/figures.test.mjs` (12/12), `test/kernel.test.mjs` (29/30, 1 Windows skip), `test/resources.test.mjs` (8/8) and `test/owners.test.mjs` (1/1) pass.
-Notebook **0.5.24** adds local session supervision (`keepSessions`, `runners/supervisor.mjs`) and notebook-scoped checkpoints (`kernel.checkpoint`, `restore` on `kernel.start`/`kernel.run`, `save` on `kernel.stop`, `checkpoints` on `kernel.read`, `restoredFrom` on sessions): local R and Python processes stay alive across service restarts and reattach over token-authenticated local sockets, while stopping an idle local session or calling `kernel.checkpoint` saves serializable values within byte budgets and records external handles or oversized objects in `skipped`; cold Variables, Sessions, Notebook, Data flow and sidebar values read saved checkpoints without starting R or Python, with Restore, Start clean and Discard controls. 29/30 kernel owner tests pass (1 Windows-only skip), and `scripts/pack.mjs` packs `plugin-kernel` cleanly; remote `places` checkpoints and cross-notebook forks remain open work.
+Notebook **0.5.24** adds local session supervision (`keepSessions`, `runners/supervisor.mjs`) and notebook-scoped checkpoints (`kernel.checkpoint`, `restore` on `kernel.start`/`kernel.run`, `save` on `kernel.stop`, `checkpoints` on `kernel.read`, `restoredFrom` on sessions): local R and Python processes stay alive across service restarts and reattach over token-authenticated local sockets, while stopping an idle local session or calling `kernel.checkpoint` saves serializable values within byte budgets and records external handles or oversized objects in `skipped`; cold Variables, Sessions, Notebook, Data flow and sidebar values read saved checkpoints without starting R or Python, with Restore, Start clean and Discard controls. 29/30 kernel owner tests pass (1 Windows-only skip), and `scripts/pack.mjs` packs `plugin-kernel` cleanly. Local loopback runs also restored independent branches through OpenSSH and serverctl.
 Kernel **0.5.10** lets an embedding conversation select exact Notebook `cellIds` from
 native tool receipts, so sessions sharing one connection grant do not acquire each
 other's cells. A focused scope regression and the owner build pass; the application
@@ -106,16 +106,15 @@ among its own; 0.3.0 adds `console.events`, who ran each command and when, for a
 Notebook 0.1.0 (`plugins/kernel`) keeps a live R and a live Python
 session per project that an Agent and the person share: cells keep their identity,
 order, output as it is printed, plots and the session's variables; interrupt names a
-cell and stop names a session; sessions end with their host and are recorded so. Its
+cell and stop names a session; supervised sessions can survive a host restart. Its
 `kernel.inspect` reads one value as its session describes it (table, model, vector,
 list, function) with a page of it and the code that reaches each part, without
 starting, waiting for or changing a session, and each cell names the values it made,
 changed and removed. While a cell runs, a local R session on macOS or Linux is read from a
 copy of itself forked when the cell started (as it was then, `runningCell` naming the cell),
-unless its values take more than a quarter of the machine's memory; Windows, servers and
-Python still answer `busy` until the cell ends. A reading asked for it carries a PNG of what
-an R value draws when printed; a plot object read by its parts (lattice, an older ggplot2, a
-heatmap) and a Python figure have none yet. A cell run by an Agent the person connected
+unless its values exceed the configured share of memory. Windows, servers and Python
+offer completed-cell summaries, cached pages and identified PNGs with `snapshot: true`.
+New or unavailable parts return `busy` until the cell ends. A cell run by an Agent the person connected
 from its own window is named for that Agent (the application's `agents`), not "An Agent". Notebook 0.4.0 draws its own views: `./ui` holds the Notebook, Variables,
 Plots, Data flow, Servers and a value's view, registered as six components, and `./code` the
 statement, load-code and data-flow functions that moved from Rho. Notebook 0.5.0 adds
@@ -255,7 +254,7 @@ which Node 24 refuses with EINVAL) through cmd.exe with each argument escaped, r
 over several lines for one, and says the reason an ACP Agent gave for an internal error (a Claude
 Code older than the adapter's: `unknown option '--plugin-dir-no-mcp'`). Notebook 0.5.20 answers a
 program named in a missing folder of the project as `not_found` rather than outside it; Windows R
-cannot fork, so a session there stays `busy` while a cell runs (the kernel README says why).
+cannot fork. Explicit preview requests use the last completed cell where available.
 On Windows 11 x64 (Node 24.15.0, R 4.5.1, Miniconda Python 3.13.9, pwsh 7.7.0, Windows
 PowerShell 5.1, Git Bash 5.2) the owner suite passes 218 of 229 and skips 11: the three `/bin/sh`
 terminal tests, whose Windows counterparts pass, five for remote places (Unix only), the two

@@ -11,7 +11,7 @@ export interface UiClient { call(method: string, input: any, signal?: AbortSigna
 export interface FigureSelection { selectionId: string; by: string; at: string; note: string; count: number; layers: Array<{ layer: number; geom: string; marks: number }>; marks?: string[] }
 // A figure saved to a project file, named by the SHA-256 of the bytes shown, with the file's path
 // where the page knows it (else the path the cell saved it at is used).
-export interface FigureFile { path?: string; sha256: string }
+export interface FigureFile { page?: number; path?: string; sha256: string }
 // What Ask hands the page: the kept selection, named so a message can carry it, with the figure as
 // it was named: a cell's plot or a saved file.
 export interface FigureAsk { selectionId: string; cellId?: string; plot?: number; file?: FigureFile; count: number; label: string }
@@ -74,9 +74,9 @@ interface Loaded { record: FigureRecord; selections: FigureSelection[]; svg: SVG
 type ResolvedView = { record: FigureRecord; selections: FigureSelection[] };
 const records = new Map<string, Promise<ResolvedView>>();
 const resolvedRecords = new Map<string, ResolvedView>();
-type Ref = { cellId?: string; plot?: number; path?: string; sha256?: string };
-const refOf = (cellId?: string, plot?: number, file?: FigureFile): Ref => file ? { path: file.path, sha256: file.sha256 } : { cellId, plot };
-const refKey = (ref: Ref) => ref.sha256 ? 'file:' + ref.sha256 + ':' + (ref.path ?? '') : ref.cellId + ':' + ref.plot;
+type Ref = { page?: number; cellId?: string; plot?: number; path?: string; sha256?: string };
+const refOf = (cellId?: string, plot?: number, file?: FigureFile): Ref => file ? { path: file.path, sha256: file.sha256, page: file.page } : { cellId, plot };
+const refKey = (ref: Ref) => ref.sha256 ? 'file:' + ref.sha256 + ':' + (ref.path ?? '') + (ref.page ? ':page:' + ref.page : '') : ref.cellId + ':' + ref.plot;
 function readView(client: UiClient, projectId: string, ref: Ref) {
   const key = projectId + ':' + refKey(ref);
   let pending = records.get(key);
@@ -272,7 +272,7 @@ function matchMarksFromTableRows(rows: FigureTableRow[], columns: FigureTableCol
 
 export function SemanticFigure({ client, projectId, cellId, plot, file, width = file ? undefined : 1008, label, name, fit, fallback, cursor, author, onAsk, onPinNote, focusNote, onPublish, onOpenTable, linkedTableOpen }: FigureProps) {
   ensureFigureStyles();
-  const ref = useMemo(() => refOf(cellId, plot, file), [cellId, plot, file?.path, file?.sha256]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ref = useMemo(() => refOf(cellId, plot, file), [cellId, plot, file?.path, file?.sha256, file?.page]); // eslint-disable-line react-hooks/exhaustive-deps
   const key = refKey(ref);
   const fullKey = projectId + ':' + key;
   const cachedInit = () => {

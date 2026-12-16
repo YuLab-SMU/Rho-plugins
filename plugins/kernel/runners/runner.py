@@ -71,6 +71,12 @@ def variables(most):
 # runs in a namespace of its own; describe_figure() writes a record beside the figure's picture. One
 # that fails to load is left out, and a figure no extension describes stays a picture.
 extensions = []
+for encoded in []:  # RHO_REMOTE_DESCRIBERS
+    try:
+        scope = {'__name__': 'rho_extension'}
+        exec(compile(base64.b64decode(encoded), '<rho-figure>', 'exec'), scope)
+        if callable(scope.get('describe_figure')): extensions.append(scope)
+    except Exception: pass
 for file in os.environ.get('RHO_KERNEL_EXTENSIONS', '').split(os.pathsep):
     if not file: continue
     try:
@@ -89,7 +95,7 @@ def describe(figure, into, **options):
     return None
 
 # A session on a server draws in its own temporary folder and sends each figure with its answer.
-def save_figures(cell, folder, most, inline=False):
+def save_figures(cell, folder, most, inline=False, max_bytes=0):
     plt = sys.modules.get('matplotlib.pyplot')
     if not plt: return
     for i, number in enumerate(plt.get_fignums()):
@@ -99,13 +105,21 @@ def save_figures(cell, folder, most, inline=False):
             figure.savefig(file, dpi=144, bbox_inches='tight')
             w, h = figure.get_size_inches()
             plot = {'id': cell, 'kind': 'plot', 'file': file, 'width': int(w * 144), 'height': int(h * 144)}
+            plot['names'] = [k for k, v in namespace.items() if v is figure and isinstance(k, str)][:200]
             if inline:
                 with open(file, 'rb') as f: plot['data'] = base64.b64encode(f.read()).decode('ascii')
                 os.remove(file)
-            elif extensions:
-                described = describe(figure, file[:-4] + '.figure.json', bbox_inches='tight')
+            if extensions:
+                record = file[:-4] + '.figure.json'
+                described = describe(figure, record, bbox_inches='tight')
                 if described and described.get('problem'): plot['figureProblem'] = str(described['problem'])[:500]
                 elif described: plot['figure'] = described
+                if inline and os.path.isfile(record):
+                    try:
+                        if os.path.getsize(record) <= max_bytes:
+                            with open(record, 'rb') as f: plot['figureData'] = base64.b64encode(f.read()).decode('ascii')
+                        else: plot['figureProblem'] = 'The remote figure exceeds maxFigureBytes.'
+                    finally: os.remove(record)
             emit(plot)
     plt.close('all')
 
@@ -113,21 +127,53 @@ def save_figures(cell, folder, most, inline=False):
 # and named with its file when the cell ends, once the file is as the cell left it. A file saved twice
 # keeps its last figure. Nothing is kept for a session on a server, or for a file outside the project.
 saving = {'cell': None, 'folder': None, 'files': {}, 'most': 0}
+# Track PdfPages only through its public constructor, page count and close.
+# Describe each figure at save time, then identify the final file at cell end.
+def watch_pdf(module):
+    pages = module.PdfPages
+    if getattr(pages.__init__, '_rho', False): return
+    init, close = pages.__init__, pages.close
+    @functools.wraps(init)
+    def opened(self, filename, *args, **kwargs):
+        init(self, filename, *args, **kwargs)
+        if isinstance(filename, (str, os.PathLike)):
+            self._rho_pages = {'path': os.path.realpath(filename), 'count': 0, 'closed': False}
+    @functools.wraps(close)
+    def closed(self, *args, **kwargs):
+        result = close(self, *args, **kwargs)
+        if hasattr(self, '_rho_pages'): self._rho_pages['closed'] = True
+        return result
+    opened._rho = True
+    pages.__init__, pages.close = opened, closed
+
 def saved_figure(figure, fname, kwargs):
     import matplotlib
     cell, folder, files = saving['cell'], saving['folder'], saving['files']
-    if not cell or not folder or not isinstance(fname, (str, os.PathLike)): return
+    if not cell or not folder: return
+    pdf = getattr(fname, '_rho_pages', None)
+    if pdf is not None:
+        pdf['count'] = fname.get_pagecount()
+        fname = pdf['path']
+    if not isinstance(fname, (str, os.PathLike)): return
     full = os.path.realpath(os.path.join(os.getcwd(), os.fspath(fname)))
     # savefig adds the format's extension to a name that has none.
     fmt = kwargs.get('format') or matplotlib.rcParams['savefig.format']
     if not os.path.isfile(full) and os.path.isfile(f'{full}.{fmt}'): full = f'{full}.{fmt}'
     root = os.path.realpath(os.getcwd())
     if not full.startswith(root + os.sep) or full.startswith(os.path.realpath(folder) + os.sep) or not os.path.isfile(full): return
-    if full not in files and len(files) >= saving['most']: return
-    pending = files[full][0] if full in files else os.path.join(folder, f'{cell}-p{len(files) + 1}.figure.json')
+    page = pdf['count'] if pdf else None
+    key = (full, page)
+    # A new writer replacing the same file supersedes every page of the old writer.
+    if not page or page == 1:
+        for old in [k for k in files if k[0] == full]:
+            pending = files.pop(old)[0]
+            if os.path.isfile(pending): os.remove(pending)
+    if key not in files and len(files) >= saving['most']: return
+    saving['serial'] += 1
+    pending = os.path.join(folder, f"{cell}-p{saving['serial']}.figure.json")
     bbox = kwargs.get('bbox_inches', matplotlib.rcParams['savefig.bbox'])
     options = {'bbox_inches': None if bbox == 'standard' else bbox, 'pad_inches': kwargs.get('pad_inches', matplotlib.rcParams['savefig.pad_inches'])}
-    files[full] = (pending, describe(figure, pending, **options))
+    files[key] = (pending, describe(figure, pending, **options), pdf)
 
 def watch_savefig(module):
     for scope in extensions:
@@ -240,7 +286,7 @@ def _rho_watch_io_module(name, module):
         if file_cls is not None:
             _rho_wrap_fn(file_cls, '__init__', 1, ('name',), lambda a, kw: 'wrote' if any(c in str(a[2] if len(a) > 2 else kw.get('mode', 'r')) for c in ('w', 'a', 'x', '+')) else 'read')
 
-_RHO_WATCHED_MODULES = {'matplotlib.figure', 'polars', 'pyarrow.parquet', 'pyarrow.feather', 'pyarrow.csv', 'duckdb', 'h5py'}
+_RHO_WATCHED_MODULES = {'matplotlib.figure', 'matplotlib.backends.backend_pdf', 'polars', 'pyarrow.parquet', 'pyarrow.feather', 'pyarrow.csv', 'duckdb', 'h5py'}
 
 # matplotlib.figure and native tabular libraries are watched as they are first imported.
 class WatchRuntimeModules:
@@ -258,6 +304,7 @@ class WatchRuntimeModules:
                     run(module)
                     try:
                         if mod_name == 'matplotlib.figure' and extensions: watch_savefig(module)
+                        elif mod_name == 'matplotlib.backends.backend_pdf' and extensions: watch_pdf(module)
                         else: _rho_watch_io_module(mod_name, module)
                     except Exception: pass
                 loader.exec_module = exec_module
@@ -273,17 +320,19 @@ sys.meta_path.insert(0, WatchRuntimeModules())
 
 def emit_saved(cell):
     root, k = os.path.realpath(os.getcwd()), 0
-    for full, (pending, described) in saving['files'].items():
+    for (full, page), (pending, described, pdf) in saving['files'].items():
+        if pdf and not pdf['closed']: continue
         if not os.path.isfile(full): continue
         k += 1
         out = {'id': cell, 'kind': 'saved', 'path': os.path.relpath(full, root).replace(os.sep, '/'), 'number': k}
+        if pdf: out.update(page=page, pages=pdf['count'])
         if described and described.get('problem'): out['figureProblem'] = str(described['problem'])[:500]
         elif described and os.path.isfile(pending):
             record = os.path.join(saving['folder'], f'{cell}-s{k}.figure.json')
             os.replace(pending, record)
             out['figure'] = dict(described, file=os.path.basename(record))
         emit(out)
-    for pending, _ in saving['files'].values():
+    for pending, _, _ in saving['files'].values():
         if os.path.isfile(pending):
             try: os.remove(pending)
             except OSError: pass
@@ -447,7 +496,7 @@ def run(msg):
     name = f"<cell {msg.get('number', '')}>"
     linecache.cache[name] = (len(msg['code']), None, msg['code'].splitlines(True), name)
     sys.stdout, sys.stderr = Stream(cell, 'stdout'), Stream(cell, 'stderr')
-    if extensions and not msg.get('inline') and msg.get('plots'): saving.update(cell=cell, folder=msg['plots'], files={}, most=msg['maxPlots'])
+    if extensions and not msg.get('inline') and msg.get('plots'): saving.update(cell=cell, folder=msg['plots'], files={}, most=msg['maxPlots'], serial=0)
     cell_names[:] = list(assigned) + sorted(n for n in mentioned if n not in assigned)
     _rho_runtime_io.clear()
     _rho_cell_active = True
@@ -473,7 +522,7 @@ def run(msg):
     _rho_runtime_io.clear()
     # The cell's own pictures are not files it saved.
     saving['cell'] = None
-    try: save_figures(cell, msg['plots'], msg['maxPlots'], msg.get('inline', False))
+    try: save_figures(cell, msg['plots'], msg['maxPlots'], msg.get('inline', False), msg.get('maxFigureBytes', 0))
     except Exception as error: emit({'id': cell, 'kind': 'stderr', 'text': f'The figures could not be saved: {error}\n'})
     if saving['files']:
         try: emit_saved(cell)

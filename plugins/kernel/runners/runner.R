@@ -286,6 +286,11 @@ device <- NULL; seen <- NULL; plots <- list()
 # and describe_page() writes a record beside the page's picture. One that fails is left out, and a
 # page whose object no extension describes stays a picture.
 extensions <- list()
+for (encoded in list()) { # RHO_REMOTE_DESCRIBERS
+  env <- new.env(parent = baseenv())
+  ok <- tryCatch({ eval(parse(text = rawToChar(jsonlite::base64_dec(encoded))), envir = env); TRUE }, error = function(e) FALSE)
+  if (ok) extensions[[length(extensions) + 1]] <- env
+}
 for (file in strsplit(Sys.getenv("RHO_KERNEL_EXTENSIONS"), .Platform$path.sep, fixed = TRUE)[[1]]) {
   if (!nzchar(file)) next
   env <- new.env(parent = baseenv())
@@ -318,9 +323,10 @@ file_page <- function(d, grid) {
   if (is.null(drawing[[key]])) return()
   file_snapshot(d)
   grDevices::dev.control("enable")
-  # A file that is not numbered keeps only its last page: earlier ones are counted, not kept.
+  # Keep PDF pages up to the cell budget. Other unnumbered formats keep only the last page.
   n <- length(drawing[[key]]$pages)
-  if (n && !numbered(drawing[[key]]$file)) drawing[[key]]$pages[[n]] <<- list(object = NULL)
+  pdf <- grepl("[.]pdf$", drawing[[key]]$file, ignore.case = TRUE)
+  if (n && !numbered(drawing[[key]]$file) && (!pdf || n > page_limit)) drawing[[key]]$pages[[n]] <<- list(object = NULL)
   object <- NULL
   if (grid) for (env in extensions) if (is.function(env$page_object)) {
     found <- tryCatch(env$page_object(), error = function(e) NULL)
@@ -391,7 +397,9 @@ setHook("before.grid.newpage", function() { snapshot(); started_page(TRUE) })
 # the page started, else the page as it was recorded.
 drawn_page <- function(p) list(env = p$object$env %||% Find(function(env) is.function(env$describe_page), extensions),
   object = p$object$object %||% p$recorded, width = p$width, height = p$height, recorded = p$recorded, quiet = TRUE)
+page_limit <- 0L
 run <- function(msg) {
+  page_limit <<- msg$maxPlots
   box <- keep_fork(msg); on.exit(drop_fork(box), add = TRUE)
   id <- msg$id; plots <<- list(); saving <<- list(); closed <<- list(); own_devices <<- FALSE; ok <- TRUE; interrupted <- FALSE
   known <- ls(globalenv()); seen <- lineage_of(msg$code); files <- project_paths(seen$strings)
@@ -428,10 +436,24 @@ run <- function(msg) {
     plot <- list(id = id, kind = "plot", file = file, width = 1008, height = 720)
     # A page no extension named an object for (base graphics) is offered to them as it was recorded.
     page <- attr(shown[[i]], "rho_page")
+    if (!is.null(page$object) && inherits(page$object, "ggplot")) {
+      candidates <- utils::head(ls(globalenv()), msg$maxVariables)
+      plot$names <- strings(Filter(function(n) !bindingIsActive(n, globalenv()) &&
+        tryCatch(identical(get(n, envir = globalenv()), page$object), error = function(e) FALSE), candidates))
+    }
     if (is.null(page)) for (env in extensions) if (is.function(env$describe_page)) { page <- list(env = env, object = shown[[i]]); break }
-    if (!is.null(page) && !isTRUE(msg$inline) && is.function(page$env$describe_page)) {
+    if (!is.null(page) && is.function(page$env$describe_page)) {
       described <- tryCatch(page$env$describe_page(page$object, file, 7, 5, recorded = shown[[i]]), error = function(e) list(problem = conditionMessage(e)))
       if (!is.null(described$problem)) plot$figureProblem <- as.character(described$problem)[1] else if (!is.null(described)) plot$figure <- described
+    }
+    if (isTRUE(msg$inline)) {
+      record <- sub("\\.png$", ".figure.json", file)
+      if (file.exists(record)) {
+        size <- file.size(record)
+        if (size <= msg$maxFigureBytes) plot$figureData <- jsonlite::base64_enc(readBin(record, "raw", size))
+        else plot$figureProblem <- "The remote figure exceeds maxFigureBytes."
+        unlink(record)
+      }
     }
     if (isTRUE(msg$inline)) { plot$data <- jsonlite::base64_enc(readBin(file, "raw", file.info(file)$size)); unlink(file) }
     say(plot)
@@ -439,13 +461,13 @@ run <- function(msg) {
   # A page saved to a file in the project is described at the size it was saved at; its record is
   # kept with the cell's plots. A session on a server keeps none: its files are not here.
   # Files the code drew to and closed, or whose device is gone, join them: a file numbered with %d
-  # holds each page, a PDF of several pages is not described, any other file holds its last page.
+  # holds each page, PDF pages share one path and retain their page numbers, any other file holds its last page.
   for (key in names(drawing)) if (!(as.integer(key) %in% grDevices::dev.list())) { closed[[length(closed) + 1L]] <<- drawing[[key]]; drawing[[key]] <<- NULL }
   for (f in closed) {
     n <- length(f$pages)
     if (!n) next
     if (numbered(f$file)) { for (j in seq_len(n)) if (!is.null(f$pages[[j]]$recorded)) saving[[sprintf(f$file, j)]] <<- drawn_page(f$pages[[j]]) }
-    else if (n > 1L && grepl("[.]pdf$", f$file, ignore.case = TRUE)) saving[[f$file]] <<- list(problem = sprintf("The file holds %d pages; only a file of one page is described.", n))
+    else if (n > 1L && grepl("[.]pdf$", f$file, ignore.case = TRUE)) saving[[f$file]] <<- list(pages = f$pages)
     else if (!is.null(f$pages[[n]]$recorded)) saving[[f$file]] <<- drawn_page(f$pages[[n]])
   }
   closed <<- list()
@@ -459,15 +481,21 @@ run <- function(msg) {
       if (!file.exists(named)) next
       full <- normalizePath(named, winslash = "/")
       if (!startsWith(full, paste0(root, "/"))) next
-      described <- if (!is.null(page$problem)) list(problem = page$problem) else if (is.function(page$env$describe_page))
-        tryCatch(page$env$describe_page(page$object, full, page$width, page$height, file.path(msg$plots, paste0(id, "-s", k + 1L, ".figure.json")), recorded = page$recorded),
-          error = function(e) list(problem = conditionMessage(e)))
-      # A page drawn on a file that no extension describes (a lattice page) stays a picture without a word.
-      if (is.null(described) && isTRUE(page$quiet)) next
-      k <- k + 1L
-      out <- list(id = id, kind = "saved", path = substring(full, nchar(root) + 2), number = k)
-      if (!is.null(described$problem)) out$figureProblem <- as.character(described$problem)[1] else if (!is.null(described)) out$figure <- described
-      say(out)
+      pages <- page$pages
+      for (j in seq_len(if (is.null(pages)) 1L else length(pages))) {
+        if (k >= msg$maxPlots) break
+        if (!is.null(pages)) page <- drawn_page(pages[[j]])
+        described <- if (!is.null(page$problem)) list(problem = page$problem) else if (is.function(page$env$describe_page))
+          tryCatch(page$env$describe_page(page$object, full, page$width, page$height, file.path(msg$plots, paste0(id, "-s", k + 1L, ".figure.json")), recorded = page$recorded),
+            error = function(e) list(problem = conditionMessage(e)))
+        # A page drawn on a file that no extension describes (a lattice page) stays a picture without a word.
+        if (is.null(described) && isTRUE(page$quiet)) next
+        k <- k + 1L
+        out <- list(id = id, kind = "saved", path = substring(full, nchar(root) + 2), number = k)
+        if (!is.null(described$problem)) out$figureProblem <- as.character(described$problem)[1] else if (!is.null(described)) out$figure <- described
+        if (!is.null(pages)) { out$page <- j; out$pages <- length(pages) }
+        say(out)
+      }
     }
   }
   own_devices <<- FALSE
@@ -896,8 +924,13 @@ restore_checkpoint <- function(msg) {
       if (!ok) missing_pkgs <- c(missing_pkgs, pkg)
     }
     target <- file.path(msg$dir, "env.RData")
+    if ((msg$expectedCount %||% 0) > 0 && !file.exists(target)) stop("Missing R checkpoint.")
     if (file.exists(target)) {
+      if (isTRUE(nzchar(Sys.readlink(target), keepNA = TRUE)) || file.info(target)$size != msg$expectedBytes)
+        stop("Invalid R checkpoint file.")
       loaded <- load(target, envir = globalenv())
+      if (length(loaded) != (msg$expectedCount %||% length(loaded)) ||
+          !all(unlist(msg$expectedNames) %in% loaded)) stop("R checkpoint contents differ from the manifest.")
       if ("data.table" %in% loadedNamespaces()) {
         for (nm in loaded) {
           obj <- get0(nm, envir = globalenv(), inherits = FALSE)

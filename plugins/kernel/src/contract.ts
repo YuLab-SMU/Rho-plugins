@@ -84,6 +84,8 @@ export const restoredFromSchema = obj({
 }, ['checkpointId', 'sessionId', 'afterCellId', 'afterCellNumber', 'restoredAt', 'count', 'skippedCount']);
 
 export const checkpointSchema = obj({
+  forkedFrom: obj({ notebook: maybe(notebookId), checkpointId }, ['notebook']),
+  via: { enum: ['ssh', 'serverctl'] },
   checkpointId, sessionId, language, notebook: notebookId, place: maybe(sessionPlaceSchema),
   createdAt: time, by: text, purpose: maybe({ type: 'string' }), changeId: maybe(changeId),
   autoRestore: { type: 'boolean' }, afterCellId: maybe(cellId), afterCellNumber: { type: 'integer', minimum: 0 },
@@ -117,7 +119,7 @@ export const figureSummarySchema = obj({ describer: text, kind: { type: 'string'
 export const outputSchema = obj({ kind: { enum: ['stdout', 'stderr', 'warning', 'error', 'plot'] }, text: { type: 'string' }, plot: { type: 'integer', minimum: 1 }, width: { type: 'integer' }, height: { type: 'integer' }, figure: figureSummarySchema, figureProblem: { type: 'string' } }, ['kind']);
 // A page the cell saved to a project file (ggsave) that an extension described: the file as the
 // cell left it, and the figure's summary or why it has none.
-export const savedFigureSchema = obj({ number: { type: 'integer', minimum: 1 }, path: text, bytes: { type: 'integer', minimum: 0 }, sha256: { type: 'string', pattern: '^[a-f0-9]{64}$' }, figure: figureSummarySchema, figureProblem: { type: 'string' } }, ['number', 'path', 'bytes', 'sha256']);
+export const savedFigureSchema = obj({ page: { type: 'integer', minimum: 1 }, pages: { type: 'integer', minimum: 1 }, number: { type: 'integer', minimum: 1 }, path: text, bytes: { type: 'integer', minimum: 0 }, sha256: { type: 'string', pattern: '^[a-f0-9]{64}$' }, figure: figureSummarySchema, figureProblem: { type: 'string' } }, ['number', 'path', 'bytes', 'sha256']);
 export const cellSchema = obj({
   cellId, changeId, by: text, sessionId, language, placeId, code: { type: 'string' }, purpose: maybe({ type: 'string' }),
   // The notebook it was run in, by that notebook's identity, whose session of its language ran it.

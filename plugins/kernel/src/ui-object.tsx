@@ -48,7 +48,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
   useEffect(() => {
     if (!visible) return;
     let live = true;
-    call(client, 'kernel.inspect', { projectId, language, ...(notebook ? { notebook } : {}), name, path, offset, limit: objectViewLimits.rows, picture: true, ...(sort ? { sort } : {}) }).then(answer => {
+    call(client, 'kernel.inspect', { projectId, snapshot: true, language, ...(notebook ? { notebook } : {}), name, path, offset, limit: objectViewLimits.rows, picture: true, ...(sort ? { sort } : {}) }).then(answer => {
       if (!live) return;
       setReading(answer); setProblem('');
       if (answer.state === 'shown') setKept({ key, reading: answer });
@@ -56,7 +56,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
     return () => { live = false; };
   }, [key, snapshot.cursor, again, visible]);
   useEffect(() => {
-    if (reading?.state !== 'busy' || !visible) { setBusyCell(null); return; }
+    if ((reading?.state !== 'busy' && !reading?.runningCell) || !visible) { setBusyCell(null); return; }
     let live = true;
     call(client, 'kernel.read', { projectId, limit: 30 }).then(data => {
       if (!live) return;
@@ -79,7 +79,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
     finally { setInterrupting(false); }
   };
   // What the newest reading says when it is not the value itself.
-  const note = !reading ? null : reading.state === 'shown' ? (reading.runningCell && object ? `Cell ${reading.runningCell} is running. This is ${object.expression} as it was when the cell started.` : null)
+  const note = !reading ? null : reading.state === 'shown' ? reading.problem ?? (reading.runningCell && object ? `Cell ${reading.runningCell} is running. This is ${object.expression} as it was when the cell started.` : null)
     : reading.state === 'busy' ? (object
       ? `${busyCellNum ? `Cell ${busyCellNum}` : 'A cell'} is running${busyElapsedLabel}. This is ${object.expression} as it was after cell ${shown!.afterCell}.`
       : busyCellNum ? `Cell ${busyCellNum} is running${busyElapsedLabel}. The value can be read when it ends.` : reading.problem ?? 'A cell is running. The value shows when it ends.')
@@ -125,7 +125,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
         {onUse && (reading?.state === 'shown' || reading?.state === 'busy') && <button className="secondary" onClick={() => onUse(object.expression)}>Use in Notebook</button>}</div>}
     </header>}
     {(note || problem) && <p className={'ov-note' + (!problem && (reading?.state === 'busy' || reading?.state === 'shown') ? '' : ' problem')} role="status">{problem || note}
-      {reading?.state === 'busy' && busyCell && <button type="button" className="secondary" disabled={interrupting} onClick={() => void interruptBusy()}>{interrupting ? 'Interrupting…' : 'Interrupt'}</button>}
+      {busyCell && <button type="button" className="secondary" disabled={interrupting} onClick={() => void interruptBusy()}>{interrupting ? 'Interrupting…' : 'Interrupt'}</button>}
       {reading?.state === 'none' && <button className="secondary" disabled={restoring} onClick={() => void restore()}>{restoring ? 'Restoring…' : `Restore ${session} session`}</button>}
       {(problem || ['timeout', 'failed', 'ended'].includes(reading?.state ?? '')) && <button className="text-button" onClick={() => setAgain(n => n + 1)}>Read again</button>}</p>}
     {!object ? (!reading && !problem ? <p className="ov-empty">Reading {name}…</p> : null) : <Body object={object} client={client} projectId={projectId} cursor={snapshot.cursor} shell={shell} compactTable={!!toolbar} sort={sort} onSort={column => { setSort(s => s?.column !== column ? { column, descending: false } : !s.descending ? { column, descending: true } : null); setOffset(0); }} onPage={setOffset} onPart={index => go([...path, index])} />}

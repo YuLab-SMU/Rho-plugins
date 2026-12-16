@@ -4,11 +4,13 @@ const styles = `/* A figure whose marks are bound to their rows. */
 .fig { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .fig-canvas { position: relative; line-height: 0; user-select: none; -webkit-user-select: none; touch-action: none; cursor: crosshair; border-radius: 6px; }
 .fig-canvas svg { display: block; width: 100%; height: auto; }
-.fig.fit { height: 100%; }
+.fig.fit { height: 100%; min-height: 0; margin: 0; padding: 8px; box-sizing: border-box; }
 .fig.fit .fig-canvas { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; }
 .fig.fit .fig-canvas svg { width: 100%; height: 100%; }
 /* Dimming changes paint, not opacity: an opacity on each of thousands of marks makes each its own layer. */
 .fig-canvas [data-rho] { cursor: pointer; }
+/* A hollow point should respond at its centre as well as on its stroke. */
+.fig-canvas circle[data-rho], .fig-canvas ellipse[data-rho] { pointer-events: visible; }
 .fig-canvas.has-sel [data-rho]:not(.fig-on):not(.fig-tile) { fill-opacity: .13 !important; stroke-opacity: .13 !important; }
 .fig-canvas [data-rho].fig-tile.fig-on { stroke-width: 2.2px !important; }
 .fig-canvas [data-rho].fig-on { stroke: var(--color-accent-strong) !important; stroke-width: 1.6px !important; stroke-opacity: 1 !important; }

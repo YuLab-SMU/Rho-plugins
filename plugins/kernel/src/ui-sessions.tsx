@@ -8,7 +8,7 @@ import { call, clock, durationText, environmentOf, type UiClient, type UiSnapsho
 
 // The processes behind the live sessions: each notebook has an R and a Python session of its own,
 // which its cells run in (the project's own notebook is the one the Agent and a script's line use
-// unless they name another). Stopping an idle local session keeps a bounded checkpoint of its
+// unless they name another). Stopping an idle session keeps a bounded checkpoint of its
 // serializable values; Restore brings them back and Restart / Start clean begins a fresh session.
 // Reading the sessions never starts one.
 type Language = Session['language'];
@@ -17,16 +17,16 @@ const failure = (error: unknown) => error instanceof Error ? error.message : 'Th
 const stateWords: Record<Session['state'], string> = { starting: 'Starting', idle: 'Idle', busy: 'Running a cell', ended: 'Ended' };
 const live = (s?: Session) => s && s.state !== 'ended' ? s : undefined;
 
-export function SessionsPane({ client, snapshot, onCell, notebooks }: { client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames }) {
+export function SessionsPane({ client, snapshot, onCell, onFork, notebooks }: { onFork?: (book: string) => void; client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames }) {
   const projectId = snapshot.project.id;
   const { read, off, problem, again } = useKernel(client, projectId, snapshot.cursor);
   const { places, setPlaces } = usePlaces(client, projectId, snapshot.cursor);
   const who = useAuthors(snapshot);
   const shownNotebook = useShownNotebook();
   // The project's notebook, then each notebook on the project's pages or with a live session or saved checkpoint.
-  const books = useMemo(() => [...new Set<string | null>([null, ...Object.keys(notebooks ?? {}), ...(read?.sessions ?? []).filter(s => s.state !== 'ended').map(s => s.notebook ?? null), ...(read?.checkpoints ?? []).filter(c => c.autoRestore).map(c => c.notebook ?? null)])], [read, notebooks]);
+  const books = useMemo(() => [...new Set<string | null>([null, ...Object.keys(notebooks ?? {}), ...(read?.sessions ?? []).filter(s => s.state !== 'ended').map(s => s.notebook ?? null), ...(read?.checkpoints ?? []).map(c => c.notebook ?? null)])], [read, notebooks]);
   const latest = useMemo(() => new Map(books.map(book => [book, latestSessions(read, book)])), [read, books]);
-  const checkpoints = useMemo(() => new Map(books.map(book => [book, latestCheckpoints(read, book)])), [read, books]);
+  const checkpoints = useMemo(() => new Map(books.map(book => [book, latestCheckpoints(read, book, places?.use, true)])), [read, books, places]);
   const [asking, setAsking] = useState(''), [askProblem, setAskProblem] = useState('');
   const [now, setNow] = useState(Date.now());
   const busy = (read?.sessions ?? []).some(s => s.state === 'busy' || s.state === 'starting');
@@ -44,7 +44,7 @@ export function SessionsPane({ client, snapshot, onCell, notebooks }: { client: 
   }
   async function stop(session: Session, restart = false) {
     const name = languageName[session.language] + ' session' + of(session.notebook ?? null);
-    const saves = !restart && !session.place && session.state === 'idle' && (session.variables.length + session.variablesOmitted) > 0;
+    const saves = !restart && session.state === 'idle' && (session.variables.length + session.variablesOmitted) > 0;
     const prompt = restart
       ? `Restart the ${name} clean? Its current values are cleared, and a fresh ${languageName[session.language]} session starts.`
       : saves
@@ -53,8 +53,9 @@ export function SessionsPane({ client, snapshot, onCell, notebooks }: { client: 
     if (!window.confirm(prompt)) return;
     setAsking((restart ? 'restart:' : 'stop:') + session.sessionId); setAskProblem('');
     try {
-      await call(client, 'kernel.stop', { projectId, sessionId: session.sessionId, save: !restart });
-      if (restart) await call(client, 'kernel.start', { projectId, language: session.language, ...(session.notebook ? { notebook: session.notebook } : {}), restore: false });
+      const stopped = await call(client, 'kernel.stop', { projectId, sessionId: session.sessionId, save: !restart });
+      if (saves && stopped.session.problem) setAskProblem(stopped.session.problem);
+      if (restart) await call(client, 'kernel.start', { projectId, language: session.language, place: session.place?.placeId ?? 'local', ...(session.notebook ? { notebook: session.notebook } : {}), restore: false });
       void again();
     }
     catch (error) { setAskProblem(failure(error)); }
@@ -64,6 +65,18 @@ export function SessionsPane({ client, snapshot, onCell, notebooks }: { client: 
     setAsking('save:' + session.sessionId); setAskProblem('');
     try { await call(client, 'kernel.checkpoint', { projectId, language: session.language, ...(session.notebook ? { notebook: session.notebook } : {}), changeId: 'ui-ckpt-' + crypto.randomUUID() }); void again(); }
     catch (error) { setAskProblem(failure(error)); }
+    finally { setAsking(''); }
+  }
+  async function fork(language: Language, book: string | null, fromCheckpointId?: string) {
+    const forkTo = 'nb-' + crypto.randomUUID().slice(0, 12);
+    setAsking('fork:' + language + ':' + book); setAskProblem('');
+    try {
+      const { checkpoint } = await call(client, 'kernel.checkpoint', { projectId, language, forkTo,
+        ...(book ? { notebook: book } : {}), ...(fromCheckpointId ? { fromCheckpointId } : {}), changeId: 'ui-' + forkTo });
+      if (!checkpoint) throw new Error('No checkpoint was saved.');
+      if (checkpoint.skipped.length) setAskProblem('Fork skipped ' + checkpoint.skipped.map(v => v.name).join(', '));
+      showNotebook(forkTo); onFork?.(forkTo); void again();
+    } catch (error) { setAskProblem(failure(error)); }
     finally { setAsking(''); }
   }
   async function start(language: Language, book: string | null, restore?: boolean) {
@@ -77,7 +90,7 @@ export function SessionsPane({ client, snapshot, onCell, notebooks }: { client: 
     const name = languageName[language] + ' checkpoint' + of(book);
     if (!window.confirm(`Discard the saved ${name}? Its saved values on disk will be removed.`)) return;
     setAsking('discard:' + language + ':' + (book ?? '')); setAskProblem('');
-    try { await call(client, 'kernel.checkpoint', { projectId, language, ...(book ? { notebook: book } : {}), discard: true }); void again(); }
+    try { await call(client, 'kernel.checkpoint', { projectId, language, ...(book ? { notebook: book } : {}), place: checkpoints.get(book)?.[language]?.place?.placeId ?? 'local', discard: true }); void again(); }
     catch (error) { setAskProblem(failure(error)); }
     finally { setAsking(''); }
   }
@@ -94,7 +107,7 @@ export function SessionsPane({ client, snapshot, onCell, notebooks }: { client: 
     const mine = active ? cells.filter(c => c.sessionId === active.sessionId) : [];
     const running = mine.find(c => c.state === 'running'), waiting = mine.filter(c => c.state === 'queued').length;
     const held = active ? active.variables.reduce((sum, v) => sum + v.bytes, 0) : 0;
-    const canSave = !!active && active.state === 'idle' && !active.place && (active.variables.length + active.variablesOmitted) > 0;
+    const canSave = !!active && active.state === 'idle' && (active.variables.length + active.variablesOmitted) > 0;
     // Where the next session of the language starts, when the project names a server.
     const where = places?.places.length ? <span className="nb-proc-where"><PlaceChip client={client} projectId={projectId} language={language} session={session} places={places} onChanged={setPlaces} /></span> : null;
     const savedTotal = ckpt ? ckpt.variables.length + ckpt.variablesOmitted : 0;
@@ -107,6 +120,7 @@ export function SessionsPane({ client, snapshot, onCell, notebooks }: { client: 
           {running && <button className="secondary" disabled={asking === 'interrupt:' + running.cellId} onClick={() => void interrupt(running)}>Interrupt</button>}
           {canSave && <button className="text-button" disabled={!!asking} title="Save a checkpoint of this session's serializable values" onClick={() => void saveCheckpoint(active!)}>{asking === 'save:' + active!.sessionId ? 'Saving…' : 'Save'}</button>}
           {active && <button className="text-button" disabled={!!asking} title={`End the ${languageName[language]} session and start a clean one`} onClick={() => void stop(active, true)}>{asking === 'restart:' + active.sessionId ? 'Restarting…' : 'Restart'}</button>}
+          {onFork && (canSave || (!active && ckpt)) && <button className="text-button" disabled={!!asking} title="Copy saved values into a new notebook at the same place. Cell history stays here." onClick={() => void fork(language, book, active ? undefined : ckpt?.checkpointId)}>{asking === 'fork:' + language + ':' + book ? 'Forking…' : 'Fork'}</button>}
           {active && <button className="text-button nb-proc-stop" disabled={!!asking} title={canSave ? `Stop the ${languageName[language]} session and keep a checkpoint of its values` : `End the ${languageName[language]} session`} onClick={() => void stop(active)}>{asking === 'stop:' + active.sessionId ? 'Stopping…' : 'Stop'}</button>}
           {!active && ckpt && <>
             {startButton(language, book, 'Restore', true, true)}

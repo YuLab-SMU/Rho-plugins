@@ -1,5 +1,5 @@
 import { objectSchema as obj, timelineContract } from '@rho-workspace/plugin-contracts';
-import { cellId, cellSchema, changeId, checkpointSchema, notebookId, completeStates, completionSchema, copySchema, inspectStates, language, objectSchema, placeCheckSchema, placeId, placeInput, placeRef, placesSchema, remoteEntrySchema, server, serverSkillTextSchema, serversSchema, sessionId, sessionSchema, sortInput } from './contract.js';
+import { cellId, cellSchema, changeId, checkpointId, checkpointSchema, notebookId, completeStates, completionSchema, copySchema, inspectStates, language, objectSchema, placeCheckSchema, placeId, placeInput, placeRef, placesSchema, remoteEntrySchema, server, serverSkillTextSchema, serversSchema, sessionId, sessionSchema, sortInput } from './contract.js';
 
 // Owner business contracts. Application project/authentication fields are separate.
 export const operationContracts = {
@@ -30,11 +30,11 @@ export const operationContracts = {
   // Reads one value without changing it. It never starts a session and waits for no cell. While
   // a cell runs, a local R session on Unix answers from a copy of itself made when that cell
   // started: runningCell is then that cell's number and afterCell the one before it. Any other
-  // session answers busy while a cell runs or waits. path names parts by their index among the
+  // session can offer a summary or cached preview with snapshot set. path names parts by their index among the
   // parts a reading listed; offset, limit and sort choose the page of rows, elements or parts.
   // picture asks for what an R value draws when it is printed, as a PNG beside its description.
   'kernel.inspect': {
-    inputSchema: obj({ language, notebook: notebookId, name: { type: 'string', minLength: 1, maxLength: 256 }, path: { type: 'array', items: { type: 'integer', minimum: 0 }, maxItems: 16 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 }, sort: sortInput, picture: { type: 'boolean' } }, ['language', 'name']),
+    inputSchema: obj({ language, notebook: notebookId, name: { type: 'string', minLength: 1, maxLength: 256 }, path: { type: 'array', items: { type: 'integer', minimum: 0 }, maxItems: 16 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 }, sort: sortInput, picture: { type: 'boolean' }, snapshot: { type: 'boolean' } }, ['language', 'name']),
     outputSchema: obj({ state: { enum: [...inspectStates] }, sessionId: { anyOf: [sessionId, { type: 'null' }] }, afterCell: { type: 'integer', minimum: 0 }, runningCell: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }] }, readAt: { type: 'string', minLength: 1 }, problem: { anyOf: [{ type: 'string' }, { type: 'null' }] }, object: { anyOf: [objectSchema, { type: 'null' }] } }),
     requires: [] as string[], effect: 'read' as const,
   },
@@ -68,10 +68,10 @@ export const operationContracts = {
     outputSchema: obj({ session: sessionSchema }),
     requires: [] as string[], effect: 'native' as const,
   },
-  // Saves an explicit checkpoint of an idle local session's variables (or discards the saved
+  // Saves an explicit checkpoint of an idle session's variables (or discards the saved
   // checkpoint for that notebook and language when discard is true).
   'kernel.checkpoint': {
-    inputSchema: obj({ language, notebook: notebookId, purpose: { type: 'string', maxLength: 200 }, changeId, discard: { type: 'boolean' } }, ['language']),
+    inputSchema: obj({ language, notebook: notebookId, place: placeRef, purpose: { type: 'string', maxLength: 200 }, changeId, discard: { type: 'boolean' }, forkTo: notebookId, fromCheckpointId: checkpointId }, ['language']),
     outputSchema: obj({ checkpoint: { anyOf: [checkpointSchema, { type: 'null' }] } }),
     requires: [] as string[], effect: 'native' as const,
   },

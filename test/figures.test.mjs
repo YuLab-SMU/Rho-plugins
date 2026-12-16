@@ -22,7 +22,7 @@ const [gridGraphics, complexHeatmap] = drawing.status === 0 ? drawing.stdout.tri
 async function session() {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'rho-figures-'));
   const host = new KernelHost(root, { rscript, extensions: { r: [rExtension] } });
-  const figures = new Figures(root, { record: (cellId, plot) => host.figureRecord(cellId, plot), saved: sha256 => host.savedFigure(sha256) });
+  const figures = new Figures(root, { record: (cellId, plot) => host.figureRecord(cellId, plot), saved: (sha256, page) => host.savedFigure(sha256, page) });
   let n = 0;
   const run = async (code, by = 'browser:local') => {
     const { cell } = await host.run({ language: 'r', code, changeId: 'c' + ++n, by, waitMs: 120000 });
@@ -299,11 +299,21 @@ png(tempfile(fileext = ".png")); plot(1:3); invisible(dev.off())`);
     assert.deepEqual([read.record.figure.layers[0].source, read.record.figure.layers[0].mapping], ['res', { x: 'baseMean', y: 'lfc' }]);
     assert.equal((await figures.read({ path: 'results/ma.png', marks: ['0.0'] })).rows[0].key.value, 'G001');
 
-    // A name numbered with %d holds each page; a PDF of several pages says why it is not described.
+    // A name numbered with %d holds each page; a multi-page PDF has independent bindings on each page.
     const pages = await run(`png("results/page%02d.png"); plot(1:3); plot(res$baseMean, res$lfc); invisible(dev.off())
 pdf("results/two.pdf"); plot(1:3); plot(4:6); invisible(dev.off())`);
-    assert.deepEqual(pages.cell.saved.map(s => [s.path, s.figure?.marks ?? s.figureProblem]),
-      [['results/page01.png', 3], ['results/page02.png', 300], ['results/two.pdf', 'The file holds 2 pages; only a file of one page is described.']]);
+    assert.deepEqual(pages.cell.saved.map(s => [s.path, s.page, s.figure?.marks]),
+      [['results/page01.png', undefined, 3], ['results/page02.png', undefined, 300], ['results/two.pdf', 1, 3], ['results/two.pdf', 2, 3]]);
+    const pdf = { path: 'results/two.pdf' };
+    const first = await figures.read({ ...pdf, page: 1, marks: ['0.0'] });
+    const second = await figures.read({ ...pdf, page: 2, marks: ['0.0'] });
+    assert.equal(first.figure.output.pages, 2);
+    assert.equal(first.rows[0].built.y, 1);
+    assert.equal(second.rows[0].built.y, 4);
+    await figures.select({ ...pdf, page: 2, changeId: 'click', marks: ['0.0'] }, 'browser:local');
+    assert.equal((await figures.read({ ...pdf, page: 1 })).selections.length, 0);
+    assert.equal((await figures.read({ ...pdf, page: 2 })).selections.length, 1);
+    await assert.rejects(figures.read({ ...pdf, page: 3 }));
 
     // A ggplot printed to a file is described from its object; a lattice page no describer knows stays a picture.
     const gg = await run(`library(ggplot2); p <- ggplot(res, aes(baseMean, lfc)) + geom_point()
@@ -353,7 +363,7 @@ const seaborn = pyHave[3] === true;
 async function pySession() {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'rho-figures-py-'));
   const host = new KernelHost(root, { python, extensions: { python: [pythonExtension] } });
-  const figures = new Figures(root, { record: (cellId, plot) => host.figureRecord(cellId, plot), saved: sha256 => host.savedFigure(sha256) });
+  const figures = new Figures(root, { record: (cellId, plot) => host.figureRecord(cellId, plot), saved: (sha256, page) => host.savedFigure(sha256, page) });
   let n = 0;
   const run = async (code, by = 'browser:local') => {
     const { cell } = await host.run({ language: 'python', code, changeId: 'p' + ++n, by, waitMs: 120000 });

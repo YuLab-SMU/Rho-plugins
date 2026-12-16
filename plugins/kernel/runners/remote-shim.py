@@ -8,6 +8,7 @@ and answer frames in a bounded ring buffer, and replays missed frames upon
 reattachment with the same sessionId.
 """
 
+import codecs
 import errno
 import hmac
 import json
@@ -105,6 +106,10 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
             os.set_inheritable(3, True)
 
     lock = threading.Lock()
+    # The stdout and answer readers run on different threads. sendall can
+    # yield halfway through a large JSON frame. Serialize the sequence number,
+    # replay boundary and wire order, without holding the state lock on I/O.
+    output_lock = threading.Lock()
     events = []  # list of (seq, encoded_line_bytes)
     seq_counter = 0
     buffered_bytes = 0
@@ -147,26 +152,27 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
 
     def push_event(stream: str, data) -> None:
         nonlocal seq_counter, buffered_bytes
-        with lock:
-            seq_counter += 1
-            entry = {"seq": seq_counter, "stream": stream, "data": data}
-            raw = (json.dumps(entry) + "\n").encode("utf-8")
-            events.append((seq_counter, raw))
-            buffered_bytes += len(raw)
-            while buffered_bytes > MAX_BUFFER_BYTES and len(events) > 1:
-                _, dropped = events.pop(0)
-                buffered_bytes -= len(dropped)
-            conn = active_client[0]
-        if conn is not None:
-            if not send_raw(conn, raw):
-                with lock:
-                    if active_client[0] is conn:
-                        active_client[0] = None
-                        detach_deadline[0] = time.monotonic() + idle_detach_sec
-                try:
-                    conn.close()
-                except OSError:
-                    pass
+        with output_lock:
+            with lock:
+                seq_counter += 1
+                entry = {"seq": seq_counter, "stream": stream, "data": data}
+                raw = (json.dumps(entry) + "\n").encode("utf-8")
+                events.append((seq_counter, raw))
+                buffered_bytes += len(raw)
+                while buffered_bytes > MAX_BUFFER_BYTES and len(events) > 1:
+                    _, dropped = events.pop(0)
+                    buffered_bytes -= len(dropped)
+                conn = active_client[0]
+            if conn is not None:
+                if not send_raw(conn, raw):
+                    with lock:
+                        if active_client[0] is conn:
+                            active_client[0] = None
+                            detach_deadline[0] = time.monotonic() + idle_detach_sec
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
 
     def signal_child(sig_name: str) -> None:
         ch = child_holder[0]
@@ -236,12 +242,16 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
         os.close(ans_w)
 
         def read_fd_loop(fd_or_stream, stream_name: str, is_fd: bool) -> None:
+            # A byte chunk can end in the middle of a label or column name.
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
             try:
                 while True:
                     chunk = os.read(fd_or_stream, 16384) if is_fd else fd_or_stream.read1(16384)
+                    text = decoder.decode(chunk, final=not chunk)
+                    if text:
+                        push_event(stream_name, text)
                     if not chunk:
                         break
-                    push_event(stream_name, chunk.decode("utf-8", errors="replace"))
             except OSError:
                 pass
             finally:
@@ -315,23 +325,24 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
                         from_seq = msg.get("fromSeq", 0)
                         if not isinstance(from_seq, int):
                             from_seq = 0
-                        with lock:
-                            prev = active_client[0]
-                            active_client[0] = conn
-                            detach_deadline[0] = float("inf")
-                            replay = [raw for (s, raw) in events if s > from_seq]
-                            pid = child_holder[0].pid if child_holder[0] else None
-                        if prev is not None and prev is not conn:
-                            try:
-                                prev.close()
-                            except OSError:
-                                pass
-                        attached_line = (json.dumps({"seq": 0, "stream": "attached", "pid": pid}) + "\n").encode("utf-8")
-                        if not send_raw(conn, attached_line):
-                            return
-                        for raw in replay:
-                            if not send_raw(conn, raw):
+                        with output_lock:
+                            with lock:
+                                prev = active_client[0]
+                                active_client[0] = conn
+                                detach_deadline[0] = float("inf")
+                                replay = [raw for (s, raw) in events if s > from_seq]
+                                pid = child_holder[0].pid if child_holder[0] else None
+                            if prev is not None and prev is not conn:
+                                try:
+                                    prev.close()
+                                except OSError:
+                                    pass
+                            attached_line = (json.dumps({"seq": 0, "stream": "attached", "pid": pid}) + "\n").encode("utf-8")
+                            if not send_raw(conn, attached_line):
                                 return
+                            for raw in replay:
+                                if not send_raw(conn, raw):
+                                    return
                         continue
 
                     op = msg.get("op")

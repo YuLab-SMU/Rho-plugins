@@ -12,6 +12,7 @@ import { createReadStream } from 'node:fs';
 import { atomicBytes, atomicJson, canonical, confined, digest, now, readJson, requireThat, stateDirectory, timelineLabel, type TimelineEvent } from '@rho-workspace/plugin-contracts';
 import { ownGroup, signalGroup, type GroupSignal } from './process-group.js';
 import { checkCommand, copyCommand, listCommand, readCheck, readCopy, readList, remoteShimAttachCommand, remoteShimStartCommand, remoteShimStopCommand, sessionCommand, signalCommand, Ssh, type Copy, type Place, type PlaceCheck, type Transport } from './places.js';
+import { checkpointDirectory, copyCheckpoint } from './checkpoint-store.js';
 import { Serverctl } from './servers.js';
 import { operationContracts } from './operations.js';
 import { operationPresentation, presentation, viewPresentations } from './presentation.js';
@@ -36,6 +37,8 @@ export interface RestoredFrom {
   missingPackages?: string[];
 }
 export interface CheckpointRecord {
+  forkedFrom?: { notebook: string | null; checkpointId?: string };
+  via?: Place['via'];
   checkpointId: string;
   sessionId: string;
   language: Language;
@@ -85,7 +88,7 @@ export type Output = { kind: 'stdout' | 'stderr' | 'warning' | 'error'; text: st
 // A page the cell saved to a project file (ggsave) that an extension described. It names the file as
 // the cell left it, its bytes and their SHA-256, so a figure follows those bytes, not the path:
 // once the file is written again it is a picture until something saves it as a figure again.
-export interface SavedFigure { number: number; path: string; bytes: number; sha256: string; figure?: FigureSummary; figureProblem?: string }
+export interface SavedFigure { number: number; page?: number; pages?: number; path: string; bytes: number; sha256: string; figure?: FigureSummary; figureProblem?: string }
 export interface CellRecord {
   cellId: string; changeId: string; by: string; sessionId: string; language: Language; code: string; purpose: string | null;
   // Relative I/O belongs to this place and session, even after session eviction.
@@ -128,7 +131,7 @@ export interface KernelRunReceipt {
   session?: SessionRecord;
 }
 export type Completion = { label: string; type: typeof completionTypes[number] };
-export type InspectInput = { language: Language; notebook?: string; name: string; path?: number[]; offset?: number; limit?: number; sort?: { column: number; descending: boolean }; picture?: boolean };
+export type InspectInput = { language: Language; notebook?: string; name: string; path?: number[]; offset?: number; limit?: number; sort?: { column: number; descending: boolean }; picture?: boolean; snapshot?: boolean };
 // The protected resources are this machine's processes and memory, and the project's state
 // folder. Each notebook has at most one session per language, and at most maxSessions sessions
 // run at once in a project: a cell or start that would begin another is refused, naming the live
@@ -169,7 +172,8 @@ export const kernelLimits = { maxCells: 500, maxReceipts: 4096, maxRetiredReques
   // at most completeItems names and counts the rest; one that has not answered within
   // completeTimeoutMs is interrupted and the answer is timeout.
   completeItems: 200, completeTimeoutMs: 2000, completeLineChars: 4096,
-  inspectRows: 50, inspectColumns: 50, inspectChildren: 200, inspectCellChars: 120, inspectTextBytes: 16 * 1024, inspectSortRows: 1000000, inspectTimeoutMs: 10000, inspectGiveUpMs: 5000, inspectForkShare: 0.25, inspectForkStartMs: 2000, inspectPictureBytes: 1024 * 1024, maxInspectedFigures: 24,
+  // Per live session, evict the oldest inspected pages first. Plot previews reuse existing PNGs.
+  inspectSnapshotBytes: 4 * 1024 * 1024, inspectRows: 50, inspectColumns: 50, inspectChildren: 200, inspectCellChars: 120, inspectTextBytes: 16 * 1024, inspectSortRows: 1000000, inspectTimeoutMs: 10000, inspectGiveUpMs: 5000, inspectForkShare: 0.25, inspectForkStartMs: 2000, inspectPictureBytes: 1024 * 1024, maxInspectedFigures: 24,
   maxPlaces: 16, remoteStartTimeoutMs: 90000, remoteCheckTimeoutMs: 60000, remoteListTimeoutMs: 30000, remoteSignalTimeoutMs: 15000, remoteEntries: 500, remoteListBytes: 1024 * 1024, remoteCopyBytes: 64 * 1024 * 1024, remoteCopyTimeoutMs: 600000, maxCopies: 500,
   serverctlReadMs: 15000, serverctlSessionS: 7 * 24 * 3600, serverSkillBytes: 256 * 1024,
   // Checkpoints and resident local supervision: automatic checkpoints on stop stay within
@@ -267,6 +271,8 @@ interface Live {
   // Cached figure descriptions of inspected plot variables for the current session state, keyed by
   // (sessionId, afterCell, name, path), so cursor ticks reuse the same immutable sha256 without
   // re-running svglite/matplotlib on every UI event.
+  previews?: Map<string, Buffer>;
+  drawings?: Map<string, { cellId: string; number: number; plot: number }>;
   inspectedFigures?: Map<string, { sha256: string; describer?: string; marks?: number; bound?: number } | { problem: string }>;
 }
 interface InspectedFigureEntry {
@@ -496,7 +502,7 @@ export async function readKernelHistory(projectRoot: string): Promise<{
       return { ...structuredClone(s), problem: unverifiedRemote };
     }
     if (s.state === 'ended' || liveLeaseIds.has(s.sessionId)) return structuredClone(s);
-    const saved = checkpoints.find(c => c.language === s.language && (c.notebook ?? null) === (s.notebook ?? null));
+    const saved = checkpoints.find(c => c.language === s.language && c.place?.placeId === s.place?.placeId && (c.notebook ?? null) === (s.notebook ?? null));
     return {
       ...structuredClone(s),
       state: 'ended' as const,
@@ -689,7 +695,7 @@ export class KernelHost {
   // extensions.r and extensions.python: files a local session loads to describe what its plots draw
   // (the figures plugin's). A session on a server has none: its plots stay pictures.
   // keepSessions keeps local sessions alive under supervisor.mjs across Rho restarts and reattaches.
-  constructor(private root: string, private options: { limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] } } = {}) {
+  constructor(private root: string, private options: { limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] }; remoteExtensions?: { r?: string[]; python?: string[] } } = {}) {
     this.ssh = new Ssh(options.ssh ?? 'ssh');
     const limits = this.limits;
     this.serverctl = new Serverctl(options.serverctl ?? 'serverctl', { reuseS: 60, sessionS: limits.serverctlSessionS, readMs: limits.serverctlReadMs, skillBytes: limits.serverSkillBytes });
@@ -729,8 +735,17 @@ export class KernelHost {
   private async plots() { const folder = path.join(await this.folder(), 'plots'); await fs.mkdir(folder, { recursive: true, mode: 0o700 }); return folder; }
   private async leases() { const folder = path.join(await this.folder(), 'leases'); await fs.mkdir(folder, { recursive: true, mode: 0o700 }); return folder; }
   private async remoteLeases() { const folder = path.join(await this.folder(), 'remote-leases'); await fs.mkdir(folder, { recursive: true, mode: 0o700 }); return folder; }
-  private checkpointOf(language: Language, notebook?: string | null) {
-    return this.checkpoints.find(c => c.language === language && (c.notebook ?? null) === (notebook ?? null));
+  private checkpointOf(language: Language, notebook?: string | null, placeId = 'local') {
+    return this.checkpoints.find(c => c.language === language && (c.notebook ?? null) === (notebook ?? null)
+      && (c.place?.placeId ?? 'local') === placeId);
+  }
+  private async checkpointPath(c: Pick<CheckpointRecord, 'language' | 'notebook' | 'checkpointId' | 'place' | 'via'>,
+    action: 'prepare' | 'read' | 'remove', place: Place | null) {
+    requireThat(c.place ? place && c.place.placeId === place.placeId && c.place.destination === place.destination &&
+      c.place.folder === place.folder && c.via === place.via : !place, 'conflict',
+      'The checkpoint belongs to another place or the destination changed. Restore its original place before continuing.');
+    return checkpointDirectory(this.root, await this.folder(), scopeKey(c.language, c.notebook), c.checkpointId,
+      place ? { place, transport: this.transport(place) } : null, action, this.limits.remoteListTimeoutMs);
   }
   private writeRunner(live: Live, data: string) {
     if (live.supervised) { if (!live.supervised.socket.destroyed) live.supervised.socket.write(JSON.stringify({ op: 'write', data }) + '\n'); }
@@ -869,7 +884,7 @@ export class KernelHost {
         }
       }
       delete this.supervisorSeqs[s.sessionId];
-      const saved = this.checkpointOf(s.language, s.notebook);
+      const saved = this.checkpointOf(s.language, s.notebook, s.place?.placeId);
       Object.assign(s, { state: 'ended', endedAt: s.endedAt ?? now(), ending: 'rho-closed', variables: [], variablesOmitted: 0,
         problem: saved && saved.autoRestore ? 'Rho closed while this session ran; its saved checkpoint can be restored.' : 'Rho closed while this session ran; its variables are gone.' });
       for (const c of state.cells) if (c.sessionId === s.sessionId && !ended(c.state)) {
@@ -1500,11 +1515,16 @@ export class KernelHost {
     const chosen = placeId ?? (await this.placeState()).use[language] ?? 'local';
     const place = chosen === 'local' ? null : (await this.placeState()).places.find(p => p.placeId === chosen) ?? null;
     requireThat(chosen === 'local' || place, 'not_found', `No place is named ${chosen}. Read kernel.places for the places there are.`);
-    const existingCkpt = !place ? this.checkpointOf(language, notebook) : undefined;
+    const existingCkpt = this.checkpointOf(language, notebook, chosen);
+    if (!existingCkpt && !placeId && restore !== false) {
+      const branch = this.checkpoints.find(c => c.forkedFrom && c.autoRestore && c.language === language && c.notebook === notebook);
+      requireThat(!branch, 'conflict', 'Select ' + (branch?.place?.placeId ?? 'local') + ' before starting this fork.');
+    }
+    requireThat(restore !== true || existingCkpt, 'not_found', 'There is no checkpoint for this notebook at the selected place.');
     let pendingRestore: CheckpointRecord | null = null;
     if (restore === false) {
       if (existingCkpt && existingCkpt.autoRestore) existingCkpt.autoRestore = false;
-    } else if (existingCkpt && !existingCkpt.place && (restore === true || existingCkpt.autoRestore) && (existingCkpt.variables.length > 0 || existingCkpt.variablesOmitted > 0)) {
+    } else if (existingCkpt && (restore === true || existingCkpt.autoRestore)) {
       existingCkpt.autoRestore = true;
       pendingRestore = existingCkpt;
     }
@@ -1581,7 +1601,7 @@ export class KernelHost {
     // On a server with keepSessions enabled, launch under the zero-Node POSIX Python 3 stdlib shim
     // so SSH disconnects / laptop sleep never kill the remote R/Python process or lose its memory.
     if (place && this.options.keepSessions) {
-      const source = await fs.readFile(runners[language]);
+      const source = await this.remoteRunner(language);
       const shimSource = await fs.readFile(remoteShimRunner);
       const runner = `.cache/rho/kernel/runner-${digest(source).slice(0, 16)}${language === 'r' ? '.R' : '.py'}`;
       const shimPath = `.cache/rho/remote-sessions/shim-${digest(shimSource).slice(0, 16)}.py`;
@@ -1625,7 +1645,7 @@ export class KernelHost {
 
     // On a server the runner is sent first on the session's own input, named by its digest, so
     // the session needs nothing installed there but R or Python.
-    const source = place ? await fs.readFile(runners[language]) : null;
+    const source = place ? await this.remoteRunner(language) : null;
     const runner = source && `.cache/rho/kernel/runner-${digest(source).slice(0, 16)}${language === 'r' ? '.R' : '.py'}`;
     const pipe = windows && language === 'r' ? await answerPipe() : null;
     const child = place ? await this.transport(place).spawn(place, sessionCommand(place, language === 'r' ? 'Rscript' : 'python3', runner!, source!.length), root)
@@ -1759,6 +1779,20 @@ export class KernelHost {
     if (!live.remotePid || name === 'SIGKILL') { if (live.child?.pid) void signalGroup(live.child.pid, 'SIGKILL'); }
   }
 
+  // Bundle only explicitly selected portable describers with the content-addressed runner.
+  // Keep local extension paths and the rest of the desktop environment off the wire.
+  private async remoteRunner(language: Language) {
+    const source = await fs.readFile(runners[language], 'utf8');
+    const bundled = await Promise.all((this.options.remoteExtensions?.[language] ?? []).map(async file =>
+      (await fs.readFile(file)).toString('base64')));
+    if (!bundled.length) return Buffer.from(source);
+    const code = language === 'r'
+      ? source.replace('list()) { # RHO_REMOTE_DESCRIBERS', 'list(' + bundled.map(b => 'paste0(' +
+        JSON.stringify(b.match(/.{1,4096}/g)).slice(1, -1).replaceAll(',', ',\n') + ')').join(',') + ')) {')
+      : source.replace('[]:  # RHO_REMOTE_DESCRIBERS', JSON.stringify(bundled) + ':');
+    return Buffer.from(code);
+  }
+
   private async pump(live: Live) {
     if (live.current || live.looking || live.record.state !== 'idle' || !live.queue.length) return;
     const cell = live.queue.shift()!;
@@ -1766,7 +1800,7 @@ export class KernelHost {
     cell.program = live.record.program ?? null; cell.version = live.record.version;
     this.upsertReceipt(cell);
     // A session on a server draws in its own temporary folder and sends each plot with its answer.
-    this.writeRunner(live, JSON.stringify({ op: 'run', id: cell.cellId, number: cell.number, code: cell.code, plots: live.place ? null : await this.plots(), inline: !!live.place, maxPlots: this.limits.maxPlots, maxVariables: this.limits.maxVariables,
+    this.writeRunner(live, JSON.stringify({ op: 'run', id: cell.cellId, number: cell.number, code: cell.code, plots: live.place ? null : await this.plots(), inline: !!live.place, maxFigureBytes: this.limits.maxFigureBytes, maxPlots: this.limits.maxPlots, maxVariables: this.limits.maxVariables,
       ...(live.forks ? { fork: { dir: live.forks, maxBytes: Math.floor(os.totalmem() * this.limits.inspectForkShare) } } : {}) }) + '\n');
     this.changed();
   }
@@ -1843,12 +1877,24 @@ export class KernelHost {
         if (data) await atomicBytes(path.join(plots, `${cell.cellId}-${number}.png`), data);
         const output: Extract<Output, { kind: 'plot' }> = { kind: 'plot', plot: number, width: Number(msg.width) || 0, height: Number(msg.height) || 0 };
         const figure = path.join(plots, `${cell.cellId}-${number}.figure.json`);
-        if (!live.place && msg.figure && typeof msg.figure === 'object') {
+        if (live.place && typeof msg.figureData === 'string' && msg.figure) {
+          const record = Buffer.from(msg.figureData, 'base64');
+          if (record.length <= this.limits.maxFigureBytes) {
+            await atomicBytes(figure, record);
+            output.figure = figureSummary(msg.figure);
+          } else output.figureProblem = 'The remote figure exceeds maxFigureBytes.';
+        } else if (!live.place && msg.figure && typeof msg.figure === 'object') {
           const bytes = await fs.stat(figure).then(s => s.size, () => -1);
           if (bytes < 0) output.figureProblem = 'The figure record was not written.';
           else if (bytes > this.limits.maxFigureBytes) { await fs.rm(figure, { force: true }); output.figureProblem = `The figure record of ${bytes} bytes was larger than maxFigureBytes and was not kept.`; }
           else output.figure = figureSummary(msg.figure);
         } else if (typeof msg.figureProblem === 'string') output.figureProblem = msg.figureProblem.slice(0, 500);
+        if (Array.isArray(msg.names)) {
+          live.drawings ??= new Map();
+          for (const name of msg.names.slice(0, this.limits.maxVariables)) {
+            if (typeof name === 'string' && name.length <= 256) live.drawings.set(name, { cellId: cell.cellId, number: cell.number, plot: number });
+          }
+        }
         cell.outputs.push(output);
       }
       this.soon(); return;
@@ -1862,6 +1908,9 @@ export class KernelHost {
       if (!file || !stat?.isFile()) return;
       const { sha256, bytes } = await fileDigest(file);
       const saved: SavedFigure = { number, path: relative, bytes, sha256 };
+      if (Number.isSafeInteger(msg.page) && Number.isSafeInteger(msg.pages) && msg.page > 0 && msg.page <= msg.pages) {
+        saved.page = msg.page; saved.pages = msg.pages;
+      }
       const record = path.join(await this.plots(), `${cell.cellId}-s${number}.figure.json`);
       if (msg.figure && typeof msg.figure === 'object') {
         const size = await fs.stat(record).then(s => s.size, () => -1);
@@ -1887,6 +1936,8 @@ export class KernelHost {
       cell.files = validFiles(msg.files);
       if (Array.isArray(msg.observedFiles)) cell.observedFiles = validFiles(msg.observedFiles);
       cell.removed = record.variablesOmitted || msg.variables?.omitted ? [] : [...before.keys()].filter(name => !after.some(v => v.name === name));
+      live.previews?.clear();
+      for (const [name, picture] of live.drawings ?? []) if (picture.number !== cell.number) live.drawings!.delete(name);
       Object.assign(record, { state: 'idle', variables: after, variablesOmitted: msg.variables?.omitted ?? 0, variablesAt: now() });
       live.current = null;
       this.upsertReceipt(cell);
@@ -1954,16 +2005,38 @@ export class KernelHost {
     return { cell: structuredClone(cell) };
   }
 
-  private async captureCheckpoint(live: Live, opts: { by: string; purpose: string | null; changeId: string | null; auto: boolean }): Promise<CheckpointRecord | null> {
-    if (live.place || live.stopping || live.processExited || live.record.state !== 'idle' || live.current || live.queue.length) return null;
+  private async autoCheckpoint(live: Live, by: string) {
+    const record = live.record;
+    if (record.variables.length || record.variablesOmitted) {
+      const saving = live.lookups.then(() => this.captureCheckpoint(live, { by, purpose: null, changeId: null, auto: true }));
+      live.lookups = saving.then(() => {}, () => {});
+      if (await saving.catch(() => null)) return;
+      record.problem = 'The latest checkpoint could not be saved. An earlier checkpoint, if present, requires explicit restore.';
+    }
+    // A failed save or an empty workspace must not resurrect old values.
+    const prev = this.checkpointOf(record.language, record.notebook, record.place?.placeId);
+    if (prev?.autoRestore) { prev.autoRestore = false; await this.save(); }
+  }
+
+  private async captureCheckpoint(live: Live, opts: { by: string; purpose: string | null; changeId: string | null; auto: boolean; forkTo?: string }): Promise<CheckpointRecord | null> {
+    if (live.remoteShim?.detached || live.stopping || live.processExited || live.record.state !== 'idle' || live.current || live.queue.length) return null;
     const limits = this.limits;
     const maxBytes = opts.auto ? limits.checkpointAutoBytes : limits.checkpointManualBytes;
     const maxObjectBytes = opts.auto ? limits.checkpointAutoObjectBytes : limits.checkpointManualObjectBytes;
     const timeoutMs = opts.auto ? limits.checkpointAutoTimeoutMs : limits.checkpointManualTimeoutMs;
     const ckptId = id('ckpt-');
-    const scopeDir = path.join(await this.folder(), 'checkpoints', scopeKey(live.record.language, live.record.notebook));
-    const targetDir = path.join(scopeDir, ckptId);
-    await fs.mkdir(scopeDir, { recursive: true, mode: 0o700 });
+    // A running session reports an expanded working directory. Match future
+    // starts against the configured folder (e.g. ~/work), independent of cwd.
+    const place = live.place && { placeId: live.place.placeId, label: live.place.label,
+      destination: live.place.destination, folder: live.place.folder };
+    if (live.place) {
+      const configured = await this.placeOf(live.place.placeId);
+      requireThat(configured.destination === live.place.destination && configured.folder === live.place.folder &&
+        configured.via === live.place.via, 'conflict', 'The place changed after this session started.');
+    }
+    const notebook = opts.forkTo ?? live.record.notebook;
+    const target = { ...live.record, notebook, place, via: live.place?.via, checkpointId: ckptId };
+    const targetDir = await this.checkpointPath(target, 'prepare', live.place);
     const msg: any = await new Promise(resolve => {
       const lookId = id('cp-');
       let told = false;
@@ -1974,7 +2047,7 @@ export class KernelHost {
       this.writeRunner(live, JSON.stringify({ op: 'checkpoint', id: lookId, dir: targetDir, maxBytes, maxObjectBytes, maxVariables: limits.maxVariables }) + '\n');
     });
     if (!msg?.ok) {
-      await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+      await this.checkpointPath(target, 'remove', live.place).catch(() => {});
       if (!opts.auto) throw Object.assign(new Error(String(msg?.problem ?? 'The checkpoint could not be saved.')), { kind: 'unavailable' });
       return null;
     }
@@ -1983,8 +2056,10 @@ export class KernelHost {
       checkpointId: ckptId,
       sessionId: live.record.sessionId,
       language: live.record.language,
-      ...(live.record.notebook ? { notebook: live.record.notebook } : {}),
-      place: live.record.place ?? null,
+      ...(notebook ? { notebook } : {}),
+      ...(opts.forkTo ? { forkedFrom: { notebook: live.record.notebook ?? null } } : {}),
+      place,
+      ...(live.place ? { via: live.place.via } : {}),
       createdAt: now(),
       by: opts.by,
       purpose: opts.purpose,
@@ -1998,21 +2073,19 @@ export class KernelHost {
       variablesOmitted: Math.max(0, Number(msg.variablesOmitted) || 0),
       skipped: Array.isArray(msg.skipped) ? msg.skipped : [],
     };
-    const previous = this.checkpointOf(live.record.language, live.record.notebook);
+    const previous = this.checkpointOf(live.record.language, notebook, live.place?.placeId);
     this.checkpoints = [...this.checkpoints.filter(c => c !== previous), ckpt];
-    live.record.checkpointId = ckptId;
+    if (!opts.forkTo) live.record.checkpointId = ckptId;
     await this.save();
     if (previous && previous.checkpointId !== ckptId) {
-      await fs.rm(path.join(scopeDir, previous.checkpointId), { recursive: true, force: true }).catch(() => {});
+      await this.checkpointPath(previous, 'remove', live.place).catch(() => {});
     }
     this.options.onChange?.();
     return ckpt;
   }
 
   private async restoreInto(live: Live, ckpt: CheckpointRecord) {
-    const targetDir = path.join(await this.folder(), 'checkpoints', scopeKey(ckpt.language, ckpt.notebook), ckpt.checkpointId);
-    const exists = await fs.stat(targetDir).then(s => s.isDirectory(), () => false);
-    if (!exists) throw new Error('Saved checkpoint directory is missing.');
+    const targetDir = await this.checkpointPath(ckpt, 'read', live.place);
     const limits = this.limits, timeoutMs = limits.checkpointRestoreTimeoutMs;
     const msg: any = await new Promise(resolve => {
       const lookId = id('rs-');
@@ -2048,16 +2121,34 @@ export class KernelHost {
     });
   }
 
-  async checkpoint(input: { language: Language; notebook?: string; purpose?: string; changeId?: string; discard?: boolean }, by: string) {
+  // A workspace restore only archives local files. Keep remote payloads at
+  // their original places and require an explicit Restore to use them again.
+  async deactivateRemoteCheckpoints() {
+    await this.load();
+    return this.exclusive(async () => {
+      const active = this.checkpoints.filter(c => c.place && c.autoRestore);
+      for (const c of active) c.autoRestore = false;
+      if (active.length) await this.save();
+      return active.length;
+    });
+  }
+
+  async checkpoint(input: { language: Language; notebook?: string; place?: string; purpose?: string; changeId?: string; discard?: boolean; forkTo?: string; fromCheckpointId?: string }, by: string) {
     await this.load();
     requireThat(input.notebook === undefined || new RegExp(notebookPattern).test(input.notebook), 'invalid', 'Name the notebook by the identity its cells carry.');
     return this.exclusive(async () => {
+      const { forkTo, fromCheckpointId } = input;
+      requireThat(fromCheckpointId === undefined || !!forkTo, 'invalid', 'Name the new notebook with forkTo.');
+      if (forkTo !== undefined) {
+        requireThat(new RegExp(notebookPattern).test(forkTo) && forkTo !== input.notebook &&
+          !input.discard && !!input.changeId, 'invalid', 'A fork needs a different notebook identity and a changeId.');
+      }
       if (input.discard) {
-        const prev = this.checkpointOf(input.language, input.notebook);
+        const chosen = input.place ?? (await this.placeState()).use[input.language] ?? 'local';
+        const prev = this.checkpointOf(input.language, input.notebook, chosen);
         if (prev) {
+          await this.checkpointPath(prev, 'remove', prev.place ? await this.placeOf(chosen) : null);
           this.checkpoints = this.checkpoints.filter(c => c !== prev);
-          const scopeDir = path.join(await this.folder(), 'checkpoints', scopeKey(input.language, input.notebook));
-          await fs.rm(path.join(scopeDir, prev.checkpointId), { recursive: true, force: true }).catch(() => {});
           await this.save();
           this.options.onChange?.();
         }
@@ -2066,19 +2157,51 @@ export class KernelHost {
       if (input.changeId) {
         const known = this.checkpoints.find(c => c.by === by && c.changeId === input.changeId);
         if (known) {
-          requireThat(known.language === input.language && (known.notebook ?? null) === (input.notebook ?? null), 'conflict', 'This change identity already names a different checkpoint.');
+          requireThat(known.language === input.language && known.notebook === (forkTo ?? input.notebook) &&
+            (input.place === undefined || (known.place?.placeId ?? 'local') === input.place) &&
+            known.purpose === (input.purpose?.trim().slice(0, 200) || null) &&
+            (forkTo ? known.forkedFrom?.notebook === (input.notebook ?? null) && known.forkedFrom.checkpointId === fromCheckpointId : !known.forkedFrom), 'conflict', 'This change identity already names a different checkpoint.');
           return { checkpoint: structuredClone(known) };
+        }
+      }
+      if (forkTo) {
+        const used = (c: { notebook?: string; language: Language }) => c.notebook === forkTo && c.language === input.language;
+        requireThat(!this.live.has(slot(input.language, forkTo)) && !this.checkpoints.some(used) &&
+          !this.sessions!.some(used) && !this.cells.some(used), 'conflict', 'Fork into an unused notebook. The destination already has work.');
+        if (fromCheckpointId) {
+          const source = this.checkpoints.find(c => c.checkpointId === fromCheckpointId);
+          requireThat(source && source.language === input.language && source.notebook === input.notebook &&
+            (!input.place || input.place === (source.place?.placeId ?? 'local')), 'conflict', 'The source checkpoint changed. Read it again.');
+          const place = source.place ? await this.placeOf(source.place.placeId) : null;
+          const copy: CheckpointRecord = { ...structuredClone(source), by, changeId: input.changeId!, notebook: forkTo,
+            checkpointId: id('ckpt-'), createdAt: now(), purpose: input.purpose?.trim().slice(0, 200) || null,
+            autoRestore: true, forkedFrom: { notebook: source.notebook ?? null, checkpointId: source.checkpointId } };
+          const from = await this.checkpointPath(source, 'read', place);
+          const to = await this.checkpointPath(copy, 'prepare', place);
+          try {
+            await copyCheckpoint(from, to, place ? { place, transport: this.transport(place) } : null,
+              this.limits.checkpointManualTimeoutMs, this.limits.checkpointManualBytes);
+          } catch (e) {
+            await this.checkpointPath(copy, 'remove', place).catch(() => {});
+            throw e;
+          }
+          this.checkpoints.push(copy);
+          await this.save();
+          this.options.onChange?.();
+          return { checkpoint: structuredClone(copy) };
         }
       }
       const which = sessionName(input.language, input.notebook);
       const live = this.live.get(slot(input.language, input.notebook));
       requireThat(live && !live.stopping && live.record.state !== 'ended', 'condition', `There is no live ${which} to checkpoint.`);
-      requireThat(!live.place, 'condition', `Checkpoints on remote servers are not yet supported; save results to files in ${live.place?.folder ?? 'the server folder'}.`);
+      requireThat(!input.place || input.place === (live.place?.placeId ?? 'local'), 'conflict', 'The selected place differs from the running session.');
+      requireThat(!live.remoteShim?.detached, 'unavailable', 'Reconnect the remote session before saving a checkpoint.');
       requireThat(live.record.state === 'idle' && !live.current && !live.queue.length, 'conflict', `Wait for the running cell in the ${which} to finish before saving a checkpoint.`);
-      const saved = await live.lookups.then(() => this.captureCheckpoint(live, {
-        by, purpose: input.purpose?.trim().slice(0, 200) || null, changeId: input.changeId ?? null, auto: false,
+      const saving = live.lookups.then(() => this.captureCheckpoint(live, {
+        by, forkTo, purpose: input.purpose?.trim().slice(0, 200) || null, changeId: input.changeId ?? null, auto: false,
       }));
-      live.lookups = Promise.resolve();
+      live.lookups = saving.then(() => {}, () => {});
+      const saved = await saving;
       return { checkpoint: saved ? structuredClone(saved) : null };
     });
   }
@@ -2092,9 +2215,9 @@ export class KernelHost {
     requireThat(input.notebook === undefined || new RegExp(notebookPattern).test(input.notebook), 'invalid', 'Name the notebook by the identity its cells carry.');
     const stopping = this.live.get(slot(input.language, input.notebook));
     if (stopping?.stopping) await stopping.ended;
-    const waitRestore = input.restore === true || (input.restore !== false && !!this.checkpointOf(input.language, input.notebook)?.autoRestore);
     const live = await this.exclusive(() => this.ensure(input.language, by, input.place, undefined, input.notebook, input.restore));
-    if (waitRestore && live.record.state === 'starting') await live.readySettled;
+    if (live.record.state === 'starting' && (input.restore === true || (input.restore !== false &&
+        this.checkpointOf(input.language, input.notebook, live.place?.placeId)?.autoRestore))) await live.readySettled;
     return { session: structuredClone(live.record) };
   }
 
@@ -2110,16 +2233,10 @@ export class KernelHost {
     if (!live) return { session: structuredClone(record) };
     if (!live.stopping) {
       if (options.save === false) {
-        const prev = this.checkpointOf(record.language, record.notebook);
+        const prev = this.checkpointOf(record.language, record.notebook, record.place?.placeId);
         if (prev && prev.autoRestore) { prev.autoRestore = false; await this.save(); }
-      } else if (!live.place && live.record.state === 'idle' && !live.current && !live.queue.length) {
-        if (live.record.variables.length > 0 || live.record.variablesOmitted > 0) {
-          await live.lookups.then(() => this.captureCheckpoint(live, { by, purpose: null, changeId: null, auto: true })).catch(() => null);
-          live.lookups = Promise.resolve();
-        } else {
-          const prev = this.checkpointOf(record.language, record.notebook);
-          if (prev && prev.autoRestore) { prev.autoRestore = false; await this.save(); }
-        }
+      } else if (!live.remoteShim?.detached && live.record.state === 'idle' && !live.current && !live.queue.length) {
+        await this.autoCheckpoint(live, by);
       }
       live.stopping = true; live.record.stop = { by, at: now() };
       this.stopSupervisor(live);
@@ -2132,7 +2249,7 @@ export class KernelHost {
 
   // Reading a value never starts a session and never waits for a cell. While a cell runs, a
   // session that keeps a fork of itself is read there, as it was when the cell started
-  // (runningCell names the cell); any other session answers busy while a cell runs or waits.
+  // (runningCell names the cell). Other sessions may serve an explicitly requested, dated preview.
   // Readings of one session go one at a time, and a cell queued meanwhile starts when a reading
   // of the session itself ends. The value is read as the session holds it now.
   async inspect(input: InspectInput, tries = 0): Promise<{ state: string; sessionId: string | null; afterCell: number; runningCell: number | null; readAt: string; problem: string | null; object: unknown }> {
@@ -2143,18 +2260,37 @@ export class KernelHost {
     if (!live || live.stopping || live.record.state === 'ended') return answer('none', { problem: `There is no live ${sessionName(input.language, input.notebook)}.` });
     if (live.remoteShim?.detached) return answer('busy', { problem: live.record.problem ?? 'Reconnecting to the remote session.' });
     const cell = live.current;
+    const page = JSON.stringify(this.question(input));
     if (cell && live.forks && tries < 3) {
       const reading = live.lookups.then(() => live.current === cell ? this.askFork(live, cell, input) : null).catch(() => null);
       live.lookups = reading;
       const got = await reading;
       // The cell ended meanwhile: the session itself is read, or the next cell's fork.
       if (!got) return this.inspect(input, tries + 1);
-      return got.state === 'busy' ? answer('busy', { ...got, runningCell: cell.number }) : { ...answer(got.state, got), afterCell: cell.number - 1, runningCell: cell.number };
+      if (got.state !== 'busy' || !input.snapshot) return got.state === 'busy' ? answer('busy', { ...got, runningCell: cell.number }) : { ...answer(got.state, got), afterCell: cell.number - 1, runningCell: cell.number };
     }
     const busy = () => live.record.state === 'starting' ? 'The session is starting.' : live.current ? `Cell ${live.current.number} is running in the session; the value can be read when it ends.` : live.queue.length ? 'A cell is queued in the session; the value can be read when it ends.' : null;
+    if (cell && input.snapshot && live.record.variablesAt) {
+      const afterCell = cell.number - 1, readAt = live.record.variablesAt;
+      const show = (object: unknown, detail: string) => ({ ...answer('shown', { object, runningCell: cell.number,
+        problem: 'Cell ' + cell.number + ' is running. ' + detail + ' after cell ' + afterCell + '.' }), readAt, afterCell });
+      const cached = live.previews?.get(page);
+      if (cached) return show(JSON.parse(cached.toString()), 'Cached preview');
+      const v = live.record.variables.find(v => v.name === input.name);
+      if (v && !input.path?.length && !input.offset && !input.sort) {
+        const drawing = input.picture && live.drawings?.get(v.name);
+        const png = drawing && drawing.number === afterCell && await this.plot(drawing.cellId, drawing.plot).catch(() => null);
+        const picture = png && Buffer.byteLength(png.data, 'base64') <= this.limits.inspectPictureBytes ?
+          { data: png.data, width: png.width, height: png.height } : undefined;
+        return show({ name: v.name, expression: v.name, trail: [], kind: 'other', type: v.type, size: v.size,
+          bytes: v.bytes, facts: [{ label: 'Summary', value: v.summary }], ...(picture ? { picture } : {}) },
+          picture ? 'Saved drawing and summary' : 'Summary only');
+      }
+    }
     if (busy()) return answer('busy', { problem: busy(), runningCell: live.current?.number ?? null });
     const cacheKey = `${live.record.sessionId}:${live.record.cells}:${input.name}:${JSON.stringify(input.path ?? [])}`;
     const cachedFigure = live.inspectedFigures?.get(cacheKey);
+    const version = live.record.variablesAt;
     const reading = live.lookups.then(() => {
       if (busy() || live.stopping || live.record.state === 'ended') return answer(live.record.state === 'ended' ? 'ended' : 'busy', { problem: busy() ?? 'The session ended.', runningCell: live.current?.number ?? null });
       return new Promise<ReturnType<typeof answer>>(resolve => {
@@ -2180,7 +2316,21 @@ export class KernelHost {
       });
     });
     live.lookups = reading.catch(() => {});
-    return reading;
+    const result = await reading;
+    if (result.state === 'shown' && result.object && version === live.record.variablesAt) {
+      const bytes = Buffer.from(JSON.stringify(result.object));
+      if (bytes.length <= this.limits.inspectSnapshotBytes) {
+        const pages = live.previews ??= new Map<string, Buffer>();
+        pages.delete(page);
+        pages.set(page, bytes);
+        let total = [...pages.values()].reduce((sum, buf) => sum + buf.length, 0);
+        for (const [key, buf] of pages) {
+          if (total <= this.limits.inspectSnapshotBytes) break;
+          pages.delete(key); total -= buf.length;
+        }
+      }
+    }
+    return result;
   }
   // The names that may follow a line being typed, asked of the live session between cells. It
   // starts no session and waits for no cell: while one runs or waits the answer is busy. The
@@ -2377,11 +2527,15 @@ export class KernelHost {
         const p = input.place, known = state.places.find(x => x.placeId === p.placeId), setup = (p.setup ?? '').replace(/\r\n?/g, '\n').trim();
         const via = managed ? 'serverctl' : 'ssh', destination = managed ?? p.destination;
         requireThat(known || state.places.length < this.limits.maxPlaces, 'limit', `At most ${this.limits.maxPlaces} places are named. Remove one first.`, { limit: 'maxPlaces', maximum: this.limits.maxPlaces });
+        const bound = this.checkpoints.find(c => c.place?.placeId === p.placeId);
+        requireThat(!bound || (bound.via === via && bound.place?.destination === destination && bound.place.folder === p.folder),
+          'conflict', 'Discard the saved checkpoints at this place before changing its server or folder.');
         const same = known && known.via === via && known.destination === destination && known.folder === p.folder && known.setup === setup;
         const next: Place = { placeId: p.placeId, label: p.label?.trim() || p.placeId, via, destination, folder: p.folder, setup, by, at: now(), check: same ? known.check : null };
         state.places = known ? state.places.map(x => x === known ? next : x) : [...state.places, next];
       }
       if (input.remove) {
+        requireThat(!this.checkpoints.some(c => c.place?.placeId === input.remove), 'conflict', 'Discard the saved checkpoints at this place before removing it.');
         requireThat(![...this.live.values()].some(l => l.place?.placeId === input.remove), 'conflict', 'A live session runs there. Stop it before removing the place.');
         state.places = state.places.filter(p => p.placeId !== input.remove);
         for (const language of Object.keys(state.use) as Language[]) if (state.use[language] === input.remove) state.use[language] = 'local';
@@ -2462,12 +2616,12 @@ export class KernelHost {
 
   // Identical rendered bytes may have different row bindings. Keep the latest
   // occurrence per path, loading another record only when the caller names it.
-  async savedFigure(sha256: string) {
+  async savedFigure(sha256: string, page = 1) {
     await this.load();
     let problem: string | undefined;
     const matches = new Map<string, { cell: CellRecord; saved: SavedFigure }>();
     for (const cell of [...this.cells].reverse()) for (const saved of [...(cell.saved ?? [])].reverse()) {
-      if (saved.sha256 === sha256 && !matches.has(saved.path)) matches.set(saved.path, { cell, saved });
+      if (saved.sha256 === sha256 && (saved.page ?? 1) === page && !matches.has(saved.path)) matches.set(saved.path, { cell, saved });
     }
     const read = async (filePath: string) => {
       const match = matches.get(filePath);
@@ -2482,6 +2636,7 @@ export class KernelHost {
     const newest = matches.keys().next().value;
     if (matches.size > 1) return { byPath: read };
     if (newest !== undefined) return read(newest);
+    requireThat(page === 1, 'not_found', 'No figure record is kept for this page.');
     // Also resolve plot variables described during kernel.inspect (cached under inspected-*.figure.json)
     // so Variables -> ObjectView supports interactive hover, brushing, Table linking and Agent selection.
     const inspectedList = await readJson<InspectedFigureEntry[]>(path.join(await this.folder(), 'inspected-figures.json'), []);
@@ -2563,9 +2718,8 @@ export class KernelHost {
     }
     if (!detach && options.save) {
       for (const live of toStop) {
-        if (!live.place && !live.stopping && !live.processExited && live.record.state === 'idle' && !live.current && !live.queue.length && (live.record.variables.length > 0 || live.record.variablesOmitted > 0)) {
-          await live.lookups.then(() => this.captureCheckpoint(live, { by: 'operator', purpose: null, changeId: null, auto: true })).catch(() => null);
-          live.lookups = Promise.resolve();
+        if (!live.remoteShim?.detached && !live.stopping && !live.processExited && live.record.state === 'idle' && !live.current && !live.queue.length) {
+          await this.autoCheckpoint(live, 'operator');
         }
       }
     }
@@ -2603,7 +2757,7 @@ export class KernelHost {
     for (const live of toStop) {
       live.looking?.done({ state: 'ended', problem: 'Rho closed while the value was read.' });
       if (live.forks) void fs.rm(live.forks, { recursive: true, force: true }).catch(() => {});
-      const saved = this.checkpointOf(live.record.language, live.record.notebook);
+      const saved = this.checkpointOf(live.record.language, live.record.notebook, live.place?.placeId);
       Object.assign(live.record, { state: 'ended', endedAt: now(), ending: 'rho-closed', variables: [], variablesOmitted: 0,
         ...(saved && saved.autoRestore ? { problem: 'Rho closed; its saved checkpoint can be restored.' } : {}) });
       if (live.current) { Object.assign(live.current, { state: 'unknown', endedAt: now(), problem: 'Rho closed while this cell ran.' }); this.upsertReceipt(live.current); }

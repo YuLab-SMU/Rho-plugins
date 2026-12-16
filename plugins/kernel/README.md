@@ -92,15 +92,21 @@ children (`parallel::mcparallel(detached = TRUE)`); the random number stream is 
 it was. It ends with the cell, with an interrupt's cell, and with the session. A
 reading of it that takes too long interrupts the copy alone, never the cell. The copy
 draws a picture with Cairo only: R's own PNG device on macOS ends a forked process, so
-an R without Cairo says the drawing shows when the cell ends. A session on Windows or
-on a server, a Python session, a cell that is still waiting, and a session too large
-to copy (below) answer `busy` with the reason until the cell ends. Windows cannot fork
-a process: R there has no `parallel::mcparallel`, and refuses `mc.cores` above 1. The
-other ways were not taken, since none reads the session as it was: writing the session's
-values out when each cell starts costs every cell time with the session's size and
-cannot carry values that hold a connection or a pointer; the session itself answers
-nothing until its cell ends, and a reading taken from it mid-cell would show values the
-cell is changing; a snapshot of the process's memory cannot run R. Measured on a Mac
+an R without Cairo says the drawing shows when the cell ends. Windows, Python and remote
+sessions have no live memory fork. Set `snapshot: true` on `kernel.inspect` to
+accept a dated preview from the preceding completed cell. Variables and Object
+request this mode. An identical earlier inspection can supply its page. Otherwise
+a top-level name can supply its summary and, with `picture: true`, its last
+identified matplotlib or ggplot drawing from that cell. The reply includes
+`runningCell`, `afterCell`, `readAt` and the source of the preview in `problem`.
+A new name, an uncached nested part or a page that cannot be answered still
+returns `busy`. The runner never evaluates a new expression during that cell.
+The per-session `inspectSnapshotBytes` budget defaults to 4 MiB of serialized
+pages. Older entries go first, oversized entries are skipped and the next
+completed cell clears the cache. Drawings reuse the retained PNG within
+`inspectPictureBytes`.
+
+Measured on a Mac
 with R 4.5.2, the copy adds about 10 ms to a cell (2 ms of it the fork in a small
 session, 9 ms beside a 4 GB matrix), and a reading of it takes 30 to 130 ms.
 
@@ -178,7 +184,7 @@ kept in `~/.cache/rho/kernel/` under its digest; nothing else is installed. Its 
 come on ssh's standard output and what the code prints on its standard error, so a
 server session's printed standard output and error are one stream. Plots are drawn in
 the session's temporary folder there and sent with their answers. Interrupt and stop
-signal the session's process group on the server through the shared connection. When
+signal the session's process group on the server through the shared connection. Without supervision, when
 the connection is lost (ssh ends with 255), the session ends as `disconnected`: the
 running cell is `unknown` and its process on the server was not seen to end; nothing
 is run again. Through serverctl, a session lasts at most serverctl's limit for one
@@ -242,7 +248,30 @@ through a transport disconnect or service restart, subject to `idleDetachMs` and
 the server's own limits. Service startup reconciles leases in
 `.rho/plugins/kernel/remote-leases/`. A cold read reports unverified status without
 connecting. A remote cell's `placeId` scopes its relative paths to that place.
-Remote sessions still have no disk checkpoint recovery.
+An idle SSH or serverctl session can save a checkpoint even when the original
+process will end. The payload remains under `~/.cache/rho/checkpoints/` on that
+host, scoped by a digest of the local project root, notebook, language and a new
+checkpoint ID. The local record holds the place, transport, destination, configured
+folder and manifest. Select the original place to restore. Moving the project
+changes that remote lookup. A missing payload blocks queued code. A failed
+automatic save leaves an older checkpoint available for explicit recovery only.
+A workspace restore deactivates remote checkpoints and leaves their bytes on the
+remote host. Use `kernel.checkpoint` with `place` and `discard: true` to remove one.
+
+**Fork in Sessions** seeds a new notebook from one language's idle state or
+a saved checkpoint. For example, send
+`{"language":"python","notebook":"source","forkTo":"trial","changeId":"branch-1"}`
+to `kernel.checkpoint`. Omit `notebook` for the project session. Add
+`fromCheckpointId` to copy that exact saved state, even after stopping. The
+target must be unused for that language. The first start or cell in `trial` at
+the same place loads the independent copy. Review `skipped` for omitted values.
+History stays in the source notebook. Both notebooks still use the same project
+files. No cell runs during a fork.
+
+An application may supply `remoteExtensions` to ship selected figure describers
+in the runner. The server needs the plotting packages. Inline plot records are
+returned with the PNG up to `maxFigureBytes`. An oversized record leaves the
+picture and an explanation. Server files remain in their own place.
 
 The kernel keeps detailed run receipts up to `maxReceipts` (4,096 by default, at
 least `maxCells`) and compact identities for up to `maxRetiredRequests` (65,536)

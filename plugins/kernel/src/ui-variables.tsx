@@ -81,7 +81,7 @@ export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, 
 
   async function startSession(language: Language, restore: boolean) {
     setActing(restore ? 'restore' : 'clean'); setActProblem('');
-    try { await call(client, 'kernel.start', { projectId, language, ...(notebook ? { notebook } : {}), restore }); void again(); }
+    try { await call(client, 'kernel.start', { projectId, language, ...(notebook ? { notebook } : {}), ...(checkpoint ? { place: checkpoint.place?.placeId ?? 'local' } : {}), restore }); void again(); }
     catch (error) { setActProblem(error instanceof Error ? error.message : 'The session could not be started.'); }
     finally { setActing(''); }
   }
@@ -121,7 +121,7 @@ export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, 
     : coldSaved && shown ? `${languageName[shown]} · saved checkpoint` : '';
   const stateKind = session ? session.state : coldSaved ? 'saved' : 'off';
   const relationSessionId = session ? session.sessionId : coldSaved?.sessionId;
-  const canSaveNow = !!session && session.state === 'idle' && !session.place && (all.length + omittedCount) > 0;
+  const canSaveNow = !!session && session.state === 'idle' && (all.length + omittedCount) > 0;
   const toggleRow = (name: string) => setOpen(open.includes(name) ? open.filter(n => n !== name) : [...open, name]);
 
   const headControls = <><div className="nb-env-lead" data-toolbar-lead="">
@@ -242,7 +242,7 @@ function Detail({ client, projectId, cursor, language, notebook, variable, kind,
   useEffect(() => {
     if (!looks) return;
     let live = true;
-    call(client, 'kernel.inspect', { projectId, language, ...(notebook ? { notebook } : {}), name: variable.name, limit: kind === 'data' ? variablesPaneLimits.values : variablesPaneLimits.parts }).then(answer => { if (live) { setReading(answer); setProblem(''); } },
+    call(client, 'kernel.inspect', { projectId, snapshot: true, language, ...(notebook ? { notebook } : {}), name: variable.name, limit: kind === 'data' ? variablesPaneLimits.values : variablesPaneLimits.parts }).then(answer => { if (live) { setReading(answer); setProblem(''); } },
       error => { if (live) setProblem(error instanceof Error ? error.message : 'The value could not be read.'); });
     return () => { live = false; };
   }, [variable.name, variable.summary, variable.size, cursor]);

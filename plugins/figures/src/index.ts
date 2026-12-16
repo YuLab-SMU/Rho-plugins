@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicJson, confined, digest, now, readJson, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
+import { mappedFigure } from './figure-map.js';
 import { operationContracts } from './operations.js';
 import { operationPresentation, presentation, skillPresentation } from './presentation.js';
 import { figureSummary, markName, markRow, matchMarks, parseMark, parseRecord, type MarkRef, type Where } from './record.js';
@@ -30,11 +31,11 @@ type SavedRecord = { cell: FigureCell; output: unknown; bytes: Uint8Array };
 // Multiple files can have the same pixels but different provenance.
 export interface FigureSourcePort {
   record(cellId: string, plot: number): Promise<{ cell: FigureCell; output: unknown; bytes: Uint8Array }>;
-  saved?(sha256: string): Promise<SavedRecord | { byPath(path: string): Promise<SavedRecord> }>;
+  saved?(sha256: string, page?: number): Promise<SavedRecord | { byPath(path: string): Promise<SavedRecord> }>;
 }
 // A figure is named by the cell and plot that drew it, or by the project file it was saved as: its
 // path (the file as it is now) or the SHA-256 of the bytes a page shows.
-export type FigureRef = { cellId?: string; plot?: number; path?: string; sha256?: string };
+export type FigureRef = { page?: number; cellId?: string; plot?: number; path?: string; sha256?: string };
 const sha256Pattern = /^[a-f0-9]{64}$/;
 async function fileDigest(file: string) {
   const hash = createHash('sha256');
@@ -47,11 +48,11 @@ async function fileDigest(file: string) {
 // are kept and older ones are removed. A read returns at most maxRows rows (defaultRows unless
 // asked) and names at most matchMarks of the marks a condition matched, saying how many there
 // were in all.
-export const figureLimits = { maxSelectionMarks: 5000, maxNoteChars: 500, keptSelections: 32, maxRows: 500, defaultRows: 50, matchMarks: 5000 };
+export const figureLimits = { mapBytes: 4 * 1024 * 1024, imageBytes: 8 * 1024 * 1024, mapMarks: 50000, mapColumns: 64, maxSelectionMarks: 5000, maxNoteChars: 500, keptSelections: 32, maxRows: 500, defaultRows: 50, matchMarks: 5000 };
 export type FigureLimits = typeof figureLimits;
 // A selection names its figure as the figure is named: a cell's plot, or a saved file's path and
 // SHA-256 with the cell that saved it.
-export interface Selection { selectionId: string; cellId: string; plot?: number; path?: string; sha256?: string; digest: string; by: string; at: string; changeId: string; note: string; count: number; layers: Array<{ layer: number; geom: string; marks: number }>; marks: string[] }
+export interface Selection { selectionId: string; page?: number; cellId?: string; plot?: number; path?: string; sha256?: string; digest: string; by: string; at: string; changeId: string; note: string; count: number; layers: Array<{ layer: number; geom: string; marks: number }>; marks: string[] }
 
 export class Figures {
   private limits: FigureLimits;
@@ -61,12 +62,11 @@ export class Figures {
   // The record a reference names, with the name its selections are kept under.
   private async resolve(ref: FigureRef) {
     if (ref.cellId !== undefined || ref.plot !== undefined) {
-      requireThat(typeof ref.cellId === 'string' && Number.isInteger(ref.plot) && ref.path === undefined && ref.sha256 === undefined, 'invalid', 'Name a figure by cellId and plot, or by path or sha256 of a saved file.');
+      requireThat(typeof ref.cellId === 'string' && Number.isInteger(ref.plot) && ref.page === undefined && ref.path === undefined && ref.sha256 === undefined, 'invalid', 'Name a figure by cellId and plot, or by path or sha256 of a saved file.');
       const found = await this.port.record(ref.cellId!, ref.plot!);
       return { ...found, id: { cellId: ref.cellId!, plot: ref.plot! }, key: `${ref.cellId}-${ref.plot}`, parts: [ref.cellId!, String(ref.plot)] };
     }
     requireThat(ref.path !== undefined || ref.sha256 !== undefined, 'invalid', 'Name a figure by cellId and plot, or by path or sha256 of a saved file.');
-    requireThat(this.port.saved, 'not_found', 'Figures saved to files are not kept here.');
     let sha256 = ref.sha256;
     if (sha256 === undefined) {
       const file = await confined(this.root, ref.path!);
@@ -75,11 +75,26 @@ export class Figures {
       sha256 = await fileDigest(file);
     }
     requireThat(sha256Pattern.test(sha256), 'invalid', 'sha256 is the hex SHA-256 of the file\'s bytes.');
-    const candidate = await this.port.saved(sha256);
+    const page = ref.page ?? 1;
+    requireThat(Number.isSafeInteger(page) && page > 0, 'invalid', 'Choose a positive page number.');
+    let candidate;
+    try {
+      requireThat(this.port.saved, 'not_found', 'Figures saved to files are not kept here.');
+      candidate = await this.port.saved(sha256, page);
+    } catch (error: any) {
+      if (error?.kind !== 'not_found' || !ref.path || page !== 1) throw error;
+      const bytes = await mappedFigure(this.root, ref.path, sha256, this.limits);
+      if (!bytes) throw error;
+      const id = { path: ref.path, sha256, cellId: undefined };
+      return { bytes, cell: null, output: { path: ref.path, sha256, origin: 'external' }, id,
+        key: 'map-' + digest(ref.path + ':' + sha256).slice(0, 32), parts: ['map', ref.path, sha256] };
+    }
     requireThat(!('byPath' in candidate) || ref.path, 'conflict', 'Several saved figures have these bytes. Name the original path to identify the data.');
     const found = 'byPath' in candidate ? await candidate.byPath(ref.path!) : candidate;
-    const saved = found.output as { path?: string };
-    return { ...found, id: { path: ref.path ?? saved.path ?? '', sha256, cellId: found.cell.cellId }, key: `file-${sha256.slice(0, 32)}`, parts: ['file', sha256] };
+    const saved = found.output as { path?: string; page?: number };
+    requireThat((saved.page ?? 1) === page, 'not_found', 'No figure is kept for that page.');
+    const suffix = saved.page ? '-p' + page : '';
+    return { ...found, id: { path: ref.path ?? saved.path ?? '', sha256, ...(saved.page ? { page } : {}), cellId: found.cell.cellId }, key: `file-${sha256.slice(0, 32)}${suffix}`, parts: ['file', sha256 + suffix] };
   }
 
   private async selections(key: string) {
@@ -93,16 +108,19 @@ export class Figures {
     const { cell, output, bytes, id, key } = await this.resolve(input);
     const record = parseRecord(bytes), figureDigest = digest(bytes);
     const kept = await this.selections(key);
-    const selections = kept.filter(s => s.digest === figureDigest && s.cellId === cell.cellId);
+    const selections = kept.filter(s => s.digest === figureDigest && s.cellId === cell?.cellId);
     if (input.selection && kept.some(s => s.selectionId === input.selection)) {
       requireThat(selections.some(s => s.selectionId === input.selection), 'conflict',
         'This selection belongs to a different figure record. Open the original source to inspect it.');
     }
     const view = input.form === 'view';
-    if (input.form === 'selections') return { figure: { ...id, digest: figureDigest }, selections };
+    if (input.form === 'selections') {
+      const pages = (output as { pages?: number } | null)?.pages;
+      return { figure: { ...id, digest: figureDigest, ...(pages ? { pages } : {}) }, selections };
+    }
     const integrity = auditFigureIntegrity(record);
     const result: Record<string, unknown> = {
-      figure: { ...id, digest: figureDigest, cell: { number: cell.number, by: cell.by, purpose: cell.purpose, language: cell.language, endedAt: cell.endedAt, code: view ? undefined : cell.code }, output },
+      figure: { ...id, digest: figureDigest, ...(cell ? { cell: { number: cell.number, by: cell.by, purpose: cell.purpose, language: cell.language, endedAt: cell.endedAt, code: view ? undefined : cell.code } } : {}), output },
       selections: selections.map(s => view ? s : { ...s, marks: undefined }),
       ...(view ? { record } : { summary: figureSummary(record) }),
       ...(integrity.issues.length > 0 ? { integrity } : {}),
@@ -166,8 +184,8 @@ export class Figures {
   async brief(ref: FigureRef, selectionId: string, rows: number) {
     const read = await this.read({ ...ref, selection: selectionId, limit: rows });
     const selection = (read.selections as Selection[]).find(s => s.selectionId === selectionId)!;
-    const figure = read.figure as { cellId: string; plot?: number; path?: string; sha256?: string; cell: { number: number; purpose: string | null } };
-    return { cellId: figure.cellId, ...(figure.plot !== undefined ? { plot: figure.plot } : { path: figure.path, sha256: figure.sha256 }), cell: figure.cell.number, purpose: figure.cell.purpose, selectionId, count: selection.count, note: selection.note, layers: selection.layers,
+    const figure = read.figure as { cellId?: string; page?: number; plot?: number; path?: string; sha256?: string; cell?: { number: number; purpose: string | null } };
+    return { cellId: figure.cellId, ...(figure.plot !== undefined ? { plot: figure.plot } : { path: figure.path, sha256: figure.sha256, page: figure.page }), cell: figure.cell?.number, purpose: figure.cell?.purpose, selectionId, count: selection.count, note: selection.note, layers: selection.layers,
       rows: (read.rows as ReturnType<typeof markRow>[]).map(r => r && ({ mark: r.mark, geom: r.geom, ...(Object.keys(r.facets).length ? { facets: r.facets } : {}), ...(r.values ? { values: r.values } : { built: r.built }) })) };
   }
 }
