@@ -74,6 +74,7 @@ function ProjectReview({
       ready: false
     }),
     [anchor, setAnchor] = useState<any>(null),
+    [resultQuery, setResultQuery] = useState(''),
     [compose, setCompose] = useState(false),
     [opening, setOpening] = useState(false);
   const [target, setTarget] = useState(
@@ -172,9 +173,13 @@ function ProjectReview({
       byName.delete(key);
       byName.set(key, { resource: r, digests: (seen?.digests ?? new Set<string>()).add(r.version) });
     }
-    return [...byName.values()].reverse().slice(0, reviewLimits.results)
+    return [...byName.values()].reverse()
       .map(({ resource, digests }) => ({ resource, earlier: digests.size - 1 }));
   })();
+  const term = resultQuery.trim().toLowerCase();
+  const matches = term ? latest.filter(({ resource: r }) =>
+    [name(r), r.kind, r.version].some(value => value?.toLowerCase().includes(term))
+  ) : latest;
   const subject: Ref | undefined = compose ? anchor?.resource : undefined;
   const selected = (r: Ref) => subject?.id === r.id && subject.version === r.version;
   const versions = resources.slice(-reviewLimits.versions);
@@ -414,6 +419,7 @@ function ProjectReview({
           </ul>
         </section>
       )}
+      <div className="review-compose">
       {(showResults || !canAsk) && <section className="review-results" aria-label="Kept results">
         {!canAsk ? (
           <p role="status">
@@ -424,23 +430,36 @@ function ProjectReview({
           <>
             <h2>{compose ? 'Result for this question' : 'Ask about a result'}</h2>
             {latest.length ? (
+              <>
+              <div className="review-search">
+                <input type="search" aria-label="Find a result" placeholder="Search by path, type or latest version"
+                  value={resultQuery} onChange={event => setResultQuery(event.target.value)} />
+                <small role="status">{matches.length === 0 ? 'No matches' :
+                  matches.length > reviewLimits.results ? 'Latest ' + reviewLimits.results + ' of ' + matches.length :
+                  matches.length + (matches.length === 1 ? ' result' : ' results')}</small>
+              </div>
               <ul>
-                {latest.map(({ resource: r, earlier }) => (
+                {matches.slice(0, reviewLimits.results).map(({ resource: r, earlier }) => (
                   <li key={r.id + r.version}>
                     <button className="review-result"
                       aria-pressed={selected(r)}
                       disabled={opening || busy || !!pending}
                       onClick={() => void newQuestion(r)}
                     >
-                      <strong title={name(r)}>{name(r).split('/').at(-1)}</strong>
+                      <span className="review-path">
+                        <strong>{name(r).split('/').at(-1)}</strong>
+                        {name(r).includes('/') && <small>{name(r).slice(0, name(r).lastIndexOf('/'))}</small>}
+                      </span>
                       <small>
                         {selected(r) && 'Selected · '}{r.kind}
                         {earlier ? ' · ' + earlier + (earlier === 1 ? ' earlier version' : ' earlier versions') : ''}
                       </small>
+                      <code title={r.version}>{r.version.slice(0, 8)}</code>
                     </button>
                   </li>
                 ))}
               </ul>
+              </>
             ) : (
               emptyResults ?? <p>No version is available for review yet. A question needs a saved result and its exact version.</p>
             )}
@@ -472,7 +491,7 @@ function ProjectReview({
         )}
       </section>}
       {compose && (
-        <section>
+        <section className="review-writing">
           <h2>Your question</h2>
           {subject && (
             <p className="review-subject" role="status">
@@ -494,6 +513,7 @@ function ProjectReview({
           <button disabled={opening || busy || !!pending} onClick={() => { setPicking(false); setRetargeting(false); setCompose(false); setDraft(null); }}>Cancel</button>
         </section>
       )}
+      </div>
       {thread && !choosing && (
         <div className="review-body">
           <article className="review-question">

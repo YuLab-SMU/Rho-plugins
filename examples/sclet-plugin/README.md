@@ -14,7 +14,7 @@ rho plugin check /absolute/Rho-plugins/examples/sclet-plugin
 
 Or install a public Git revision using
 `git+https://github.com/YuLab-SMU/Rho-plugins.git#COMMIT:examples/sclet-plugin`.
-This source package is version 0.1.0; it has not been published to npm. The
+This source package is version 0.1.1; it has not been published to npm. The
 [Rho guide](https://github.com/YuLab-SMU/Rho/blob/main/docs/THIRD-PARTY-PLUGINS.md)
 explains installation, development, contribution and runtime boundaries.
 

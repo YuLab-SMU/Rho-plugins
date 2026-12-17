@@ -673,7 +673,7 @@ export class Annotations {
   }
 }
 const content = readSkillFile(new URL('../skills/annotations-workspace/SKILL.md', import.meta.url)).body;
-export const plugin = { entryVersion: '1.0', id: 'annotations', package: '@rho-workspace/plugin-annotations', version: '0.5.4', requires: ['documents'], capabilities: ['annotations'], presentation,
+export const plugin = { entryVersion: '1.0', id: 'annotations', package: '@rho-workspace/plugin-annotations', version: '0.5.5', requires: ['documents'], capabilities: ['annotations'], presentation,
   components: [{ id: 'rho.feedback', version: '0.2.0', owner: 'rho-plugins.annotations', bindings: { draft: 'document' }, propsSchema: feedbackComposerPropsSchema, ui: './ui', presentation: { displayName: 'Feedback', description: 'Asks about selected objects and follows original delivery and linked replies.', readOnly: false, runsCode: false } }],
   operations: Object.entries(inputs).map(([method, inputSchema]) => ({ method, presentation: method === 'annotation.decide' ? { displayName: 'Record decision', description: 'Records the person’s decision about exact result versions.', readOnly: false, runsCode: false } : operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, inputSchema, outputSchema: outputs[method as keyof typeof outputs], requires: ['documents'], effect: ['annotation.create', 'annotation.reply', 'annotation.update', 'annotation.delete', 'annotation.decide'].includes(method) ? 'metadata' as const : 'read' as const })),
   skills: [{
