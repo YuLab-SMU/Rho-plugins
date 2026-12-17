@@ -32,6 +32,14 @@ const chartStyles = `
 .rho-chart-btn:hover{background:var(--color-hover,#eef2ef)}
 .rho-chart-bar .rho-chart-btn{margin-left:auto}
 .rho-chart-alert{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;border-bottom:1px solid var(--color-divider,#edf0ee);background:color-mix(in srgb,var(--color-failed,#b13f38) 8%,var(--color-surface,#fff));color:var(--color-failed,#b13f38);font-size:12px}
+.rho-chart-values{max-height:38%;overflow:auto;border-top:1px solid var(--color-divider,#dadee0);padding:6px 12px 10px;font-size:13px;font-variant-numeric:tabular-nums}
+.rho-chart-values>div,.rho-chart-values button{width:100%;display:grid;align-items:center;grid-template-columns:1.2fr 1fr 1fr;gap:8px;text-align:right;padding:7px 8px;line-height:1.4;overflow-wrap:anywhere}
+.rho-chart-values>div{font-size:12px;color:var(--color-muted,#596560)}
+.rho-chart-values button{border:0;background:none;font-size:inherit;font-weight:480;color:inherit}
+.rho-chart-values button:disabled{opacity:1;cursor:default}
+.rho-chart-values button:not(:disabled):hover,.rho-chart-values button[aria-pressed=true],.rho-chart-values button[data-inspect]{background:var(--color-accent-soft,#e5f1e9);color:var(--color-accent-strong,#164e3c)}
+.rho-chart-values span:first-child{text-align:left;min-width:0}
+.rho-chart-values b{display:inline-grid;place-items:center;margin-right:8px;width:20px;height:20px;background:var(--color-accent-strong,#164e3c);color:var(--color-surface,#fff);font-size:11px;border-radius:50%}
 .rho-chart-stage{flex:1;min-height:0;position:relative}
 .rho-chart-pt:hover .rho-chart-dot{stroke:var(--color-ink,#202927);stroke-width:1.5}
 `;
@@ -42,7 +50,7 @@ function ensureChartStyles() {
   const s = document.createElement('style'); s.dataset.owner = 'rho-plugins.charts'; s.textContent = chartStyles; document.head.appendChild(s);
 }
 // Margins in pixels; the plot takes the rest of whatever space the view is given.
-const margin = { left: 56, right: 16, top: 12, bottom: 40 };
+const margin = { left: 56, right: 18, top: 18, bottom: 40 };
 const format = (value: number) => Math.abs(value) >= 1e4 || (value !== 0 && Math.abs(value) < 1e-2) ? value.toExponential(1) : String(Math.round(value * 100) / 100);
 function extent(values: number[]): [number, number] {
   const low = Math.min(...values), high = Math.max(...values);
@@ -55,6 +63,7 @@ export function ScatterView({ view, projectId, client, selectable = true, select
   const x = String(view.props.x ?? ''), y = String(view.props.y ?? '');
   const scope = selectionScope ?? { kind: 'shared' as const, id: view.id };
   const [plot, setPlot] = useState<Plot | null>(null), [failure, setFailure] = useState(''), [attempt, setAttempt] = useState(0);
+  const [inspected, inspect] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(() => new Set());
   const known = useRef<number | null>(null), queue = useRef<Promise<unknown>>(Promise.resolve());
   const frame = useRef<HTMLDivElement | null>(null), [size, setSize] = useState({ width: 640, height: 400 });
@@ -100,6 +109,14 @@ export function ScatterView({ view, projectId, client, selectable = true, select
   if (!resource) return <p style={{ padding: 14, fontSize: 12.5, color: 'var(--color-muted, #596560)' }}>This view has no table.</p>;
   const count = !plot ? 'Reading points…' : plot.downsampled ? `${plot.points.length.toLocaleString()} of ${plot.originalPoints.toLocaleString()} points (every ${Math.ceil(plot.originalPoints / plot.points.length)}th)` : `${plot.points.length.toLocaleString()} points`;
   const any = chosen.size > 0;
+  const numbered = placed && placed.complete.length > 0 && placed.complete.length <= 8;
+  const visibleRows = placed?.complete.filter(p => numbered || chosen.has(p.key)).slice(0, 8) ?? [];
+  const toggle = (key: string) => {
+    if (!selectable) return;
+    const next = new Set(chosen);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    publish(next);
+  };
   const barControls = <>
     <span className="rho-chart-meta" data-toolbar-lead="">
       <strong>{y}</strong><span>by</span><strong>{x}</strong><span>· {count}{placed?.missing ? ` · ${placed.missing} missing` : ''}</span>
@@ -131,16 +148,26 @@ export function ScatterView({ view, projectId, client, selectable = true, select
         <text x={(box.left + box.width - box.right) / 2} y={box.height - 6} textAnchor="middle" fontWeight={600} fill="var(--color-ink, #202927)">{x}</text>
         <text x={14} y={(box.top + box.height - box.bottom) / 2} textAnchor="middle" fontWeight={600} fill="var(--color-ink, #202927)" transform={`rotate(-90 14 ${(box.top + box.height - box.bottom) / 2})`}>{y}</text>
       </g>}
-      {placed.complete.map(p => {
+      {placed.complete.map((p, i) => {
         const on = chosen.has(p.key);
         return <g key={p.key} className="rho-chart-pt" data-entity={p.key} data-selected={on || undefined} style={{ cursor: selectable ? 'pointer' : 'default' }}
-          onClick={() => { if (!selectable) return; const next = new Set(chosen); if (on) next.delete(p.key); else next.add(p.key); publish(next); }}>
+          onMouseEnter={numbered ? () => inspect(p.key) : undefined} onMouseLeave={numbered ? () => inspect(null) : undefined} onClick={() => toggle(p.key)}>
           <title>{`${p.key}: ${x}=${format(p.x)}, ${y}=${format(p.y)}`}</title>
           <circle cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={9} fill="transparent" />
-          <circle className="rho-chart-dot" cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={on ? 5.5 : 3.5} fill={on ? 'var(--color-accent-strong, #164e3c)' : 'var(--color-accent, #1e6b52)'} fillOpacity={any && !on ? 0.25 : 0.8} stroke={on ? 'var(--color-surface, #fff)' : 'none'} strokeWidth={1.5} />
+          <circle className="rho-chart-dot" cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={numbered ? (on || inspected === p.key ? 13 : 10) : on ? 5.5 : 3.5} fill={on ? 'var(--color-accent-strong, #164e3c)' : 'var(--color-accent, #1e6b52)'} fillOpacity={numbered ? 1 : any && !on ? 0.25 : 0.8} stroke={on ? 'var(--color-surface, #fff)' : 'none'} strokeWidth={1.5} />
+          {numbered && <text pointerEvents="none" x={placed.sx(p.x)} y={placed.sy(p.y)} dy="0.35em" textAnchor="middle" fontSize="11" fontWeight="650" fill="var(--color-surface,#fff)">{i + 1}</text>}
         </g>;
       })}
     </svg></div>}
+    {plot && !!visibleRows.length && <div className="rho-chart-values" role="group" aria-label="Plotted values">
+      {!numbered && chosen.size > visibleRows.length && <small>Showing {visibleRows.length} selected points with coordinates.</small>}
+      <div><span>{plot.spec.entityKey}</span><span>{x}</span><span>{y}</span></div>
+      {visibleRows.map((p, i) => <button key={p.key} type="button" disabled={!selectable} aria-pressed={chosen.has(p.key)}
+        data-inspect={inspected === p.key || undefined} onFocus={() => inspect(p.key)} onBlur={() => inspect(null)}
+        onMouseEnter={() => inspect(p.key)} onMouseLeave={() => inspect(null)} onClick={() => toggle(p.key)}>
+        <span>{numbered && <b aria-hidden="true">{i + 1}</b>}{p.key}</span><span>{p.x}</span><span>{p.y}</span>
+      </button>)}
+    </div>}
   </div>;
 }
 

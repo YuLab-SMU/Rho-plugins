@@ -258,6 +258,9 @@ function TableHeaderCell(params: TableHeaderCellParams) {
   );
 }
 
+// A temporary filter belongs to this client and this exact table view. Never put a
+// person's filter values in browser storage or silently apply them to a new snapshot.
+const clientFilters = new WeakMap<UiClient, Map<string, Filter>>();
 function BoundTable({
   view, projectId, client, selectable = true, active, renderObservation, requestFeedback,
   selectionScope, sharedSelection, linkedFigure, headerTarget,
@@ -267,7 +270,8 @@ function BoundTable({
   ensureTableStyles();
   const resource = view.bindings.data as { id: string; version: string } | undefined;
   const [meta, setMeta] = useState<{ columns: Column[]; total: number; filtered: number; entityKey: string | null; namespace: string | null } | null>(null);
-  const [filter, setFilter] = useState<Filter | null>(null);
+  const queryKey = JSON.stringify([projectId, view.id, resource?.id, resource?.version]);
+  const [filter, setFilter] = useState<Filter | null>(() => clientFilters.get(client)?.get(queryKey) ?? null);
   const [draft, setDraft] = useState<{ column: string; op: Filter['op']; value: string } | null>(null);
   const [filterColQuery, setFilterColQuery] = useState('');
   const [colsOpen, setColsOpen] = useState(false);
@@ -776,9 +780,16 @@ function BoundTable({
     return [...gutterCol, ...realCols];
   }, [meta?.columns, meta?.entityKey, hiddenCols, activePinned, flashCol, isWide, density, overlayByCol, plansByCol, rowDispositions, rowNoteMarks.length, !!onAddRowNote, !!onAddColumnNote, onOpenColumnNote, onAddColumnNote, onOpenRowNote, togglePlanCard]);
 
-  const applyFilter = (next: Filter | null) => { loadedPages.current.clear(); setFilter(next); filterRef.current = next; api.current?.purgeInfiniteCache(); };
+  const applyFilter = (next: Filter | null) => {
+    const saved = clientFilters.get(client) ?? new Map<string, Filter>();
+    saved.delete(queryKey);
+    if (next && String(next.value ?? '').length <= 1024) saved.set(queryKey, next);
+    if (saved.size > 32) saved.delete(saved.keys().next().value!);
+    clientFilters.set(client, saved);
+    loadedPages.current.clear(); setFilter(next); filterRef.current = next; api.current?.purgeInfiniteCache();
+  };
   const submitDraft = () => {
-    if (!draft || !meta) return;
+    if (!draft || !meta || !draft.column.toLocaleLowerCase().includes(filterColQuery.trim().toLocaleLowerCase())) return;
     const column = meta.columns.find(c => c.name === draft.column)!;
     if (draft.op === 'isNull') { applyFilter({ column: column.name, op: 'isNull' }); setDraft(null); return; }
     const value = typedValue(column, draft.value);
@@ -811,7 +822,7 @@ function BoundTable({
 
   if (!resource) return <p className="rho-table-none" data-rho-view-state="empty">This view has no table.</p>;
   const draftColumn = draft && meta ? meta.columns.find(c => c.name === draft.column) ?? meta.columns[0] : undefined;
-  const draftValid = !!draft && !!draftColumn && (draft.op === 'isNull' || typedValue(draftColumn, draft.value) !== undefined);
+  const draftValid = !!draft && !!draftColumn && draft.column.toLocaleLowerCase().includes(filterColQuery.trim().toLocaleLowerCase()) && (draft.op === 'isNull' || typedValue(draftColumn, draft.value) !== undefined);
   const openFilter = () => {
     setColsOpen(false); setJumpOpen(false);
     if (draft) { setDraft(null); return; }
@@ -845,7 +856,7 @@ function BoundTable({
   const filterColWords = filterColQuery.trim().toLocaleLowerCase();
   const filterCols = (() => {
     const list = (meta?.columns ?? []).filter(c => !filterColWords || c.name.toLocaleLowerCase().includes(filterColWords));
-    if (draftColumn && !list.some(c => c.name === draftColumn.name)) return [draftColumn, ...list];
+
     return list;
   })();
   const isolateMatchingCols = () => {
@@ -945,8 +956,15 @@ function BoundTable({
         <div className="rho-table-filter-head"><span>Filter rows</span></div>
         <label className="rho-table-filter-field">
           <span>Column</span>
-          {colsCount > 16 && <input className="rho-table-cols-search" type="search" aria-label="Search filter columns" placeholder="Filter column list…" value={filterColQuery} onChange={e => setFilterColQuery(e.target.value)} />}
-          <select aria-label="Column" value={draft.column} onChange={e => setDraft({ ...draft, column: e.target.value, op: 'eq', value: '' })}>
+          {colsCount > 16 && <input className="rho-table-cols-search" type="search" aria-label="Search filter columns" placeholder="Filter column list…" value={filterColQuery} onChange={e => {
+            const query = e.target.value.trim().toLocaleLowerCase();
+            setFilterColQuery(e.target.value);
+            const matches = query ? meta.columns.filter(c => c.name.toLocaleLowerCase().includes(query)) : [];
+            const match = matches.find(c => c.name.toLocaleLowerCase() === query) ?? (matches.length === 1 ? matches[0] : undefined);
+            if (match && draft.column !== match.name) setDraft({ column: match.name, op: 'eq', value: '' });
+          }} />}
+          <select aria-label="Column" value={filterCols.some(c => c.name === draft.column) ? draft.column : ''} onChange={e => setDraft({ ...draft, column: e.target.value, op: 'eq', value: '' })}>
+            {!filterCols.some(c => c.name === draft.column) && <option value="" disabled>{filterCols.length ? 'Choose a matching column' : 'No matching column'}</option>}
             {filterCols.map(c => <option key={c.name} value={c.name}>{c.type === 'string' ? c.name : `${c.name} (${c.type})`}</option>)}
           </select>
         </label>

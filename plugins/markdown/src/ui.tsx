@@ -24,6 +24,7 @@ export interface StaleClaimHint {
   }>;
 }
 export interface ShellServices {
+  readingPosition?(key: string, top?: number): number;
   openPath?(path: string): void;
   imageUrl?(path: string): Promise<string | null>;
   languageExtensions?(path: string): Promise<any[]>;
@@ -152,6 +153,7 @@ export function MarkdownView(props: MarkdownViewProps) {
   const { snapshot, shell } = props, ops = snapshot.catalog.operations;
   const binding = props.view.bindings.document as { documentId?: string } | undefined;
   const doc = snapshot.documents?.find(d => d.id === binding?.documentId);
+  const location = JSON.stringify([props.projectId, props.principalId, props.view.id, doc?.id, doc?.revision, doc?.version]);
   const maxUnconfirmedBytes = Math.max(1, Math.min(1024 * 1024, (snapshot.limits?.documents as { maxBufferBytes?: number } | undefined)?.maxBufferBytes ?? 1024 * 1024));
   const { sync, buffer, failure, retry } = useDocumentBuffer({ client: props.client, projectId: props.projectId, documentId: binding?.documentId, documentVersion: doc?.version, principalId: props.principalId, maxUnconfirmedBytes });
   const [mode, setMode] = useState<'read' | 'source'>('read');
@@ -160,6 +162,15 @@ export function MarkdownView(props: MarkdownViewProps) {
   const large = buffer ? bytes(buffer.content) > (renderer?.markdownLimits.maxRenderBytes ?? Infinity) : false;
   const rendered = useMemo(() => renderer && buffer && !large ? renderer.renderMarkdown(buffer.content, buffer.path) : null, [renderer, buffer?.content, buffer?.path, large]);
   const [page, setPage] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const reader = page?.parentElement;
+    if (!reader || !props.active || !shell?.readingPosition) return;
+    const top = shell.readingPosition(location);
+    reader.scrollTop = top;
+    const track = () => { if (reader.isConnected && reader.clientHeight) shell.readingPosition?.(location, reader.scrollTop); };
+    reader.addEventListener('scroll', track, { passive: true });
+    return () => reader.removeEventListener('scroll', track);
+  }, [page, props.active, location, shell]);
   const staleClaims = Array.isArray(props.view.props.staleClaims)
     ? (props.view.props.staleClaims as ReadonlyArray<StaleClaimHint>)
     : undefined;

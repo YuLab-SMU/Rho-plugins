@@ -187,7 +187,7 @@ export function buildFigureTable(record: FigureRecord, preferredLayer?: number):
     : Math.max(0, record.figure.layers.findIndex(l => l.bound !== 'none'));
   const layer = record.figure.layers[layerIndex];
   if (!layer) return { layer: 0, origin: 'the plot\'s data', keyColumn: null, columns: [], rows: [] };
-  const origin = layer.source ? `rows of ${layer.source === 'data' ? 'the plot\'s data' : layer.source}` : `computed by ${layer.stat.toLowerCase()}`;
+  const origin = !layer.source && layer.geom === 'rect' ? 'rectangle coordinates' : layer.source ? `rows of ${layer.source === 'data' ? 'the plot\'s data' : layer.source}` : `computed by ${layer.stat.toLowerCase()}`;
   const source = layer.source ? record.sources.find(s => s.id === layer.source) : undefined;
   const sourceTypes = new Map(source?.columns.map(c => [c.name === '.rownames' ? 'row' : c.name, c.type] as const) ?? []);
   const builtTypes = new Map(record.marks[layerIndex]?.columns.map(c => [c.name, c.type] as const) ?? []);
@@ -533,6 +533,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     });
   };
 
+  const coordinates = baseTable?.origin === 'rectangle coordinates';
   const bound = record.figure.layers.filter(l => l.bound !== 'none').length;
   // What the record could not do, and what it noticed: marks drawn elsewhere than their values,
   // labels that name other rows than the values beside them.
@@ -556,7 +557,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     </div>
     {selected.size > 0 ? <Selected record={record} marks={[...selected]} from={from} who={from ? author?.(from.by).name ?? 'Agent' : undefined} agent={agentShown}
       asking={asking} onAsk={onAsk ? ask : undefined} onPinNote={onPinNote ? pinNote : undefined} onOpenTable={openTable} linkedTableOpen={!!linkedTableOpen} onClear={() => { setSelected(new Set()); setFrom(null); }} />
-      : <p className="fig-hint">{bound ? <>Point at a mark to read its row. <b>Click</b> or <b>drag</b> to select{onAsk ? ', then ask the Agent' : ''}.{openTable && <> <button type="button" className="fig-hint-link" onClick={openTable}>{linkedTableOpen ? 'Show linked table' : 'Open data in Table'}</button></>}</> : 'Nothing in this plot could be bound to its rows.'}
+      : <p className="fig-hint">{bound ? <>{coordinates ? 'These rectangles show plotted values. Source rows are unavailable.' : 'Point at a mark to inspect its values.'} <b>Click</b> or <b>drag</b> to select{onAsk ? ', then ask the Agent' : ''}.{openTable && <> <button type="button" className="fig-hint-link" onClick={openTable}>{linkedTableOpen ? 'Show linked table' : coordinates ? 'View coordinates' : 'Open data in Table'}</button></>}</> : 'Nothing in this plot could be bound to its rows.'}
         {notes.length > 0 && <> {notes.join(' ')}</>}</p>}
   </figure>;
 }
@@ -574,7 +575,7 @@ function Tip({ record, tip, box }: { record: FigureRecord; tip: { x: number; y: 
   const across = side === 'across' ? Math.max(0, Math.min(tip.x - wide / 2, box!.width - wide)) : undefined;
   return <div className="fig-tip" style={{ left: side === 'right' ? tip.x + 14 : across, right: side === 'left' ? box!.width - tip.x + 14 : undefined, width: side === 'across' ? wide : undefined, maxWidth: wide,
     top: below ? tip.y + 16 : undefined, bottom: below ? undefined : (box ? box.height - tip.y + 12 : undefined) }}>
-    <small>{row.geom}{facets ? ' · ' + facets : ''}{tip.extra > 0 ? ` · one of ${tip.extra + 1} rows` : ''}</small>
+    <small>{row.geom === 'rect' && !record.figure.layers[row.layer]?.source ? 'Rectangle coordinates' : row.geom}{facets ? ' · ' + facets : ''}{tip.extra > 0 ? ` · one of ${tip.extra + 1} rows` : ''}</small>
     {heading && <b>{heading}</b>}
     {fields.length > 0 && <dl>{fields.map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{fmt(value)}</dd></div>)}</dl>}
   </div>;

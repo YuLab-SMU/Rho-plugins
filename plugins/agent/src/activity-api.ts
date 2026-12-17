@@ -34,7 +34,7 @@ export async function activityOutputs(root: string, directory: string) {
 // reached without symlinks. With an expected digest the capture is of that exact version
 // and a changed file is refused; without one it is of the current bytes.
 export async function captureActivityArtifact(root: string, projectId: string, relative: string, expectedDigest: string | undefined,
-  files: Pick<ResourceStore, 'restore'> & { validateDeclaration(declaration: Declaration): void; captureBytes?: (data: Uint8Array, declaration: Declaration, source: Record<string, unknown>, expectedDigest?: string) => Promise<any> }, csvDeclaration?: (data: Buffer, relative: string) => Declaration) {
+  files: Pick<ResourceStore, 'restore'> & { validateDeclaration(declaration: Declaration): void; captureBytes?: (data: Uint8Array, declaration: Declaration, source: Record<string, unknown>, expectedDigest?: string) => Promise<any> }, csvDeclaration?: (data: Buffer, relative: string) => Declaration, maxCsvBytes = 8 * 1024 * 1024) {
   publicPath(relative);
   const base = await fs.realpath(root), file = path.resolve(base, relative);
   const inside = path.relative(base, file);
@@ -47,7 +47,8 @@ export async function captureActivityArtifact(root: string, projectId: string, r
   try {
     const stat = await handle.stat();
     requireThat(stat.isFile(), 'invalid', 'Only a regular file can be opened.');
-    requireThat(stat.size <= 8 * 1024 * 1024, 'limit', 'Output capture exceeds 8 MiB.');
+    const maximum = /\.csv$/i.test(relative) ? maxCsvBytes : 8 * 1024 * 1024;
+    requireThat(stat.size <= maximum, 'limit', `This file exceeds the ${maximum.toLocaleString('en-US')}-byte preview limit. Open a smaller extract to inspect its rows or contents.`, { maximum });
     const buffer = Buffer.alloc(stat.size + 1); let size = 0;
     while (size < buffer.length) { const r = await handle.read(buffer, size, buffer.length - size, null); if (!r.bytesRead) break; size += r.bytesRead; }
     bytes = buffer.subarray(0, size);

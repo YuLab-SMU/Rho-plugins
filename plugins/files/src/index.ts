@@ -12,7 +12,7 @@ import { atomicBytes, atomicJson, canonical, confined, digest, Fault, now, readJ
 import { validateDeclarationEnvelope, publicResource, type Resource, type ResourceStore, type Declaration } from '@rho-workspace/plugin-contracts';
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
-export const fileLimits = { maxFileBytes: 64 * 1024 * 1024, maxResources: 1024, maxArtifactBytes: 512 * 1024 * 1024, maxReadBytes: 65536 };
+export const fileLimits = { maxCsvSnapshotBytes: 16 * 1024 * 1024, maxFileBytes: 64 * 1024 * 1024, maxResources: 1024, maxArtifactBytes: 512 * 1024 * 1024, maxReadBytes: 65536 };
 
 // Cold, zero-wakeup, zero-mutation UTF-8 reader for captured or snapshotted file resources.
 // Encapsulates Files' internal storage layout under .rho/plugins/.
@@ -74,7 +74,9 @@ export class Files {
     this.validateDeclaration(declaration);
     const version = digest(data);
     requireThat(!expectedDigest || expectedDigest === version, 'stale', 'Captured bytes differ from the expected version.');
-    requireThat(data.length <= Math.min(this.limits.maxFileBytes, 8 * 1024 * 1024), 'limit', 'Capture exceeds the 8 MiB snapshot budget.');
+    const snapshotLimit = declaration.kind === 'table' && /\.csv$/i.test(declaration.path) ? this.limits.maxCsvSnapshotBytes : 8 * 1024 * 1024;
+    const maximum = Math.min(this.limits.maxFileBytes, snapshotLimit);
+    requireThat(data.length <= maximum, 'limit', 'Capture exceeds the snapshot byte limit.', { maximum });
     const id = digest(canonical({ capture: 1, declaration, version, source }));
     const old = (await this.list()).find(r => r.id === id);
     if (old) return publicResource(await this.resolve({ id, version }));
@@ -250,7 +252,7 @@ const filesSkill = {
 };
 export const plugin = {
   entryVersion: '1.0',
-  id: 'files', package: '@rho-workspace/plugin-files', version: '0.5.0', requires: [], capabilities: ['files'], presentation,
+  id: 'files', package: '@rho-workspace/plugin-files', version: '0.5.1', requires: [], capabilities: ['files'], presentation,
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })),
   skills: [{ ...filesSkill, presentation: skillPresentation }]
 };

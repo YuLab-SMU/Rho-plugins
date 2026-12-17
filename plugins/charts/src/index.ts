@@ -41,6 +41,6 @@ const chartsSkill = {
   ],
   verify: { command: 'npm run test:charts', description: 'A plot names the exact table version it read, downsamples to the point budget, and a changed file makes the version stale.' }
 };
-export const plugin = { entryVersion: '1.0', id: 'charts', package: '@rho-workspace/plugin-charts', version: '0.4.0', requires: ['tables'], capabilities: ['charts'], presentation,
+export const plugin = { entryVersion: '1.0', id: 'charts', package: '@rho-workspace/plugin-charts', version: '0.4.1', requires: ['tables'], capabilities: ['charts'], presentation,
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })), skills: [{ ...chartsSkill, presentation: skillPresentation }],
   components: [{ id: 'rho.scatter', version: '0.2.0', owner: 'rho-plugins.scatter', bindings: { data: 'table' }, ui: './ui', presentation: viewPresentation, propsSchema: obj({ title: text, x: text, y: text }) }] };

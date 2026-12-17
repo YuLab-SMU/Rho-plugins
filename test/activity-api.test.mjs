@@ -76,3 +76,22 @@ test('observed CSV captures exact bytes through Files and preserves lexical valu
     await assert.rejects(captureActivityArtifact(root, 'p', 'outputs/archive.zip', digest('PK\x03\x04'), files, lexicalCsvDeclaration), /compatible viewer/);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('a configured CSV capture cap protects all three readers and leaves other snapshots bounded', async () => {
+  const root = await fs.realpath(await fs.mkdtemp('/tmp/rho-observed-'));
+  try {
+    const pathName = 'cohorts.csv', data = Buffer.from('key,fulltext\n001,Y\n002,N\n');
+    await fs.writeFile(path.join(root, pathName), data);
+    const maximum = data.length, files = new Files(root, 'p', { maxCsvSnapshotBytes: maximum }, [declarationValidator]);
+    const declare = (bytes, name) => lexicalCsvDeclaration(bytes, name, maximum);
+    const observe = () => captureActivityArtifact(root, 'p', pathName, undefined, files, declare, maximum);
+    const kept = await observe();
+    await fs.appendFile(path.join(root, pathName), '003,Y\n');
+    await assert.rejects(observe(), /preview limit/);
+    const longer = await fs.readFile(path.join(root, pathName));
+    assert.throws(() => declare(longer, pathName), /snapshot byte limit/);
+    await assert.rejects(files.captureBytes(longer, declare(data, pathName), {}), /snapshot byte limit/);
+    assert.deepEqual((await new Tables(files).page(kept, 0, 10)).rows, [{ key: '001', fulltext: 'Y' }, { key: '002', fulltext: 'N' }]);
+    assert.equal((await files.list()).length, 1);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

@@ -14,6 +14,7 @@ export interface UiClient { call(method: string, input: any): Promise<any> }
 // Services the application offers any view. Without pageFrame the document shows as its
 // source; without fileBytes the page shows without the project files it names.
 export interface ShellServices {
+  readingPosition?(key: string, top?: number): number;
   openPath?(path: string): void;
   languageExtensions?(path: string): Promise<any[]>;
   // The current bytes of a project file, or null when it cannot be read here.
@@ -118,7 +119,20 @@ export async function preparePage(text: string, path: string, read?: ShellServic
   ]);
   const probeToken = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Math.random().toString(36).slice(2);
   const guard = doc.createElement('script');
-  guard.textContent = linkGuard + htmlVisualProbeScript(probeToken);
+  // A sandboxed report cannot use storage or reach the parent DOM. Only exchange its
+  // vertical offset with the frame that loaded this render, never page text or links.
+  const scrollBridge = `(function(){
+    const token=${JSON.stringify(probeToken)};
+    addEventListener('load',function(){
+      addEventListener('scroll',function(){parent.postMessage({type:'rho-html-offset',token,top:scrollY},'*')},{passive:true});
+      parent.postMessage({type:'rho-html-mounted',token},'*');
+    },{once:true});
+    addEventListener('message',function(e){
+      if(e.source===parent&&e.data?.type==='rho-html-restore'&&e.data.token===token&&Number.isFinite(e.data.top))
+        scrollTo({top:e.data.top,behavior:'instant'});
+    });
+  })();`;
+  guard.textContent = linkGuard + scrollBridge + htmlVisualProbeScript(probeToken);
   doc.head.prepend(guard);
   return { html: (doc.doctype ? '<!DOCTYPE html>\n' : '') + doc.documentElement.outerHTML, web, unread: [...unread], probeToken };
 }
@@ -128,6 +142,7 @@ export function HtmlView(props: HtmlViewProps) {
   const { snapshot, shell } = props, ops = snapshot.catalog.operations;
   const binding = props.view.bindings.document as { documentId?: string } | undefined;
   const doc = snapshot.documents?.find(d => d.id === binding?.documentId);
+  const location = JSON.stringify([props.projectId, props.principalId, props.view.id, doc?.id, doc?.revision, doc?.version]);
   const maxUnconfirmedBytes = Math.max(1, Math.min(1024 * 1024, (snapshot.limits?.documents as { maxBufferBytes?: number } | undefined)?.maxBufferBytes ?? 1024 * 1024));
   const { buffer, failure, retry } = useDocumentBuffer({ client: props.client, projectId: props.projectId, documentId: binding?.documentId, documentVersion: doc?.version, principalId: props.principalId, maxUnconfirmedBytes });
   const [mode, setMode] = useState<'read' | 'source'>('read');
@@ -171,6 +186,14 @@ export function HtmlView(props: HtmlViewProps) {
         readyTimer = window.setTimeout(() => { readyTimer = null; setFrameReady(true); }, 60);
         return;
       }
+      if (page && event.data.token === page.prepared.probeToken && shell?.readingPosition) {
+        if (event.data.type === 'rho-html-offset') { shell.readingPosition(location, event.data.top); return; }
+        if (event.data.type === 'rho-html-mounted') {
+          const top = shell.readingPosition(location);
+          if (top) frame.current.contentWindow?.postMessage({ type: 'rho-html-restore', token: page.prepared.probeToken, top }, '*');
+          return;
+        }
+      }
       if (event.data.type === 'rho-visual-report' && page && event.data.token === page.prepared.probeToken && typeof event.data.probeId === 'string') {
         const done = visualProbes.get(event.data.probeId);
         if (done) { visualProbes.delete(event.data.probeId); done(event.data.report ?? { state: 'ok' }); }
@@ -184,7 +207,7 @@ export function HtmlView(props: HtmlViewProps) {
     }
     window.addEventListener('message', message);
     return () => { if (readyTimer !== null) window.clearTimeout(readyTimer); unregister?.(); visualProbes.clear(); window.removeEventListener('message', message); };
-  }, [page, buffer?.path, shell]);
+  }, [page, buffer?.path, location, shell]);
 
   const editable = ['document.edit', 'document.undoOwn', 'document.revert', 'document.change.read'].every(m => allowed(ops, m));
   const modes = <div className="rho-html-modes" role="group" aria-label="Show as">

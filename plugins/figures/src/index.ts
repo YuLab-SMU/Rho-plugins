@@ -192,7 +192,7 @@ export class Figures {
 
 const content = readSkillFile(new URL('../skills/figures-read/SKILL.md', import.meta.url)).body;
 export const plugin = {
-  entryVersion: '1.0' as const, id: 'figures', package: '@rho-workspace/plugin-figures', version: '0.5.1', requires: ['kernel'], capabilities: ['figures'], presentation,
+  entryVersion: '1.0' as const, id: 'figures', package: '@rho-workspace/plugin-figures', version: '0.5.2', requires: ['kernel'], capabilities: ['figures'], presentation,
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })),
   skills: [{ id: 'figures.read', version: '1.0', content, digest: digest(content), presentation: skillPresentation,
     intent: 'Read what a plot drew and the rows behind its marks, and point the person at marks.', requires: ['figure.read', 'figure.select'],
