@@ -84,7 +84,8 @@ and PCA trial, result recording and audited report; stale plans were refused.
 The application [episode](https://github.com/YuLab-SMU/Rho/blob/main/docs/THIRD-PARTY-PLUGINS-EPISODE.md)
 keeps failures and limits. No npm publication or biological validity is claimed.
 
-Files 0.5.0, Annotations 0.5.2 and Tables 0.5.0 supply immutable captures,
+Annotations 0.5.3 retains the question draft across result changes and identifies the exact subject. Direct replies are distinguished from frozen-context delivery. Console 0.3.8 separates editing from rerunning and preserves pending input. A local browser replay covered both, including a disabled project. Focused checks passed on macOS with four Windows-only skips.
+Files 0.5.0, Annotations 0.5.3 and Tables 0.5.0 supply immutable captures,
 version-bound human decisions and explicit multi-field comparison. Documents
 0.4.8 adds confirmed selection review and captured text comparison, and hands an
 embedding view its editor (`onEditor`); 0.4.9 shows its header controls only while

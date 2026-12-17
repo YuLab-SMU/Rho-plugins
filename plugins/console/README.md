@@ -1,6 +1,6 @@
 # Console
 
-`@rho-workspace/plugin-console` 0.3.7 records the commands a person runs in a
+`@rho-workspace/plugin-console` 0.3.8 records the commands a person runs in a
 project folder and keeps what they print, and gives the person a terminal there.
 
 `ConsoleRunner` runs a typed command with the person's shell in the project folder
@@ -137,8 +137,11 @@ command line and records to place among its own, such as the Agent's commands:
 `useCommands` reads the newest 50 records again as the page's cursor moves, and says when
 the Console is off for the project; `useCommandLine` keeps one identity for the same words
 until they run, so Run pressed again after a failed request never starts a command twice,
-and `prepare` puts a command from elsewhere in the line to check; `CommandLine` draws the
-line and `CommandRecord` one command, its output read as it arrives (at most 256 KiB shown,
+and `prepare` loads a command for editing only if it would leave existing input intact.
+`CommandRecord` can offer Edit command through `onEdit`. For Run again the page calls
+`start(command, true)` so no draft is cleared. Submitting the prompt clears only the
+submitted text on acknowledgement. `CommandLine` draws the prompt and `CommandRecord`
+shows a command and its output as it arrives (at most 256 KiB shown,
 read again every 700 ms while it runs), with the page's own line under it, such as the files
 that changed while it ran. `useTerminalCommands` reads the newest 50 terminal commands as the
 cursor moves, and `TerminalCommandRecord` draws one, naming who typed it through the page's

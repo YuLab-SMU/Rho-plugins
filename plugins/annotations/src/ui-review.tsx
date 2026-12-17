@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { DocumentEditorView } from '@rho-workspace/plugin-documents/ui';
 type Ref = { id: string; version: string };
 interface Client {
@@ -21,8 +21,11 @@ interface Props {
   onSent?: (id: string) => void;
   renderText?: (text: string) => any;
   onExport?: (annotationId: string) => void;
+  emptyResults?: ReactNode;
+  canAsk?: boolean;
 }
-export const reviewLimits = { results: 12 };
+export const reviewLimits = { results: 12, versions: 128 };
+const versionKey = (ref: Ref) => JSON.stringify([ref.id, ref.version]);
 export function ReviewPanel(props: Props) {
   return (
     <ProjectReview key={props.projectId + ':' + props.principalId} {...props} />
@@ -44,7 +47,9 @@ function ProjectReview({
   renderComparison,
   onSent,
   renderText,
-  onExport
+  onExport,
+  emptyResults,
+  canAsk = true
 }: Props) {
   const [chosen, setChosen] = useState(
       annotationId ||
@@ -63,7 +68,8 @@ function ProjectReview({
       ready: false
     }),
     [anchor, setAnchor] = useState<any>(null),
-    [compose, setCompose] = useState(false);
+    [compose, setCompose] = useState(false),
+    [opening, setOpening] = useState(false);
   const [target, setTarget] = useState(
       () =>
         sessionStorage.getItem(
@@ -126,12 +132,15 @@ function ProjectReview({
     );
   };
   useEffect(() => {
-    if (initialAnchor) {
-      setAnchor(initialAnchor);
-      setCompose(true);
-      void openDraft('question').catch((e) => setError(e.message));
-    }
-  }, [initialAnchor]);
+    if (!initialAnchor || !canAsk || pending) return;
+    setAnchor(initialAnchor);
+    if (compose) return;
+    setOpening(true);
+    void openDraft('question')
+      .then(() => setCompose(true))
+      .catch((e) => setError(e.message))
+      .finally(() => setOpening(false));
+  }, [initialAnchor, canAsk]);
   async function openDraft(prefix: string) {
     const d = await client.call('document.open', {
       projectId,
@@ -141,8 +150,7 @@ function ProjectReview({
     setDraftState({ version: null, ready: false });
     return d;
   }
-  // The newest kept version of each file leads, at most this many; every exact version stays
-  // in the list below them.
+  // Lead with recent files and keep the current target in the bounded picker.
   const latest = (() => {
     const byName = new Map<string, { resource: any; earlier: number }>();
     for (const r of resources) {
@@ -151,10 +159,18 @@ function ProjectReview({
     }
     return [...byName.values()].reverse().slice(0, reviewLimits.results);
   })();
+  const subject: Ref | undefined = compose ? anchor?.resource : undefined;
+  const selected = (r: Ref) => subject?.id === r.id && subject.version === r.version;
+  const versions = resources.slice(-reviewLimits.versions);
+  if (subject && !versions.some(selected)) versions[0] = subject;
   async function newQuestion(ref: Ref) {
+    if (!canAsk || opening || busy || pending || selected(ref)) return;
     setError('');
+    setOpening(true);
     try {
-      await openDraft('question');
+      // Choosing a different result while writing changes the question's
+      // destination. Keep the same editor, draft version and undo history.
+      if (!compose || !draft) await openDraft('question');
       setAnchor({
         kind: 'resource',
         resource: { id: ref.id, version: ref.version }
@@ -162,6 +178,8 @@ function ProjectReview({
       setCompose(true);
     } catch (e: any) {
       setError(e.message);
+    } finally {
+      setOpening(false);
     }
   }
   async function perform(input: any) {
@@ -222,7 +240,7 @@ function ProjectReview({
     }
   }
   async function ask() {
-    if (!draft || !draftState.ready || !draftState.version) return;
+    if (!canAsk || !draft || !draftState.ready || !draftState.version) return;
     await perform({
       kind: 'question',
       body: {
@@ -241,12 +259,10 @@ function ProjectReview({
     )
     .sort((a, b) => String(a.at).localeCompare(String(b.at)))
     .at(-1);
-  const reply = thread?.messages
-    .filter(
-      (m: any) =>
-        m.replyTo && m.author.startsWith('agent:') && m.resources?.length
-    )
-    .at(-1);
+  const agentReplies = thread?.messages.filter(
+    (m: any) => m.replyTo && m.author.startsWith('agent:')
+  ) ?? [];
+  const reply = agentReplies.filter((m: any) => m.resources?.length).at(-1);
   const lastDecision =
     reply &&
     thread.decisions
@@ -269,7 +285,7 @@ function ProjectReview({
         resources: reply.resources,
         status,
         ...(lastDecision ? { supersedes: lastDecision.id } : {}),
-        ...(draft && draftState.ready && draftState.version
+        ...(!compose && draft && draftState.ready && draftState.version
           ? { draft: { documentId: draft.id, version: draftState.version } }
           : {})
       }
@@ -365,56 +381,79 @@ function ProjectReview({
         </section>
       )}
       <section className="review-results" aria-label="Kept results">
-        <h2>Ask about a result</h2>
-        {latest.length ? (
-          <ul>
-            {latest.map(({ resource: r, earlier }) => (
-              <li key={r.id + r.version}>
-                <button className="review-result" onClick={() => void newQuestion(r)}>
-                  <strong title={name(r)}>{name(r).split('/').at(-1)}</strong>
-                  <small>
-                    {r.kind}
-                    {earlier ? ' · ' + earlier + (earlier === 1 ? ' earlier version' : ' earlier versions') : ''}
-                  </small>
-                </button>
-              </li>
-            ))}
-          </ul>
+        {!canAsk ? (
+          <p role="status">
+            New questions are unavailable. This project needs the Annotations
+            plugin and permission to edit drafts and keep questions.
+          </p>
         ) : (
-          <p>No results are kept in this project yet.</p>
-        )}
-        {resources.length > 0 && (
-          <label className="review-version">
-            Another exact version{' '}
-            <select
-              aria-label="Ask about a result"
-              value=""
-              onChange={(e) => {
-                const r = resources.find((r) => r.id === e.target.value);
-                if (r) void newQuestion(r);
-              }}
-            >
-              <option value="">Choose a version</option>
-              {resources.slice(-128).map((r) => (
-                <option key={r.id} value={r.id}>
-                  {name(r)} · {r.version.slice(0, 8)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <>
+            <h2>{compose ? 'Result for this question' : 'Ask about a result'}</h2>
+            {latest.length ? (
+              <ul>
+                {latest.map(({ resource: r, earlier }) => (
+                  <li key={r.id + r.version}>
+                    <button className="review-result"
+                      aria-pressed={selected(r)}
+                      disabled={opening || busy || !!pending}
+                      onClick={() => void newQuestion(r)}
+                    >
+                      <strong title={name(r)}>{name(r).split('/').at(-1)}</strong>
+                      <small>
+                        {selected(r) && 'Selected · '}{r.kind}
+                        {earlier ? ' · ' + earlier + (earlier === 1 ? ' earlier version' : ' earlier versions') : ''}
+                      </small>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              emptyResults ?? <p>No version is available for review yet. A question needs a saved result and its exact version.</p>
+            )}
+            {resources.length > 0 && (
+              <label className="review-version">
+                Result version{' '}
+                <select
+                  aria-label="Choose an exact result version"
+                  disabled={opening || busy || !!pending}
+                  value={subject ? versionKey(subject) : ''}
+                  onChange={(e) => {
+                    const r = versions.find((r) => versionKey(r) === e.target.value);
+                    if (r) void newQuestion(r);
+                  }}
+                >
+                  <option value="" disabled>Choose a version</option>
+                  {versions.map((r) => (
+                    <option key={versionKey(r)} value={versionKey(r)}>
+                      {name(r)} · {r.version.slice(0, 8)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {resources.length > reviewLimits.versions && (
+              <small>Showing {reviewLimits.versions} versions. Older versions may be omitted.</small>
+            )}
+          </>
         )}
       </section>
       {compose && (
         <section>
           <h2>Your question</h2>
+          {subject && (
+            <p className="review-subject" role="status">
+              <strong>{name(subject)}</strong> · Version <code>{subject.version.slice(0, 8)}</code>
+            </p>
+          )}
+          <p className="review-delivery">Keep this question in the project. You can send it to an Agent afterwards.</p>
           {draftView}
           <button
-            disabled={busy || !draftState.ready}
+            disabled={!canAsk || opening || busy || !!pending || !draftState.ready}
             onClick={() => void ask()}
           >
             Keep question
           </button>
-          <button onClick={() => setCompose(false)}>Cancel</button>
+          <button disabled={opening || busy || !!pending} onClick={() => { setCompose(false); setDraft(null); }}>Cancel</button>
         </section>
       )}
       {thread && (
@@ -422,7 +461,9 @@ function ProjectReview({
           <article className="review-question">
             <h2>The question</h2>
             <p>{thread.messages[0].draft.text}</p>
-            <small>Original {thread.anchor.kind} version retained</small>
+            <small className="review-subject">{thread.anchor.resource
+              ? <>{name(thread.anchor.resource)} · Version <code>{thread.anchor.resource.version.slice(0, 8)}</code></>
+              : <>Original {thread.anchor.kind} version retained</>}</small>
           </article>
           {thread.messages.slice(1).map((m: any) => (
             <article key={m.id} className="review-reply">
@@ -545,8 +586,12 @@ function ProjectReview({
                 : delivery?.delivery === 'tool-fetched'
                   ? 'The Agent read the frozen context. No explicit reply is recorded for it yet.'
                   : delivery
-                    ? 'Frozen context prepared; no Agent read is recorded yet.'
-                    : 'This review has not been sent to an Agent.'}
+                    ? 'Frozen context prepared. No Agent read of this context is recorded yet.'
+                    : agentReplies.length
+                      ? 'An Agent replied to this question. No frozen context is recorded for it.'
+                      : thread.reads?.some((read: any) => read.principal.startsWith('agent:'))
+                        ? 'An Agent read this question. No frozen context is recorded for it.'
+                        : 'This review has not been sent to an Agent.'}
             </p>
             <label>
               Send to{' '}

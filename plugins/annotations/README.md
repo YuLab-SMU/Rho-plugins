@@ -38,6 +38,13 @@ Annotations 0.5.1 keeps a newly created review conversation as the next send tar
 including after acknowledgement loss and original-identity retry. The target
 selector is held while a send is pending. Later feedback reuses that conversation.
 
-Annotations 0.5.2 lists the person's questions and the kept results as choices on the
-Review page, newest version of each result first with a count of its earlier ones;
-any other exact version stays selectable. Decisions and records are unchanged.
+Annotations 0.5.3 keeps one question draft when the person changes its result.
+Review shows the chosen path and version by the draft and again on the kept
+question. Keeping the question and sending frozen context are separate actions.
+An Agent may also reply directly. Only a reply explicitly linked to the context
+establishes a response to that context.
+
+Review shows up to 12 file cards. The picker lists up to 128 recent versions
+and includes the current target in that limit. Older versions may be absent.
+The host can supply a next step when there are no results or disable new questions
+when the connection lacks the required operations. Existing questions remain visible.

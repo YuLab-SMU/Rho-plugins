@@ -51,11 +51,20 @@ export function useCommandLine(client: UiClient, projectId: string, { onRan, cen
   const [draft, setDraft] = useState(''), [note, setNote] = useState(''), [busy, setBusy] = useState(false), [problem, setProblem] = useState('');
   const pending = useRef<{ command: string; changeId: string } | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  async function start(command: string) {
+  async function start(command: string, fromHistory = false) {
     if (!command.trim() || busy) return;
     if (pending.current?.command !== command) pending.current = { command, changeId: 'console-' + crypto.randomUUID() };
     setBusy(true); setProblem('');
-    try { await client.call('console.run', { projectId, command, changeId: pending.current.changeId }); pending.current = null; setDraft(''); setNote(''); onRan?.(); }
+    try {
+      await client.call('console.run', { projectId, command, changeId: pending.current.changeId });
+      pending.current = null;
+      // Reruns don't own the prompt. A late acknowledgement also leaves new input intact.
+      if (!fromHistory && input.current?.value === command) {
+        setDraft('');
+        setNote('');
+      }
+      onRan?.();
+    }
     catch (error) { setProblem(failure(error)); }
     finally { setBusy(false); }
   }
@@ -64,12 +73,24 @@ export function useCommandLine(client: UiClient, projectId: string, { onRan, cen
     catch (error) { setProblem(failure(error)); }
   }
   // A command from elsewhere waits in the line for the person to check and run.
+  const occupied = 'There is a command in the prompt. Finish or clear it before loading another.';
   function prepare(command: string, from: string) {
+    if (busy) return;
+    if (draft && draft !== command) {
+      setProblem(occupied);
+      input.current?.focus();
+      return;
+    }
     setDraft(command); setNote('From ' + from + '. Check it, then press Run.'); setProblem('');
     if (center) input.current?.scrollIntoView({ block: 'center' });
     input.current?.focus();
   }
-  return { draft, setDraft: (text: string) => { setDraft(text); if (!text) setNote(''); }, note, busy, problem, input, start, stop, prepare };
+  function edit(text: string) {
+    setDraft(text);
+    if (!text) setNote('');
+    if (problem === occupied) setProblem('');
+  }
+  return { draft, setDraft: edit, note, busy, problem, input, start, stop, prepare };
 }
 export type CommandLineState = ReturnType<typeof useCommandLine>;
 
@@ -152,7 +173,7 @@ const ended = (r: ConsoleCommand) => r.state === 'running' ? 'Running' : r.state
 // One command the person ran: when, the words, and how it ended when that was not a clean exit;
 // opened, its output. `after` is what the page shows under it, such as the files that changed
 // while it ran; `made` marks a record that made something.
-export function CommandRecord({ record, client, projectId, made, after, onRunAgain, onStop }: { record: ConsoleCommand; client: UiClient; projectId: string; made?: boolean; after?: ReactNode; onRunAgain: (record: ConsoleCommand) => void; onStop: (record: ConsoleCommand) => void }) {
+export function CommandRecord({ record, client, projectId, made, after, onRunAgain, onEdit, onStop }: { record: ConsoleCommand; client: UiClient; projectId: string; made?: boolean; after?: ReactNode; onRunAgain: (record: ConsoleCommand) => void; onEdit?: (record: ConsoleCommand) => void; onStop: (record: ConsoleCommand) => void }) {
   ensureStyles();
   const [open, setOpen] = useState(record.state === 'running');
   const [now, setNow] = useState(Date.now());
@@ -176,7 +197,10 @@ export function CommandRecord({ record, client, projectId, made, after, onRunAga
       {record.cut && !running && <p className="console-note">It printed {record.bytes.toLocaleString('en-US')} bytes; the middle was not kept.</p>}
       {record.problem && <p className="console-note">{record.problem}</p>}
       {out.problem && <p className="inline-error" role="alert">{out.problem}</p>}
-      {!running && record.state !== 'continuing' && <div className="console-actions"><button className="text-button console-again" onClick={() => onRunAgain(record)}>Run again</button></div>}
+      {!running && record.state !== 'continuing' && <div className="console-actions">
+        {onEdit && <button className="text-button console-again" onClick={() => onEdit(record)}>Edit command</button>}
+        <button className="text-button console-again" onClick={() => onRunAgain(record)}>Run again</button>
+      </div>}
       </div>
     </details>
     {after}
@@ -276,7 +300,7 @@ const styles = `.console-command { border-top: 1px solid var(--color-divider); }
 .console-gap { display: block; margin: 6px 0; padding: 3px 8px; border-left: 2px solid var(--color-hairline-strong); color: var(--color-meta); font-family: var(--font-sans, inherit); font-style: italic; }
 .console-screen { display: flex; flex-direction: column; gap: 4px; margin: 0; }
 .console-screen pre { white-space: pre; overflow-x: auto; }
-.console-actions { display: flex; }
+.console-actions { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .console-command > .console-actions { margin: 0 0 8px calc(4.6em + 12px); }
 .console-again { min-height: 0; padding: 2px 0; color: var(--color-accent-strong); font-size: 13px; font-weight: 600; }
 .console-again:hover { color: var(--color-accent); text-decoration: underline; }
