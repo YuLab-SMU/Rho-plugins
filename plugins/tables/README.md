@@ -1,6 +1,6 @@
 # Typed tables and comparison plugin
 
-`@rho-workspace/plugin-tables` 0.5.0 is an independently packed npm plugin.
+`@rho-workspace/plugin-tables` 0.5.3 is an independently packed npm plugin.
 
 Public entries: `Tables`, `tableLimits`, `declarationValidator`.
 
@@ -10,6 +10,13 @@ The pure `./contract` entry exports this owner's JSON schema without importing
 its implementation or native/parser dependencies.
 
 Selected services: Only the root, bytes, resolve and register ports of Files; no editor or R service.
+
+The browser entry `./column-count` counts exact field values in a complete
+UTF-8 CSV or TSV capture. It returns up to three example exceptions by data
+record number. It skips blank records and respects quoted delimiters and
+newlines. Missing or ambiguous headers, invalid input and captures exceeding
+`countLimits` (1 MiB or 100,000 data records to bound browser memory) give
+no count. The caller supplies complete bytes and keeps the file identity.
 
 Only this plugin depends on csv-parse. No scientific column assumptions or chart renderer.
 

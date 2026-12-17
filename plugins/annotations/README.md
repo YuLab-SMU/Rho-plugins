@@ -38,7 +38,12 @@ Annotations 0.5.1 keeps a newly created review conversation as the next send tar
 including after acknowledgement loss and original-identity retry. The target
 selector is held while a send is pending. Later feedback reuses that conversation.
 
-Annotations 0.5.3 keeps one question draft when the person changes its result.
+Review opens the selected question first. New question opens the result picker.
+A host may display project files next to the discussion. Reading those files
+never attaches them to a reply or decision. Repeated references to the same
+bytes at a path count once in the picker summary.
+
+Annotations 0.5.4 keeps one question draft when the person changes its result.
 Review shows the chosen path and version by the draft and again on the kept
 question. Keeping the question and sending frozen context are separate actions.
 An Agent may also reply directly. Only a reply explicitly linked to the context

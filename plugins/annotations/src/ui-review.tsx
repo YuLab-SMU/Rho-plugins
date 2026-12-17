@@ -16,6 +16,8 @@ interface Props {
   initialAnchor?: any;
   onOpenResource?: (ref: Ref) => void;
   onGraphResource?: (ref: Ref) => void;
+  // The host can show other project files. They never become reply evidence here.
+  renderRelated?: (thread: any, ask?: (ref: Ref) => void) => ReactNode;
   renderCodeChanges?: (annotationId: string) => any;
   renderComparison?: (left: Ref, right: Ref) => any;
   onSent?: (id: string) => void;
@@ -43,6 +45,7 @@ function ProjectReview({
   initialAnchor,
   onOpenResource,
   onGraphResource,
+  renderRelated,
   renderCodeChanges,
   renderComparison,
   onSent,
@@ -59,7 +62,10 @@ function ProjectReview({
         threads.at(-1)?.annotationId ||
         ''
     ),
-    [thread, setThread] = useState<any>(null),
+    [loaded, setThread] = useState<any>(null),
+    [picking, setPicking] = useState(false),
+    [retargeting, setRetargeting] = useState(false),
+    [switching, setSwitching] = useState(false),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [draft, setDraft] = useState<any>(null),
@@ -90,23 +96,15 @@ function ProjectReview({
     else sessionStorage.removeItem(key);
     setPending(value);
   };
-  const read = async (id = chosen) => {
-    if (id) {
-      const t = await client.call('annotation.read', {
-        projectId,
-        annotationId: id
-      });
-      setThread(t);
-      return t;
-    }
-  };
+  const thread = loaded?.annotationId === chosen ? loaded : null;
   useEffect(() => {
     if (annotationId) setChosen(annotationId);
   }, [annotationId]);
   useEffect(() => {
-    if (!chosen && threads.length && !compose)
+    if (threads.length && !compose && !annotationId &&
+        !threads.some(t => t.annotationId === chosen) && loaded?.annotationId !== chosen)
       setChosen(threads.at(-1).annotationId);
-  }, [chosen, threads.at(-1)?.annotationId, compose]);
+  }, [chosen, threads, compose, annotationId]);
   useEffect(() => {
     if (chosen)
       sessionStorage.setItem(
@@ -115,15 +113,20 @@ function ProjectReview({
       );
   }, [chosen]);
   useEffect(() => {
-    void read().catch((e) => setError(e.message));
+    let current = true;
+    if (chosen) void client.call('annotation.read', { projectId, annotationId: chosen }).then(
+      (t) => { if (current) setThread((old: any) =>
+        old?.annotationId === chosen && old.version > t.version ? old : t); },
+      (e) => { if (current) setError(e.message); }
+    );
+    return () => { current = false; };
   }, [chosen, threads.find((t) => t.annotationId === chosen)?.version]);
   useEffect(() => {
     setCompare(null);
   }, [chosen]);
+  const exact = new Map(resources.map((r) => [versionKey(r), r]));
   const name = (ref: Ref) => {
-    const r = resources.find(
-      (r) => r.id === ref.id && r.version === ref.version
-    );
+    const r = exact.get(versionKey(ref));
     return (
       r?.provenance?.originalPath ??
       r?.provenance?.restoredFrom?.path ??
@@ -150,14 +153,27 @@ function ProjectReview({
     setDraftState({ version: null, ready: false });
     return d;
   }
+  const pathOf = (t: any) => {
+    const ref = t.anchor?.resource;
+    if (ref && exact.has(versionKey(ref))) return name(ref);
+    return t.anchor?.path || t.source?.path || (ref ? name(ref) : '');
+  };
+  const subjectLine = (t: any) => {
+    const entities = t?.anchor?.kind === 'table' && t.anchor.entities;
+    if (entities?.length)
+      return entities.slice(0, 3).join(', ') + (entities.length > 3 ? '…' : '');
+    return (t && pathOf(t).split('/').at(-1)) || 'Review results';
+  };
   // Lead with recent files and keep the current target in the bounded picker.
   const latest = (() => {
-    const byName = new Map<string, { resource: any; earlier: number }>();
+    const byName = new Map<string, { resource: any; digests: Set<string> }>();
     for (const r of resources) {
       const key = name(r), seen = byName.get(key);
-      byName.set(key, { resource: r, earlier: seen ? seen.earlier + 1 : 0 });
+      byName.delete(key);
+      byName.set(key, { resource: r, digests: (seen?.digests ?? new Set<string>()).add(r.version) });
     }
-    return [...byName.values()].reverse().slice(0, reviewLimits.results);
+    return [...byName.values()].reverse().slice(0, reviewLimits.results)
+      .map(({ resource, digests }) => ({ resource, earlier: digests.size - 1 }));
   })();
   const subject: Ref | undefined = compose ? anchor?.resource : undefined;
   const selected = (r: Ref) => subject?.id === r.id && subject.version === r.version;
@@ -189,6 +205,8 @@ function ProjectReview({
     try {
       if (input.kind === 'question') {
         const t = await client.call('annotation.create', input.body);
+        setPicking(false);
+        setRetargeting(false);
         setChosen(t.annotationId);
         setThread(t);
         setCompose(false);
@@ -337,11 +355,26 @@ function ProjectReview({
       />
     </div>
   );
+  const choosing = compose || picking || !threads.length;
+  const showResults = picking || retargeting || !threads.length;
+  const writing = opening || busy || !!pending || !!draft;
   return (
     <section className="rho-review" aria-label="Result review">
       <header>
-        <h1>Review results</h1>
-        <p>Questions, changes and your decisions about exact versions.</p>
+        <div className="review-title">
+          <small>Result review</small>
+          <h1>{choosing ? (canAsk ? 'New question' : 'Review results') : subjectLine(thread)}</h1>
+        </div>
+        <div className="review-tools">
+          {threads.length > 1 && !choosing && <button disabled={writing}
+            aria-expanded={switching} onClick={() => setSwitching(!switching)}>
+            {threads.length} questions
+          </button>}
+          {canAsk && threads.length > 0 && !compose && <button disabled={writing}
+            onClick={() => { setSwitching(false); setPicking(!picking); }}>
+            {picking ? 'Back to question' : 'New question'}
+          </button>}
+        </div>
       </header>
       {error && <p role="alert">{error}</p>}
       {pending && (
@@ -352,16 +385,17 @@ function ProjectReview({
           </button>
         </p>
       )}
-      {threads.length > 0 && (
+      {switching && !choosing && threads.length > 1 && (
         <section className="review-threads" aria-label="Your questions">
           <h2>Your questions</h2>
           <ul>
             {[...threads].reverse().map((t) => (
               <li key={t.annotationId}>
                 <button
-                  className="review-thread"
+                  className="review-thread" disabled={writing}
                   aria-pressed={chosen === t.annotationId}
                   onClick={() => {
+                    setSwitching(false);
                     setChosen(t.annotationId);
                     setDraft(null);
                     setCompose(false);
@@ -369,7 +403,7 @@ function ProjectReview({
                 >
                   <span>{t.messages[0]?.draft.text.slice(0, 160)}</span>
                   <small>
-                    {t.anchor?.resource ? name(t.anchor.resource) : ''}
+                    {pathOf(t)}
                     {t.decisions?.length
                       ? ' · ' + t.decisions.length + (t.decisions.length === 1 ? ' decision' : ' decisions')
                       : ''}
@@ -380,7 +414,7 @@ function ProjectReview({
           </ul>
         </section>
       )}
-      <section className="review-results" aria-label="Kept results">
+      {(showResults || !canAsk) && <section className="review-results" aria-label="Kept results">
         {!canAsk ? (
           <p role="status">
             New questions are unavailable. This project needs the Annotations
@@ -436,7 +470,7 @@ function ProjectReview({
             )}
           </>
         )}
-      </section>
+      </section>}
       {compose && (
         <section>
           <h2>Your question</h2>
@@ -445,29 +479,44 @@ function ProjectReview({
               <strong>{name(subject)}</strong> · Version <code>{subject.version.slice(0, 8)}</code>
             </p>
           )}
+          {!picking && threads.length > 0 && <button disabled={opening || busy || !!pending}
+            aria-expanded={retargeting} onClick={() => setRetargeting(!retargeting)}>
+            {retargeting ? 'Hide results' : 'Change result'}
+          </button>}
           <p className="review-delivery">Keep this question in the project. You can send it to an Agent afterwards.</p>
           {draftView}
-          <button
+          <button className="review-submit"
             disabled={!canAsk || opening || busy || !!pending || !draftState.ready}
             onClick={() => void ask()}
           >
             Keep question
           </button>
-          <button disabled={opening || busy || !!pending} onClick={() => { setCompose(false); setDraft(null); }}>Cancel</button>
+          <button disabled={opening || busy || !!pending} onClick={() => { setPicking(false); setRetargeting(false); setCompose(false); setDraft(null); }}>Cancel</button>
         </section>
       )}
-      {thread && (
-        <>
+      {thread && !choosing && (
+        <div className="review-body">
           <article className="review-question">
             <h2>The question</h2>
-            <p>{thread.messages[0].draft.text}</p>
             <small className="review-subject">{thread.anchor.resource
-              ? <>{name(thread.anchor.resource)} · Version <code>{thread.anchor.resource.version.slice(0, 8)}</code></>
+              ? <>{pathOf(thread)} · <code>{thread.anchor.resource.version.slice(0, 8)}</code>
+                {onOpenResource && exact.has(versionKey(thread.anchor.resource)) &&
+                  <button onClick={() => onOpenResource(thread.anchor.resource)}>Open original</button>}
+              </>
               : <>Original {thread.anchor.kind} version retained</>}</small>
+            {renderText ? renderText(thread.messages[0].draft.text)
+              : <p style={{ whiteSpace: 'pre-wrap' }}>{thread.messages[0].draft.text}</p>}
           </article>
+          {renderRelated && <aside className="review-related">
+            {renderRelated(thread, canAsk && !writing ? (r) => void newQuestion(r) : undefined)}
+          </aside>}
+          <div className="review-rest">
           {thread.messages.slice(1).map((m: any) => (
             <article key={m.id} className="review-reply">
               <h2>{m.author.startsWith('agent:') ? 'Agent reply' : 'Reply'}</h2>
+              {m.author.startsWith('agent:') && !m.resources?.length && (
+                <small className="reply-unlinked">No file versions linked to this reply</small>
+              )}
               {renderText ? (
                 renderText(m.draft.text)
               ) : (
@@ -503,18 +552,20 @@ function ProjectReview({
             </article>
           ))}
           {compare && renderComparison?.(...compare)}
-          {renderCodeChanges?.(thread.annotationId)}
           <section className="review-decision">
             <h2>Your decision</h2>
             {!reply ? (
               <p>
-                The Agent has not linked exact result versions in a reply yet.
+                {agentReplies.length
+                  ? 'No result versions are linked to an Agent reply. Ask the Agent to link the files before you decide.'
+                  : 'You can decide once an Agent replies with specific result versions.'}
               </p>
             ) : (
               <>
                 <p>
-                  Applies to the results linked by this reply. New versions need
-                  their own decision.
+                  This decision covers only {reply.resources.map((r: Ref) =>
+                    name(r).split('/').at(-1) + ' · ' + r.version.slice(0, 8)).join(', ')}.
+                  New versions need their own decision.
                 </p>
                 <button
                   disabled={busy || !!pending}
@@ -523,12 +574,13 @@ function ProjectReview({
                   Accept these versions
                 </button>{' '}
                 <button
-                  disabled={busy || !!pending}
+                  disabled={writing}
                   onClick={() => {
                     setCompose(false);
+                    setOpening(true);
                     void openDraft('review-reason').catch((e) =>
                       setError(e.message)
-                    );
+                    ).finally(() => setOpening(false));
                   }}
                 >
                   Write a reason
@@ -536,6 +588,7 @@ function ProjectReview({
                 {draft && !compose && (
                   <>
                     {draftView}
+                    <button disabled={busy || !!pending} onClick={() => setDraft(null)}>Cancel reason</button>
                     <button
                       disabled={busy || !draftState.ready || !!pending}
                       onClick={() => void decide('needs-changes')}
@@ -632,25 +685,36 @@ function ProjectReview({
               Export evidence…
             </button>
           )}
+          {renderCodeChanges && <details>
+            <summary>Code observations</summary>
+            {renderCodeChanges(thread.annotationId)}
+          </details>}
           <details>
             <summary>Versions and source details</summary>
-            <pre>
-              {JSON.stringify(
-                {
-                  annotationId: thread.annotationId,
-                  version: thread.version,
-                  anchor: thread.anchor,
-                  sourceStatus: thread.sourceStatus
-                },
-                null,
-                2
-              )}
-            </pre>
+            <dl className="review-record">
+              <dt>Question</dt><dd>{thread.messages[0].at}</dd>
+              {thread.anchor.resource && <>
+                <dt>Original</dt><dd>{pathOf(thread)} · {thread.anchor.resource.version.slice(0, 12)}</dd>
+              </>}
+              {agentReplies.length > 0 && <>
+                <dt>Latest Agent reply</dt><dd>{agentReplies.at(-1).at}</dd>
+              </>}
+            </dl>
+            <details>
+              <summary>Raw record</summary>
+              <pre>{JSON.stringify({
+                annotationId: thread.annotationId,
+                version: thread.version,
+                anchor: thread.anchor,
+                sourceStatus: thread.sourceStatus
+              }, null, 2)}</pre>
+            </details>
           </details>
-        </>
+          </div>
+        </div>
       )}
-      {!thread && !compose && threads.length > 0 && (
-        <p>Choose one of your questions, or a result to ask about.</p>
+      {!thread && !choosing && threads.length > 0 && !error && (
+        <p role="status">Opening question…</p>
       )}
     </section>
   );

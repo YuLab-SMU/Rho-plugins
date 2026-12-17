@@ -1,6 +1,6 @@
 # Current component status
 
-Updated: 2026-12-16.
+Updated: 2026-12-17.
 
 Notebook, Figures, Documents, Annotations and Tables preserve analysis context across restart and edits. Remote leases distinguish unverified observations from connected sessions. SSH and serverctl support same-place disk recovery and independent notebook forks. A busy session can serve a dated preview without a memory fork. Interactive figures include remote inline plots, scalar `imshow` grids, recorded PDF pages and external PNG regions with explicit source rows. Failed Python restores block queued code, shared pickles retain aliases and compact run identities survive receipt eviction. Saved figures disambiguate identical files by path and validate selections against the original cell and record. Direct pandas scatter retains bounded drawing-time snapshots. R inspection supports list-backed ggplots. Shared draft bases, reply preflight and delimited record parsing are available to the application. See the [kernel](../plugins/kernel/README.md) and [figures](../plugins/figures/README.md) limits.
 
@@ -84,8 +84,8 @@ and PCA trial, result recording and audited report; stale plans were refused.
 The application [episode](https://github.com/YuLab-SMU/Rho/blob/main/docs/THIRD-PARTY-PLUGINS-EPISODE.md)
 keeps failures and limits. No npm publication or biological validity is claimed.
 
-Annotations 0.5.3 retains the question draft across result changes and identifies the exact subject. Direct replies are distinguished from frozen-context delivery. Console 0.3.8 separates editing from rerunning and preserves pending input. A local browser replay covered both, including a disabled project. Focused checks passed on macOS with four Windows-only skips.
-Files 0.5.0, Annotations 0.5.3 and Tables 0.5.0 supply immutable captures,
+Review opens the saved question first. Project files are separate from a reply's linked evidence. Annotations 0.5.4 retains the question draft across result changes and identifies the exact subject. Direct replies are distinguished from frozen-context delivery. Console 0.3.8 separates editing from rerunning and preserves pending input. A local browser replay covered both, including a disabled project. Focused checks passed on macOS with four Windows-only skips.
+Tables 0.5.3 counts literal column values in bounded complete CSV and TSV captures. Files 0.5.0, Annotations 0.5.4 and Tables supply immutable captures,
 version-bound human decisions and explicit multi-field comparison. Documents
 0.4.8 adds confirmed selection review and captured text comparison, and hands an
 embedding view its editor (`onEditor`); 0.4.9 shows its header controls only while
