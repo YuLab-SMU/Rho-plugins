@@ -5,13 +5,25 @@
   color-scheme: light dark;
   --surface: #fff; --well: #f5f6f9; --ink: #20212b; --muted: #606373; --line: #dfe1e9;
   --accent: #5046c8; --on-accent: #fff; --selected: #eeedfc;
+  --notice-bg: #fff5df; --notice-ink: #715115; --err-bg: #fff0ef; --err-ink: #8c3030;
   font: 14px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--surface);
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-rho-theme="light"]) {
+    color-scheme: dark;
     --surface: #1b1c22; --well: #24252e; --ink: #eeeef4; --muted: #b0b1c0; --line: #3e404b;
     --accent: #aba6ff; --on-accent: #17162b; --selected: #34314f;
+    --notice-bg: #362c18; --notice-ink: #f4d38c; --err-bg: #3b1e22; --err-ink: #fca5a5;
   }
+}
+:root[data-rho-theme="dark"] {
+  color-scheme: dark;
+  --surface: #1b1c22; --well: #24252e; --ink: #eeeef4; --muted: #b0b1c0; --line: #3e404b;
+  --accent: #aba6ff; --on-accent: #17162b; --selected: #34314f;
+  --notice-bg: #362c18; --notice-ink: #f4d38c; --err-bg: #3b1e22; --err-ink: #fca5a5;
+}
+:root[data-rho-theme="light"] {
+  color-scheme: light;
 }
 * { box-sizing: border-box; }
 body { margin: 0 auto; padding: clamp(14px, 2.5vw, 32px); overflow-wrap: anywhere; }
@@ -26,6 +38,7 @@ button { font-size: 13px; font-weight: 520; cursor: pointer; }
 button:hover:not(:disabled) { background: var(--selected); color: var(--accent); }
 button:disabled { opacity: .55; cursor: default; }
 button[aria-pressed=true], button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+button[aria-pressed=true]:hover:not(:disabled), button.primary:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); border-color: var(--accent); opacity: .94; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 summary { cursor: pointer; font-weight: 550; }
 h3 { font-size: 13px; margin: 0; }
@@ -34,14 +47,16 @@ h3 { font-size: 13px; margin: 0; }
 .tag { font-weight: 650; }
 #selection-title { margin: 6px 0 10px; }
 #status:not(:empty) { color: var(--accent); font-size: 13px; }
+#status.muted:not(:empty) { color: var(--muted); }
 #layout { margin-left: auto; }
 header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+header > div { min-width: 0; flex: 1; }
 .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:10px 0 16px}
 .controls label{display:grid;gap:3px;font-size:12px;color:var(--muted)}
 .controls .source{flex:1;min-width:180px}
 details.prepare{border-bottom:1px solid var(--line);margin-bottom:14px;padding:8px 0}
-.notice{padding:9px 12px;background:#fff5df;border-radius:6px;color:#715115}
-.error{color:#8c3030;background:#fff0ef;padding:10px;border-radius:6px}
+.notice{padding:9px 12px;background:var(--notice-bg);border-radius:6px;color:var(--notice-ink)}
+.error{color:var(--err-ink);background:var(--err-bg);padding:10px;border-radius:6px}
 .status:empty,.error:empty{display:none}
 .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 .toolbar select{flex:1;max-width:440px}
@@ -51,13 +66,14 @@ details.prepare{border-bottom:1px solid var(--line);margin-bottom:14px;padding:8
 .plot{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .plot h3{padding:9px 12px;border-bottom:1px solid var(--line);color:var(--muted)}
 .svg-wrap{width:100%;overflow:auto}
-.svg-wrap svg{display:block;width:100%;height:auto;min-height:180px;max-height:570px}
+.svg-wrap svg{display:block;width:100%;height:auto;min-height:180px;max-height:460px}
 .svg-wrap svg{pointer-events:none}
-.svg-wrap svg [data-rho-key]{pointer-events:all;cursor:pointer;transition:opacity .12s}
-.svg-wrap svg .muted{opacity:.15}
+.svg-wrap svg [data-rho-key], .svg-wrap svg .rho-hit, .svg-wrap svg .rho-tip-text{pointer-events:all;cursor:pointer;transition:opacity .12s}
+.svg-wrap svg .rho-tip-text:hover{fill:#5046c8!important;font-weight:600}
+.svg-wrap svg .muted{opacity:.42}
 .svg-wrap svg .linked{stroke:#c58a25!important;stroke-width:2.4px!important;opacity:1}
 .svg-wrap svg .selected{stroke:#bd5b1e!important;stroke-width:3.5px!important;opacity:1}
-.svg-wrap svg [data-rho-key]:focus-visible{outline:2px solid #5046c8;outline-offset:3px}
+.svg-wrap svg [data-rho-key]:focus-visible{outline:2px dashed #5046c8;outline-offset:4px}
 .svg-wrap svg [data-rho-key][aria-disabled=true]{cursor:progress}
 .inspector{padding:14px;background:var(--well);border:1px solid var(--line);border-radius:8px;align-self:start;min-width:0}
 .tag{font-size:11px;color:var(--accent);text-transform:uppercase;letter-spacing:1px}
@@ -75,7 +91,7 @@ details.prepare{border-bottom:1px solid var(--line);margin-bottom:14px;padding:8
 #source-state{font-size:12px}
 #layout{display:flex;gap:4px}
 #figure-title{margin-bottom:4px}
-#refresh{white-space:nowrap}
+#refresh{flex-shrink:0;white-space:nowrap}
 @media(max-width:850px){.workspace{grid-template-columns:minmax(0,1fr)}
 .inspector{display:block}
 .members{max-height:160px}
@@ -112,32 +128,92 @@ h1{font-size:19px}
 <section id="work" hidden><h2 id="figure-title"></h2><p id="source-state"></p><div class="workspace"><div id="plots" class="plots"></div><aside class="inspector"><div class="tag" id="selection-kind">Selection</div><h2 id="selection-title">Choose a node or a term</h2><p id="selection-help"></p><dl id="facts" class="facts"></dl><ul id="members" class="members"></ul><button id="clear">Clear selection</button><div class="options"><label for="entity-picker">Select by name</label><select id="entity-picker"><option value="">Choose an object</option></select></div><div id="context-actions"><button id="context-button">Show Agent context</button></div><pre class="context" id="context" hidden></pre></aside></div><div id="notes" class="notes"></div></section>
 <script>
 const $=id=>document.getElementById(id);let current=null,layout=rho.viewMode==='circular'?'circular':'rectangular',saving=false,loadSequence=0;
+function applyHostTheme(theme){if(theme==='dark'||theme==='light')document.documentElement.dataset.rhoTheme=theme}
+if(window.rho?.theme)applyHostTheme(window.rho.theme);
+window.addEventListener('rho-theme-change',e=>applyHostTheme(e.detail));
+function entityOptionLabel(e){
+  if(e.kind==='term')return e.label+' · '+(e.attributes?.ID||'');
+  if(e.kind==='clade'&&Array.isArray(e.members)&&e.members.length){
+    const preview=e.members.slice(0,2).join(', ')+(e.members.length>2?', +'+(e.members.length-2):'');
+    return e.label+' · '+preview;
+  }
+  return e.label;
+}
+function setStatus(msg,muted=false){const el=$('status');el.textContent=msg;el.classList.toggle('muted',!!muted)}
 $('adapter').addEventListener('change',()=>{$('terms').hidden=$('adapter').value!=='enrichplot'});
 const call=async(op,input={})=>{const r=await rho.call(op,input);if(r.state!=='completed')throw new Error(r.error||'The operation has not completed. Observe its original invocation.');return r.value};
-const report=e=>{$('error').textContent=e.message||String(e);$('status').textContent=''};
+const report=e=>{$('error').textContent=e.message||String(e);setStatus('')};
 const text=(tag,value)=>{const e=document.createElement(tag);e.textContent=value;return e};
 async function refresh(preferred){$('error').textContent='';const data=await call('list');$('figure-picker').replaceChildren(new Option('Choose a captured figure',''));for(const f of data.figures){const o=new Option(f.title+(f.unavailable?' · incomplete':''),f.id);o.disabled=!!f.unavailable;$('figure-picker').add(o)}const id=preferred||current?.id||data.figures.find(f=>!f.unavailable)?.id;if(id){$('figure-picker').value=id;await load(id)}else{$('prepare').open=true}}
-async function load(id){const sequence=++loadSequence;$('status').textContent='Reading captured figure…';const value=await call('read',{id});if(sequence!==loadSequence)return;current=value;$('work').hidden=false;$('empty').hidden=true;$('status').textContent='';$('context').hidden=true;$('figure-title').textContent=value.figure.title;$('figure-title').hidden=$('figure-picker').selectedOptions[0]?.textContent===value.figure.title;$('source-state').textContent=value.sourceState==='unchanged'?'Captured from '+value.figure.source.path:'Source '+value.sourceState+' since capture. These plots and selections retain the captured version.';$('source-state').className=value.sourceState==='unchanged'?'':'notice';$('layout').replaceChildren();if(value.figure.adapter==='ggtree'){for(const p of value.figure.plots){const button=text('button',p.title);button.dataset.layout=p.id;button.onclick=()=>{layout=p.id;rho.rememberMode?.(layout);draw()};$('layout').append(button)}}$('entity-picker').replaceChildren(new Option('Choose an object',''));for(const e of value.figure.entities)$('entity-picker').add(new Option(e.label+(e.kind==='term'?' · '+e.attributes.ID:''),e.key));$('notes').replaceChildren(...value.figure.notes.map(n=>text('p',n)));draw()}
-function svgFor(plot){const doc=new DOMParser().parseFromString(plot.svg,'image/svg+xml');if(doc.querySelector('parsererror'))throw new Error('Captured SVG is malformed.');const allowed=new Set(['svg','g','defs','clipPath','rect','circle','ellipse','line','polyline','polygon','path','text','tspan','title','desc','style']);for(const e of [...doc.querySelectorAll('*')]){if(!allowed.has(e.localName)||(e.localName==='style'&&/@|url\(/i.test(e.textContent))){e.remove();continue}for(const a of [...e.attributes])if(/^on/i.test(a.name)||/href$/i.test(a.name)||(/url\(/i.test(a.value)&&!/url\(#[\w.-]+\)/.test(a.value)))e.removeAttribute(a.name)}const svg=document.importNode(doc.documentElement,true);svg.setAttribute('aria-label',plot.title);const entities=new Map(current.figure.entities.map(e=>[e.key,e]));for(const mark of svg.querySelectorAll('[data-rho-key]')){const e=entities.get(mark.dataset.rhoKey);if(!e)throw new Error('A plotted mark has no captured entity.');mark.setAttribute('aria-label',e.label);const title=document.createElementNS('http://www.w3.org/2000/svg','title');title.textContent=e.label;mark.append(title);mark.addEventListener('click',()=>choose(e.key));mark.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();choose(e.key)}})}return svg}
-function draw(){if(!current)return;$('plots').replaceChildren();const tree=current.figure.adapter==='ggtree';$('plots').classList.toggle('linked',!tree);for(const b of $('layout').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.layout===layout));for(const plot of current.figure.plots.filter(p=>!tree||p.id===layout)){const article=document.createElement('article');article.className='plot';article.dataset.plot=plot.id;article.append(text('h3',plot.title));const box=document.createElement('div');box.className='svg-wrap';box.append(svgFor(plot));article.append(box);$('plots').append(article)}paint()}
-function paint(){const keys=current.selection.keys,chosen=current.figure.entities.filter(e=>keys.includes(e.key));const linked=new Set(chosen.flatMap(e=>e.related));for(const mark of $('plots').querySelectorAll('[data-rho-key]')){const key=mark.dataset.rhoKey;mark.classList.toggle('selected',keys.includes(key));mark.classList.toggle('linked',!keys.includes(key)&&linked.has(key));mark.classList.toggle('muted',keys.length>0&&!keys.includes(key)&&!linked.has(key));mark.setAttribute('aria-pressed',String(keys.includes(key)));mark.setAttribute('aria-disabled',String(saving))}const e=chosen[0];$('selection-kind').textContent=e?.kind||'Selection';$('selection-title').textContent=e?.label||'Choose a node or a term';$('selection-help').textContent=e?(e.kind==='tip'?'Selected tip':e.kind==='clade'?'Members of this captured clade':e.kind==='term'?'Genes contributing to this result':'Displayed terms containing this gene'):'Click a plotted point, or choose an object by name.';$('members').replaceChildren(...(e?.members||[]).map(m=>text('li',m)));$('facts').replaceChildren();for(const [key,value]of Object.entries(e?.attributes||{})){if(key==='nodeInSnapshot')continue;$('facts').append(text('dt',({tipCount:'Tips',ID:'Term ID',adjustedP:'Adjusted p',geneRatio:'Gene ratio',count:'Genes',termsShown:'Terms shown'})[key]||key),text('dd',typeof value==='number'&&!Number.isInteger(value)?Number(value.toPrecision(5)):value))}$('entity-picker').value=e?.key||'';$('clear').disabled=saving||!keys.length;
+async function load(id){const sequence=++loadSequence;setStatus('Reading captured figure…',true);const value=await call('read',{id});if(sequence!==loadSequence)return;current=value;$('work').hidden=false;$('empty').hidden=true;setStatus('');$('context').hidden=true;$('context-button').textContent='Show Agent context';$('figure-title').textContent=value.figure.title;$('figure-title').hidden=$('figure-picker').selectedOptions[0]?.textContent===value.figure.title;$('source-state').textContent=value.sourceState==='unchanged'?'Captured from '+value.figure.source.path:'Source '+value.sourceState+' since capture. These plots and selections retain the captured version.';$('source-state').className=value.sourceState==='unchanged'?'':'notice';$('layout').replaceChildren();if(value.figure.adapter==='ggtree'){for(const p of value.figure.plots){const button=text('button',p.title);button.dataset.layout=p.id;button.onclick=()=>{layout=p.id;rho.rememberMode?.(layout);draw()};$('layout').append(button)}}$('entity-picker').replaceChildren(new Option('Choose an object',''));for(const e of value.figure.entities)$('entity-picker').add(new Option(entityOptionLabel(e),e.key));$('notes').replaceChildren(...value.figure.notes.map(n=>text('p',n)));draw()}
+function svgFor(plot){const doc=new DOMParser().parseFromString(plot.svg,'image/svg+xml');if(doc.querySelector('parsererror'))throw new Error('Captured SVG is malformed.');const allowed=new Set(['svg','g','defs','clipPath','rect','circle','ellipse','line','polyline','polygon','path','text','tspan','title','desc','style']);for(const e of [...doc.querySelectorAll('*')]){if(!allowed.has(e.localName)||(e.localName==='style'&&/@|url\(/i.test(e.textContent))){e.remove();continue}for(const a of [...e.attributes])if(/^on/i.test(a.name)||/href$/i.test(a.name)||(/url\(/i.test(a.value)&&!/url\(#[\w.-]+\)/.test(a.value)))e.removeAttribute(a.name)}const svg=document.importNode(doc.documentElement,true);svg.setAttribute('aria-label',plot.title);const entities=new Map(current.figure.entities.map(e=>[e.key,e]));const byTipLabel=new Map(current.figure.entities.filter(e=>e.kind==='tip').map(e=>[e.label.trim(),e]));for(const mark of [...svg.querySelectorAll('[data-rho-key]')]){const e=entities.get(mark.dataset.rhoKey);if(!e)throw new Error('A plotted mark has no captured entity.');const label=entityOptionLabel(e);mark.setAttribute('aria-label',label);const title=document.createElementNS('http://www.w3.org/2000/svg','title');title.textContent=label;mark.append(title);mark.addEventListener('click',()=>choose(e.key));mark.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();choose(e.key)}});if(mark.localName==='circle'&&mark.parentNode){const hit=document.createElementNS('http://www.w3.org/2000/svg','circle');hit.setAttribute('cx',mark.getAttribute('cx')||'0');hit.setAttribute('cy',mark.getAttribute('cy')||'0');hit.setAttribute('r','10');hit.setAttribute('fill','transparent');hit.setAttribute('class','rho-hit');const ht=document.createElementNS('http://www.w3.org/2000/svg','title');ht.textContent=label;hit.append(ht);hit.addEventListener('click',()=>choose(e.key));mark.parentNode.insertBefore(hit,mark)}}for(const lbl of svg.querySelectorAll('text')){const txt=(lbl.textContent||'').trim();const tip=byTipLabel.get(txt);if(tip){lbl.classList.add('rho-tip-text');lbl.setAttribute('role','button');lbl.setAttribute('aria-label','Select '+tip.label);lbl.addEventListener('click',()=>choose(tip.key))}}return svg}
+function tightenCircularViewBox(svg){
+  try{
+    const rootCtm=svg.getCTM();
+    if(!rootCtm)return;
+    const inv=rootCtm.inverse();
+    const pt=svg.createSVGPoint();
+    let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+    for(const el of svg.querySelectorAll('path,line,polyline,circle,text')){
+      if(el.classList.contains('rho-hit'))continue;
+      const b=el.getBBox(),ctm=el.getCTM();
+      if(!b||!ctm||(!b.width&&!b.height))continue;
+      const m=inv.multiply(ctm);
+      for(const [cx,cy] of [[b.x,b.y],[b.x+b.width,b.y],[b.x,b.y+b.height],[b.x+b.width,b.y+b.height]]){
+        pt.x=cx;pt.y=cy;
+        const p=pt.matrixTransform(m);
+        if(Number.isFinite(p.x)&&Number.isFinite(p.y)){
+          if(p.x<minX)minX=p.x;if(p.y<minY)minY=p.y;
+          if(p.x>maxX)maxX=p.x;if(p.y>maxY)maxY=p.y;
+        }
+      }
+    }
+    if(Number.isFinite(minX)&&maxX>minX&&maxY>minY){
+      const pad=Math.max(22,Math.min(maxX-minX,maxY-minY)*0.09);
+      const x=minX-pad,y=minY-pad,w=maxX-minX+pad*2,h=maxY-minY+pad*2;
+      svg.setAttribute('viewBox',`${x.toFixed(1)} ${y.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}`);
+      for(const cp of svg.querySelectorAll('clipPath rect')){
+        cp.setAttribute('x',String(x));cp.setAttribute('y',String(y));
+        cp.setAttribute('width',String(w));cp.setAttribute('height',String(h));
+      }
+      for(const rect of svg.querySelectorAll('rect')){
+        if(rect.closest('clipPath'))continue;
+        const rw=Number(rect.getAttribute('width')||0),rh=Number(rect.getAttribute('height')||0);
+        if(rw>150&&rh>150){rect.setAttribute('x',String(x));rect.setAttribute('y',String(y));rect.setAttribute('width',String(w));rect.setAttribute('height',String(h));}
+      }
+    }
+  }catch{}
+}
+function draw(){if(!current)return;$('plots').replaceChildren();const tree=current.figure.adapter==='ggtree';$('plots').classList.toggle('linked',!tree);for(const b of $('layout').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.layout===layout));for(const plot of current.figure.plots.filter(p=>!tree||p.id===layout)){const article=document.createElement('article');article.className='plot';article.dataset.plot=plot.id;article.append(text('h3',plot.title));const box=document.createElement('div');box.className='svg-wrap';const svg=svgFor(plot);box.append(svg);article.append(box);$('plots').append(article);if(tree&&plot.id==='circular')requestAnimationFrame(()=>tightenCircularViewBox(svg))}paint()}
+function paint(){const keys=current.selection.keys,chosen=current.figure.entities.filter(e=>keys.includes(e.key));const linked=new Set(chosen.flatMap(e=>e.related));for(const mark of $('plots').querySelectorAll('[data-rho-key]')){const key=mark.dataset.rhoKey;mark.classList.toggle('selected',keys.includes(key));mark.classList.toggle('linked',!keys.includes(key)&&linked.has(key));mark.classList.toggle('muted',keys.length>0&&!keys.includes(key)&&!linked.has(key));mark.setAttribute('aria-pressed',String(keys.includes(key)));mark.setAttribute('aria-disabled',String(saving))}const e=chosen[0];$('selection-kind').textContent=e?.kind||'Selection';$('selection-title').textContent=e?.label||'Choose a node or a term';$('selection-help').textContent=e?(e.kind==='tip'?'Selected tip':e.kind==='clade'?'Members of this captured clade':e.kind==='term'?'Genes contributing to this result':'Displayed terms containing this gene'):'Click a plotted point, tip label, or choose an object by name.';$('members').replaceChildren(...(e?.members||[]).map(m=>text('li',m)));$('facts').replaceChildren();for(const [key,value]of Object.entries(e?.attributes||{})){if(key==='nodeInSnapshot')continue;$('facts').append(text('dt',({tipCount:'Tips',ID:'Term ID',adjustedP:'Adjusted p',geneRatio:'Gene ratio',count:'Genes',termsShown:'Terms shown'})[key]||key),text('dd',typeof value==='number'&&!Number.isInteger(value)?Number(value.toPrecision(5)):value))}$('entity-picker').value=e?.key||'';$('clear').disabled=saving||!keys.length;
   $('entity-picker').disabled=saving;
   $('context-button').disabled=saving;
   $('work').setAttribute('aria-busy',String(saving));
 }
-async function choose(key){
+async function choose(key,blurPlot=false){
   if(saving||!current)return;
+  if(blurPlot&&document.activeElement&&$('plots').contains(document.activeElement))document.activeElement.blur();
   const target=current;
-  saving=true;paint();$('error').textContent='';$('status').textContent='Saving selection…';
+  saving=true;paint();$('error').textContent='';setStatus(key?'Saving selection…':'Clearing selection…',true);
   try{
     const value=await call('select',{id:target.id,expectedDigest:target.digest,expectedRevision:target.selection.revision,keys:key?[key]:[]});
     target.selection=value;
     if(current!==target)return;
-    $('context').hidden=true;paint();$('status').textContent='Selection saved · available to your Agent';
+    $('context').hidden=true;$('context-button').textContent='Show Agent context';paint();
+    if(key){
+      const picked=target.figure.entities.find(e=>e.key===key);
+      setStatus('Selection saved ('+(picked?entityOptionLabel(picked):key)+') · available to your Agent',false);
+    }else{
+      setStatus('Selection cleared · no object shared with your Agent',true);
+    }
   }catch(e){if(current===target)report(e)}finally{saving=false;paint()}
 }
-$('clear').onclick=()=>choose(null);$('entity-picker').onchange=e=>choose(e.target.value||null);$('figure-picker').onchange=e=>{if(e.target.value)load(e.target.value).catch(report)};$('refresh').onclick=()=>refresh().catch(report);
-$('context-button').onclick=async()=>{const target=current;try{const value=await call('selection',{id:target.id,expectedDigest:target.digest});if(current!==target)return;$('context').textContent=JSON.stringify(value,null,2);$('context').hidden=false}catch(e){if(current===target)report(e)}};
-$('capture-form').onsubmit=async event=>{event.preventDefault();$('error').textContent='';$('capture').disabled=true;try{const result=await call('capture',{adapter:$('adapter').value,source:$('source').value.trim(),showCategory:Number($('category-count').value)});$('status').textContent='Rendering in R…';const deadline=Date.now()+120000;for(;;){const observed=await call('cell',{cellId:result.cell.cellId});const cell=observed.cells[0];if(cell.state==='done')break;if(['error','unknown','interrupted'].includes(cell.state))throw new Error('Capture '+cell.state+': '+cell.outputs.map(o=>o.text||'').join('\n')+' '+JSON.stringify(cell.error||''));if(Date.now()>deadline)throw new Error('Still observing cell '+result.cell.cellId+'. Check Notebook; this capture was not resubmitted.');await new Promise(r=>setTimeout(r,500))}$('prepare').open=false;await refresh(result.id)}catch(e){report(e)}finally{$('capture').disabled=false}};
+$('clear').onclick=()=>choose(null,true);$('entity-picker').onchange=e=>choose(e.target.value||null,true);$('figure-picker').onchange=e=>{if(e.target.value)load(e.target.value).catch(report)};$('refresh').onclick=()=>refresh().catch(report);
+$('context-button').onclick=async()=>{if(!$('context').hidden){$('context').hidden=true;$('context-button').textContent='Show Agent context';return}const target=current;try{const value=await call('selection',{id:target.id,expectedDigest:target.digest});if(current!==target)return;$('context').textContent=JSON.stringify(value,null,2);$('context').hidden=false;$('context-button').textContent='Hide Agent context'}catch(e){if(current===target)report(e)}};
+$('capture-form').onsubmit=async event=>{event.preventDefault();$('error').textContent='';$('capture').disabled=true;$('capture').textContent='Capturing…';setStatus('Submitting capture to R…',true);try{const result=await call('capture',{adapter:$('adapter').value,source:$('source').value.trim(),showCategory:Number($('category-count').value)});setStatus('Rendering in R…',true);const deadline=Date.now()+120000;for(;;){const observed=await call('cell',{cellId:result.cell.cellId});const cell=observed.cells[0];if(cell.state==='done')break;if(['error','unknown','interrupted'].includes(cell.state))throw new Error('Capture '+cell.state+': '+cell.outputs.map(o=>o.text||'').join('\n')+' '+JSON.stringify(cell.error||''));if(Date.now()>deadline)throw new Error('Still observing cell '+result.cell.cellId+'. Check Notebook; this capture was not resubmitted.');await new Promise(r=>setTimeout(r,500))}$('prepare').open=false;await refresh(result.id)}catch(e){report(e)}finally{$('capture').disabled=false;$('capture').textContent='Capture figure'}};
+if(window.rho?.initialSource&&typeof window.rho.initialSource==='string'){
+  $('source').value=window.rho.initialSource;
+  $('prepare').open=true;
+}
 refresh().catch(report);
 </script></body></html>

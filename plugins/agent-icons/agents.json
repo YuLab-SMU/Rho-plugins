@@ -146,7 +146,7 @@
    "maker": "Moonshot AI",
    "agent": true,
    "icon": "icons/kimi.svg",
-   "ink": false,
+   "ink": true,
    "aliases": [
     "kimi-cli",
     "kimi-code"
@@ -398,7 +398,7 @@
    "maker": "Moonshot AI",
    "agent": false,
    "icon": "icons/kimi.svg",
-   "ink": false,
+   "ink": true,
    "aliases": [
     "kimi",
     "moonshot"

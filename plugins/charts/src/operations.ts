@@ -31,6 +31,10 @@ export const operationContracts = {
           "type": "string",
           "minLength": 1
         },
+        "keyColumn": {
+          "type": "string",
+          "minLength": 1
+        },
         "maxPoints": {
           "type": "integer",
           "minimum": 1

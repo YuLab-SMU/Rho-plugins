@@ -129,6 +129,7 @@ export class DocumentSync {
   private lastEdit = 0;
   private seen = 0;
   private seenRevision = 0;
+  private undoExhaustedAt: string | null = null;
   private idle: (() => void)[] = [];
   private listeners = new Set<() => void>();
   private loading?: Promise<Buffer>;
@@ -260,11 +261,14 @@ export class DocumentSync {
     await this.whenIdle();
     if (!this.confirmed || [...this.ports].some(p => p.composing())) return false;
     const base = this.confirmed!;
+    const stateKey = `${base.version}:${base.revision}`;
+    if (method === 'document.undoOwn' && this.undoExhaustedAt === stateKey) return false;
     const text = this.sent;
     this.inflight = true;
     try {
       const result: Buffer = await this.deliver(method, { projectId: this.projectId, documentId: this.documentId, expectedVersion: base.version, expectedRevision: base.revision, changeId: identity(), ...extra });
       this.inflight = false;
+      this.undoExhaustedAt = null;
       this.accept(result);
       if (this.pending && this.source && this.source.text() !== text) { await this.keepAside(this.source.text()); return true; }
       this.sent = result.content; this.draft = result.content; this.notice = '';
@@ -274,6 +278,7 @@ export class DocumentSync {
       this.inflight = false;
       if (this.pending && this.source) { await this.keepAside(this.source.text(), kindOf(error)); return false; }
       const kind = kindOf(error);
+      if (method === 'document.undoOwn' && kind === 'not_found') this.undoExhaustedAt = stateKey;
       this.notice = kind === 'not_found' ? '' : kind === 'conflict' ? 'Later edits overlap that change, so it was left as it is.' : kind === 'stale' ? 'The text changed meanwhile; nothing was undone.' : 'That change could not be undone.';
       if (kind === 'stale') await this.load(); else this.changed();
       return false;

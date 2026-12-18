@@ -114,7 +114,7 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks }: { 
     return <section key={language} className={'nb-proc ' + (active?.state ?? (ckpt ? 'saved' : 'off'))} aria-label={languageName[language] + ' session' + of(book)}>
       <header className="nb-proc-head">
         <span className={'nb-lang ' + language}>{languageName[language]}</span>
-        <h3>{active?.version ? active.version.replace(/^R version (\S+).*$/, 'R $1') : languageName[language]}</h3>
+        <h3>{active?.version ? active.version.replace(/^(?:R version|Python)\s+/i, '') : 'Session'}</h3>
         <span className="nb-proc-state"><span className="nb-dot" aria-hidden="true" />{active ? stateWords[active.state] : ckpt ? 'Saved checkpoint' : 'Not running'}</span>
         <span className="nb-proc-actions">
           {running && <button className="secondary" disabled={asking === 'interrupt:' + running.cellId} onClick={() => void interrupt(running)}>Interrupt</button>}

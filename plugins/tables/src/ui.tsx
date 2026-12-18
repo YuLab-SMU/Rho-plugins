@@ -7,7 +7,7 @@ import { CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowMode
 import { observeTableDom, canonicalDom, type TableRenderObservation } from './dom-observation.js';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { estimateColWidth, opLabel, pageRows, readDensity, rowHeights, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
+import { estimateColWidth, isNumericColumn, opLabel, pageRows, readDensity, rowHeights, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
 
 ModuleRegistry.registerModules([CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule]);
 
@@ -284,6 +284,7 @@ function BoundTable({
   const [viewRange, setViewRange] = useState<{ from: number; to: number } | null>(null);
   const [density, setDensity] = useState<Density>(readDensity);
   const [failure, setFailure] = useState('');
+  const [filterFailed, setFilterFailed] = useState(false);
   const [selected, setSelected] = useState(0);
   const [openPlan, setOpenPlan] = useState<{ plan: TablePlannedColumn; left: number; top: number } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{
@@ -378,12 +379,21 @@ function BoundTable({
             }
           }
           currentQuery.current = { offset: params.startRow, limit: pageRows, sort: sort ? { column: sort.colId, direction: sort.sort } : null, filter: filterRef.current };
-          setFailure(''); setMeta(previous => previous ? { ...previous, filtered: page.filtered, total: page.total } : page);
+          setFailure(''); setFilterFailed(false); setMeta(previous => previous ? { ...previous, filtered: page.filtered, total: page.total } : page);
           // The backend knows the exact filtered count. Reset an earlier short
           // result when the filter is removed, rather than retaining its end.
           params.successCallback(page.rows, page.filtered);
           schedule.current();
-        }, error => { setFailure(error?.message ?? 'Rows could not be read.'); params.failCallback(); });
+        }, error => {
+          setFailure(error?.error?.message ?? error?.message ?? 'Rows could not be read.');
+          if (filterRef.current) {
+            setFilterFailed(true);
+            // Clear infinite skeleton rows instead of leaving the grid stuck in perpetual loading placeholders.
+            params.successCallback([], 0);
+          } else {
+            params.failCallback();
+          }
+        });
     },
   }), [client, projectId, resource?.id, resource?.version]);
 
@@ -457,8 +467,11 @@ function BoundTable({
     return new Set<string>();
   }, [meta?.columns.length, meta?.entityKey, meta?.columns[0]?.name, plannedColumns.length]);
   const activePinned = pinnedCols ?? defaultPinned;
+  const userResized = useRef(false);
+  const lastFitWidth = useRef(0);
   const fitColumns = useCallback(() => requestAnimationFrame(() => {
     if (!root.current?.offsetWidth || !api.current) return;
+    lastFitWidth.current = root.current.offsetWidth;
     if (!isWide) {
       api.current.autoSizeAllColumns();
       const viewport = root.current.querySelector<HTMLElement>('.ag-grid-viewport, .ag-body-viewport');
@@ -470,13 +483,41 @@ function BoundTable({
     requestAnimationFrame(() => { measureScroll(); updateRange(); });
   }), [isWide, measureScroll, updateRange]);
   useEffect(() => { if (active) fitColumns(); }, [active, density, fitColumns]);
+  // Re-fit auto-sized columns when a Studio split or panel dynamically resizes this pane.
+  useEffect(() => {
+    const el = root.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ro = new ResizeObserver(() => {
+      if (!active || !el.offsetWidth) return;
+      const w = el.offsetWidth;
+      if (Math.abs(w - lastFitWidth.current) <= 12) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!userResized.current && !isWide) fitColumns();
+        else { lastFitWidth.current = el.offsetWidth; measureScroll(); }
+      }, 45);
+    });
+    ro.observe(el);
+    return () => { clearTimeout(timer); ro.disconnect(); };
+  }, [active, isWide, fitColumns, measureScroll]);
+  const [popAnchor, setPopAnchor] = useState<{ kind: 'filter' | 'cols' | 'jump'; top: number; left: number; width: number } | null>(null);
+  const computePopPos = useCallback((el: HTMLElement | null, width: number, align: 'left' | 'right') => {
+    if (!el || typeof window === 'undefined') return null;
+    const r = el.getBoundingClientRect();
+    const w = Math.min(width, Math.max(200, window.innerWidth - 16));
+    const rawLeft = align === 'right' ? r.right - w : r.left;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, rawLeft));
+    const top = Math.min(window.innerHeight - 120, r.bottom + 6);
+    return { top, left, width: w };
+  }, []);
   useEffect(() => {
     if (!draft && !colsOpen && !jumpOpen && !openPlan && !ctxMenu) return;
     const onPointer = (event: MouseEvent) => {
       const target = event.target as HTMLElement;
-      if (draft && filterWrap.current && !filterWrap.current.contains(target)) setDraft(null);
-      if (colsOpen && colsWrap.current && !colsWrap.current.contains(target)) setColsOpen(false);
-      if (jumpOpen && jumpWrap.current && !jumpWrap.current.contains(target)) setJumpOpen(false);
+      if (draft && filterWrap.current && !filterWrap.current.contains(target) && !target.closest('.rho-table-filter-pop')) setDraft(null);
+      if (colsOpen && colsWrap.current && !colsWrap.current.contains(target) && !target.closest('.rho-table-cols-pop')) setColsOpen(false);
+      if (jumpOpen && jumpWrap.current && !jumpWrap.current.contains(target) && !target.closest('.rho-table-jump-pop')) setJumpOpen(false);
       if (openPlan && !target.closest('.rho-plan-pop, .rho-th-plan-chip')) setOpenPlan(null);
       if (ctxMenu && !target.closest('.rho-table-ctx-menu')) setCtxMenu(null);
     };
@@ -736,6 +777,7 @@ function BoundTable({
 
     const realCols = cols.map((c): ColDef => {
       const isKey = c.name === meta?.entityKey;
+      const numericLike = isNumericColumn(c, sampleRows.current);
       const ov = overlayByCol.get(c.name);
       const attachedPlans = plansByCol.get(c.name) ?? [];
       const dispForCol = rowDispositions.filter(d => d.filter?.column === c.name);
@@ -753,24 +795,26 @@ function BoundTable({
           onAddColumnNote,
           onTogglePlan: togglePlanCard,
         },
-        headerClass: 'rho-th rho-th-' + c.type
+        headerClass: 'rho-th rho-th-' + (numericLike ? 'number' : c.type)
           + (isKey ? ' rho-th-key' : '')
           + (flashCol === c.name ? ' rho-th-flash' : '')
           + (ov?.locusLabel ? ' rho-th-locus' : '')
           + (ov?.noteCount ? (ov.hasAgentNote ? ' rho-th-has-agent-note' : ' rho-th-has-note') : ''),
-        type: c.type === 'number' ? 'rightAligned' : undefined,
+        type: numericLike ? 'rightAligned' : undefined,
         ...(isWide ? { initialWidth: estimateColWidth(c, sampleRows.current, density, isKey) } : {}),
-        ...(c.type === 'number' ? {} : { maxWidth: 280 }),
+        ...(numericLike ? {} : { maxWidth: 280 }),
         cellRenderer: (p: { value: unknown; data?: Record<string, unknown> }) => {
           if (p.data === undefined) return <span className="rho-table-skel" aria-hidden="true" />;
           const matchedDisp = dispForCol.find(d => rowMatchesDisposition(p.data!, d, meta?.entityKey));
-          const inner = p.value === null
+          const inner = p.value === null || p.value === ''
             ? <Empty />
             : typeof p.value === 'number'
               ? <span className="rho-table-num" title={String(p.value)}>{formatCell(p.value)}</span>
               : typeof p.value === 'boolean'
                 ? <span className="rho-table-bool">{String(p.value)}</span>
-                : <span className="rho-table-text" title={String(p.value ?? '').length > 24 ? String(p.value ?? '') : undefined}>{String(p.value ?? '')}</span>;
+                : numericLike
+                  ? <span className="rho-table-num" title={String(p.value ?? '')}>{String(p.value ?? '')}</span>
+                  : <span className="rho-table-text" title={String(p.value ?? '').length > 24 ? String(p.value ?? '') : undefined}>{String(p.value ?? '')}</span>;
           if (!matchedDisp) return inner;
           return <>{inner}<span className="rho-disp-tag" title={matchedDisp.summary ?? `${matchedDisp.agentName ?? 'Agent'} preview`}>{matchedDisp.badgeLabel}</span></>;
         },
@@ -786,13 +830,27 @@ function BoundTable({
     if (next && String(next.value ?? '').length <= 1024) saved.set(queryKey, next);
     if (saved.size > 32) saved.delete(saved.keys().next().value!);
     clientFilters.set(client, saved);
+    setFailure(''); setFilterFailed(false);
     loadedPages.current.clear(); setFilter(next); filterRef.current = next; api.current?.purgeInfiniteCache();
+  };
+  const defaultOpFor = (column: Column): Filter['op'] => {
+    if (column.type === 'string' && !isNumericColumn(column, sampleRows.current)) return 'contains';
+    return 'eq';
+  };
+  const allowedOpsFor = (column: Column): Filter['op'][] => {
+    const numericLike = isNumericColumn(column, sampleRows.current);
+    const ops = (Object.keys(opLabel) as Filter['op'][]).filter(op => {
+      if (op === 'contains') return column.type === 'string' && !numericLike;
+      if (op === 'lt' || op === 'gt') return numericLike;
+      return true;
+    });
+    return ops;
   };
   const submitDraft = () => {
     if (!draft || !meta || !draft.column.toLocaleLowerCase().includes(filterColQuery.trim().toLocaleLowerCase())) return;
     const column = meta.columns.find(c => c.name === draft.column)!;
     if (draft.op === 'isNull') { applyFilter({ column: column.name, op: 'isNull' }); setDraft(null); return; }
-    const value = typedValue(column, draft.value);
+    const value = typedValue(column, draft.value, draft.op);
     if (value === undefined) return;
     applyFilter({ column: column.name, op: draft.op, value }); setDraft(null);
   };
@@ -822,21 +880,36 @@ function BoundTable({
 
   if (!resource) return <p className="rho-table-none" data-rho-view-state="empty">This view has no table.</p>;
   const draftColumn = draft && meta ? meta.columns.find(c => c.name === draft.column) ?? meta.columns[0] : undefined;
-  const draftValid = !!draft && !!draftColumn && draft.column.toLocaleLowerCase().includes(filterColQuery.trim().toLocaleLowerCase()) && (draft.op === 'isNull' || typedValue(draftColumn, draft.value) !== undefined);
+  const draftOps = draftColumn ? allowedOpsFor(draftColumn) : (['eq', 'isNull'] as Filter['op'][]);
+  const draftValid = !!draft && !!draftColumn && draftOps.includes(draft.op) && draft.column.toLocaleLowerCase().includes(filterColQuery.trim().toLocaleLowerCase()) && (draft.op === 'isNull' || typedValue(draftColumn, draft.value, draft.op) !== undefined);
+  const draftInvalidHint = draft && draftColumn && draft.op !== 'isNull' && draft.value.trim() !== '' && typedValue(draftColumn, draft.value, draft.op) === undefined
+    ? (draft.op === 'lt' || draft.op === 'gt' || draftColumn.type === 'number'
+      ? 'Enter a valid number for this condition.'
+      : draftColumn.type === 'boolean'
+        ? 'Enter true or false.'
+        : 'Enter a valid value.')
+    : '';
   const openFilter = () => {
     setColsOpen(false); setJumpOpen(false);
     if (draft) { setDraft(null); return; }
     if (!meta?.columns.length) return;
+    const pos = computePopPos(filterWrap.current, 300, 'right');
+    if (pos) setPopAnchor({ kind: 'filter', ...pos });
     setFilterColQuery('');
+    const firstCol = meta.columns[0]!;
     setDraft(filter ? { column: filter.column, op: filter.op, value: filter.value === undefined || filter.value === null ? '' : String(filter.value) }
-      : { column: meta.columns[0]!.name, op: 'eq', value: '' });
+      : { column: firstCol.name, op: defaultOpFor(firstCol), value: '' });
     requestAnimationFrame(() => filterValueInput.current?.focus());
   };
   const openColumns = () => {
     setDraft(null); setJumpOpen(false);
     setColsOpen(prev => {
       const next = !prev;
-      if (next) { setColQuery(''); requestAnimationFrame(() => colSearchInput.current?.focus()); }
+      if (next) {
+        const pos = computePopPos(colsWrap.current, 308, 'right');
+        if (pos) setPopAnchor({ kind: 'cols', ...pos });
+        setColQuery(''); requestAnimationFrame(() => colSearchInput.current?.focus());
+      }
       return next;
     });
   };
@@ -844,7 +917,11 @@ function BoundTable({
     setDraft(null); setColsOpen(false);
     setJumpOpen(prev => {
       const next = !prev;
-      if (next) { setJumpDraft(String(viewRange?.from ?? 1)); requestAnimationFrame(() => { jumpInput.current?.focus(); jumpInput.current?.select(); }); }
+      if (next) {
+        const pos = computePopPos(jumpWrap.current, 224, 'left');
+        if (pos) setPopAnchor({ kind: 'jump', ...pos });
+        setJumpDraft(String(viewRange?.from ?? 1)); requestAnimationFrame(() => { jumpInput.current?.focus(); jumpInput.current?.select(); });
+      }
       return next;
     });
   };
@@ -870,11 +947,13 @@ function BoundTable({
   };
   const canJumpRows = !!meta && meta.filtered > pageRows;
   const colLabel = hiddenCols.size > 0 ? `${visibleColsCount}/${colsCount} cols` : `${colsCount} ${colsCount === 1 ? 'col' : 'cols'}`;
-  const countBody = meta ? (filter
-    ? <><strong>{meta.filtered.toLocaleString()}</strong> of {meta.total.toLocaleString()} rows · {colLabel}</>
-    : viewRange && viewRange.from > 1
-      ? <>Rows <strong>{viewRange.from.toLocaleString()}–{viewRange.to.toLocaleString()}</strong> of {meta.total.toLocaleString()} · {colLabel}</>
-      : <><strong>{meta.total.toLocaleString()}</strong> {meta.total === 1 ? 'row' : 'rows'} · {colLabel}</>)
+  const countBody = meta ? (filterFailed && filter
+    ? <>Filter failed · {colLabel}</>
+    : filter
+      ? <><strong>{meta.filtered.toLocaleString()}</strong> of {meta.total.toLocaleString()} rows · {colLabel}</>
+      : viewRange && viewRange.from > 1
+        ? <>Rows <strong>{viewRange.from.toLocaleString()}–{viewRange.to.toLocaleString()}</strong> of {meta.total.toLocaleString()} · {colLabel}</>
+        : <><strong>{meta.total.toLocaleString()}</strong> {meta.total === 1 ? 'row' : 'rows'} · {colLabel}</>)
     : 'Reading rows…';
   const metaControls = <div className="rho-table-meta" data-toolbar-lead="">
     {/* A table without a row key says so where its rows are counted, not as a standing sentence. */}
@@ -882,7 +961,7 @@ function BoundTable({
       <button type="button" className="rho-table-count-btn" aria-haspopup="dialog" aria-expanded={jumpOpen}
         title={(meta && !meta.entityKey && selectable ? 'This table has no row key, so its rows cannot be selected. ' : '') + 'Click to jump to a row'}
         onClick={openJump}>{countBody}<span className="rho-table-count-caret" aria-hidden="true">▾</span></button>
-      {jumpOpen && meta && <form className="rho-table-jump-pop" role="dialog" aria-label="Go to row" onSubmit={e => { e.preventDefault(); const n = Number(jumpDraft); if (Number.isFinite(n) && n >= 1) jumpToRow(n); }}>
+      {jumpOpen && meta && typeof document !== 'undefined' && createPortal(<form className="rho-table-jump-pop" role="dialog" aria-label="Go to row" style={popAnchor?.kind === 'jump' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined} onSubmit={e => { e.preventDefault(); const n = Number(jumpDraft); if (Number.isFinite(n) && n >= 1) jumpToRow(n); }}>
         <div className="rho-table-filter-head"><span>Go to row</span><small>1 – {meta.filtered.toLocaleString()}</small></div>
         <div className="rho-table-jump-row">
           <input ref={jumpInput} type="number" min={1} max={meta.filtered} aria-label="Row number" value={jumpDraft} onChange={e => setJumpDraft(e.target.value)} />
@@ -892,7 +971,7 @@ function BoundTable({
           <button type="button" className="rho-table-cols-link" onClick={() => jumpToRow(1)}>First row</button>
           <button type="button" className="rho-table-cols-link" onClick={() => jumpToRow(meta.filtered)}>Last row</button>
         </div>
-      </form>}
+      </form>, document.body)}
     </div>
       : <span className="rho-table-count" title={meta && !meta.entityKey && selectable ? 'This table has no row key, so its rows cannot be selected.' : undefined}>{countBody}</span>}
     {selected > 0 && <span className="rho-table-sel">{selected} selected</span>}
@@ -912,7 +991,7 @@ function BoundTable({
       <button type="button" className={'rho-table-btn' + (colsOpen || hiddenCols.size > 0 ? ' active' : '')} aria-haspopup="dialog" aria-expanded={colsOpen} title="Find, pin, show or hide columns" onClick={openColumns}>
         <ColumnsIcon /><span>{hiddenCols.size > 0 ? `Cols ${visibleColsCount}/${colsCount}` : 'Columns'}</span>
       </button>
-      {colsOpen && <div className="rho-table-cols-pop" role="dialog" aria-label="Columns">
+      {colsOpen && typeof document !== 'undefined' && createPortal(<div className="rho-table-cols-pop" role="dialog" aria-label="Columns" style={popAnchor?.kind === 'cols' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined}>
         <div className="rho-table-cols-head">
           <span>Columns ({visibleColsCount}/{colsCount})</span>
           <div className="rho-table-cols-head-actions">
@@ -948,11 +1027,11 @@ function BoundTable({
             </div>;
           }) : <p className="rho-table-cols-empty">No columns match “{colQuery.trim()}”.</p>}
         </div>
-      </div>}
+      </div>, document.body)}
     </div>}
     {meta && colsCount > 0 && <div ref={filterWrap} className="rho-table-filter-wrap">
       <button type="button" className={'rho-table-btn' + (draft || filter ? ' active' : '')} aria-haspopup="dialog" aria-expanded={!!draft} onClick={openFilter}><FilterIcon /><span>Filter</span></button>
-      {draft && draftColumn && <form className="rho-table-filter-pop" role="dialog" aria-label="Filter rows" onSubmit={e => { e.preventDefault(); submitDraft(); }}>
+      {draft && draftColumn && typeof document !== 'undefined' && createPortal(<form className="rho-table-filter-pop" role="dialog" aria-label="Filter rows" style={popAnchor?.kind === 'filter' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined} onSubmit={e => { e.preventDefault(); submitDraft(); }}>
         <div className="rho-table-filter-head"><span>Filter rows</span></div>
         <label className="rho-table-filter-field">
           <span>Column</span>
@@ -961,9 +1040,12 @@ function BoundTable({
             setFilterColQuery(e.target.value);
             const matches = query ? meta.columns.filter(c => c.name.toLocaleLowerCase().includes(query)) : [];
             const match = matches.find(c => c.name.toLocaleLowerCase() === query) ?? (matches.length === 1 ? matches[0] : undefined);
-            if (match && draft.column !== match.name) setDraft({ column: match.name, op: 'eq', value: '' });
+            if (match && draft.column !== match.name) setDraft({ column: match.name, op: defaultOpFor(match), value: '' });
           }} />}
-          <select aria-label="Column" value={filterCols.some(c => c.name === draft.column) ? draft.column : ''} onChange={e => setDraft({ ...draft, column: e.target.value, op: 'eq', value: '' })}>
+          <select aria-label="Column" value={filterCols.some(c => c.name === draft.column) ? draft.column : ''} onChange={e => {
+            const nextCol = meta.columns.find(c => c.name === e.target.value);
+            setDraft({ ...draft, column: e.target.value, op: nextCol ? defaultOpFor(nextCol) : 'eq', value: '' });
+          }}>
             {!filterCols.some(c => c.name === draft.column) && <option value="" disabled>{filterCols.length ? 'Choose a matching column' : 'No matching column'}</option>}
             {filterCols.map(c => <option key={c.name} value={c.name}>{c.type === 'string' ? c.name : `${c.name} (${c.type})`}</option>)}
           </select>
@@ -971,18 +1053,19 @@ function BoundTable({
         <label className="rho-table-filter-field">
           <span>Condition</span>
           <select aria-label="Condition" value={draft.op} onChange={e => setDraft({ ...draft, op: e.target.value as Filter['op'] })}>
-            {(Object.keys(opLabel) as Filter['op'][]).filter(op => !(['lt', 'gt'].includes(op) && draftColumn.type === 'boolean')).map(op => <option key={op} value={op}>{opLabel[op]}</option>)}
+            {draftOps.map(op => <option key={op} value={op}>{opLabel[op]}</option>)}
           </select>
         </label>
         {draft.op !== 'isNull' && <label className="rho-table-filter-field">
           <span>Value</span>
-          <input ref={filterValueInput} aria-label="Value" placeholder={draftColumn.type === 'number' ? 'e.g. 25' : draftColumn.type === 'boolean' ? 'true or false' : 'Enter value…'} value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
+          <input ref={filterValueInput} aria-label="Value" aria-invalid={!!draftInvalidHint} placeholder={draft.op === 'lt' || draft.op === 'gt' || draftColumn.type === 'number' ? 'e.g. 25' : draftColumn.type === 'boolean' ? 'true or false' : 'Enter value…'} value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
         </label>}
+        {draftInvalidHint && <p role="alert" style={{ margin: 0, fontSize: 11.5, color: 'var(--color-failed, #b13f38)' }}>{draftInvalidHint}</p>}
         <div className="rho-table-filter-foot">
           <button className="rho-table-btn quiet" type="button" onClick={() => setDraft(null)}>Cancel</button>
           <button className="rho-table-btn primary" type="submit" disabled={!draftValid}>Apply</button>
         </div>
-      </form>}
+      </form>, document.body)}
     </div>}
     <button type="button" className="rho-table-btn rho-table-density-btn" aria-pressed={density === 'comfortable'} title={density === 'compact' ? 'Row spacing: Compact (click for Cozy)' : 'Row spacing: Cozy (click for Compact)'} onClick={() => chooseDensity(density === 'compact' ? 'comfortable' : 'compact')}>
       <DensityIcon /><span>{density === 'compact' ? 'Compact' : 'Cozy'}</span>
@@ -1078,10 +1161,16 @@ function BoundTable({
       {metaControls}
       {actionControls}
     </div>}
-    {failure && <div role="alert" className="rho-table-alert"><span>{failure}</span><button className="rho-table-btn" onClick={() => { setAttempt(n => n + 1); api.current?.purgeInfiniteCache(); }}>Try again</button></div>}
+    {failure && <div role="alert" className="rho-table-alert">
+      <span>{failure}</span>
+      {filter && <button type="button" className="rho-table-btn" onClick={() => openFilter()}>Edit filter</button>}
+      {filter && <button type="button" className="rho-table-btn primary" onClick={() => applyFilter(null)}>Remove filter</button>}
+      {!filter && <button type="button" className="rho-table-btn" onClick={() => { setAttempt(n => n + 1); api.current?.purgeInfiniteCache(); }}>Try again</button>}
+    </div>}
     {observationFailure && <div role="status" className="rho-table-status">{observationFailure}</div>}
     <div className={'rho-table-stage' + (more ? ' has-more' : '') + (scrolledLeft && activePinned.size > 0 ? ' has-left-scroll' : '')} onContextMenu={handleStageContextMenu}>
       {meta && <AgGridReact theme={themes[density]} rowModelType="infinite" datasource={datasource} cacheBlockSize={pageRows} maxBlocksInCache={8} blockLoadDebounceMillis={60} suppressMultiSort maxConcurrentDatasourceRequests={1} columnDefs={columnDefs}
+        overlayNoRowsTemplate={filterFailed ? '<span class="rho-table-empty">Filter could not be applied. Edit or remove the filter above.</span>' : filter ? '<span class="rho-table-empty">No matching rows.</span>' : '<span class="rho-table-empty">No rows.</span>'}
         // Columns take their contents' width, headers included, so a number is never cut to
         // an ellipsis that hides its exponent; wide tables virtualize horizontally and pre-size from a sample.
         defaultColDef={{ resizable: true, minWidth: 64 }} suppressColumnVirtualisation={!isWide}
@@ -1123,7 +1212,7 @@ function BoundTable({
         onViewportChanged={() => { updateRange(); schedule.current(); }}
         onBodyScroll={e => { schedule.current(); if (e.direction === 'horizontal') measureScroll(); else updateRange(); }}
         onSortChanged={() => { loadedPages.current.clear(); schedule.current(); }}
-        onColumnResized={() => { measureScroll(); schedule.current(); }}
+        onColumnResized={e => { if (e.source === 'uiColumnResized') userResized.current = true; measureScroll(); schedule.current(); }}
         onRowClicked={onRowClicked}
         onRowSelected={onSelection}
         onGridReady={e => { api.current = e.api; }} />}

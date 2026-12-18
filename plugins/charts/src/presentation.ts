@@ -24,4 +24,4 @@ export const operationPresentation = {
 } satisfies Record<string, EntryPresentation>;
 export const viewPresentation: EntryPresentation = { description: "Shows a scatter plot whose points trace to their source rows.", displayName: 'Scatter', readOnly: true, runsCode: false };
 
-export const skillPresentation: EntryPresentation = {"displayName": "Chart workspace", "description": "Teaches Claude Code to bind chart columns and keep point selections tied to stable rows."};
+export const skillPresentation: EntryPresentation = {"displayName": "Chart workspace", "description": "Teaches your Agent to bind chart columns and keep point selections tied to stable rows."};

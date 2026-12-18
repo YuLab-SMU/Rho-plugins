@@ -3,15 +3,15 @@ import type { EntryPresentation, PluginPresentation } from '@rho-workspace/plugi
 export const presentation: PluginPresentation = {
   categoryOrder: 30,
   order: 10,
-  description: "Agent connects an external Claude Code session to the project. It shares exact resource context and records view bindings and observed activity; conversation and the model loop stay in Claude Code.",
+  description: "Agent connects external Agent sessions (such as Claude Code, Codex, OpenCode, and other MCP-capable Agents) to the project. It shares exact resource context and records view bindings and observed activity; conversation and the model loop stay in the Agent.",
   icon: {"background": "#EEEAFB", "color": "#5B47C2", "paths": ["M9 3v4M15 3v4M7 7h10v3.5a5 5 0 0 1-10 0zM12 15.5V21"]},
   dependencies: [{"pluginId": "documents", "purpose": "to share the current document buffer"}, {"pluginId": "files", "purpose": "to share registered resource versions"}],
-  uses: "Claude Code through project-scoped MCP",
+  uses: "External Agents through project-scoped MCP",
   developer: "Rho",
   license: "AGPL-3.0-only",
   links: [{"label": "Source", "url": "https://github.com/YuLab-SMU/Rho-plugins/tree/main/plugins/agent"}, {"label": "Privacy", "url": "https://github.com/YuLab-SMU/Rho-plugins/blob/main/PRIVACY.md"}],
   displayName: 'Agent',
-  tagline: 'Connect Claude Code and hand it exact context',
+  tagline: 'Connect external Agents and hand them exact context',
   category: 'Working with your Agent',
   examplePrompts: [
     '“Use the rows I shared from results.csv as context.”',
@@ -42,4 +42,4 @@ export const operationPresentation = {
   'workspace.preview.clear': { order: 67, displayName: 'Clear Studio preview', description: 'Clears one or all declared Studio previews for this principal.', readOnly: false, runsCode: false },
 } satisfies Record<string, EntryPresentation>;
 
-export const skillPresentation: EntryPresentation = {"displayName": "Agent workspace", "description": "Teaches Claude Code to fetch explicit context and preserve the original identity of changes."};
+export const skillPresentation: EntryPresentation = {"displayName": "Agent workspace", "description": "Teaches your Agent to fetch explicit context and preserve the original identity of changes."};

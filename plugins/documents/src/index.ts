@@ -335,7 +335,7 @@ export class Documents {
     if (!joins) doc.undo.push({ content: doc.content, group, author, changeIds: [changeId] });
     else prior.changeIds = [...(prior.changeIds ?? []), changeId].slice(-this.limits.maxHistoryEntries);
     for (const e of sorted.reverse()) doc.content = doc.content.slice(0, e.from) + e.insert + doc.content.slice(e.to);
-    doc.version++; doc.dirty = true;
+    doc.version++; doc.dirty = doc.pendingSave ? true : doc.diskDigest === undefined ? true : digest(doc.content) !== doc.diskDigest;
     const result = this.acknowledge(doc, 'edit', requestDigest, author, now(), change);
     this.recordEdit(doc, before, deltas, 'edit', requestDigest, changeId, group, joins ? lastEntry!.groupId : changeId);
     await this.persist(doc);
@@ -348,7 +348,7 @@ export class Documents {
     requireThat(previous, 'condition', 'There is no acknowledged undo group.');
     await this.keepBase(doc);
     const before = doc.content;
-    doc.content = previous.content; doc.version++; doc.dirty = true;
+    doc.content = previous.content; doc.version++; doc.dirty = doc.pendingSave ? true : doc.diskDigest === undefined ? true : digest(doc.content) !== doc.diskDigest;
     const result = this.acknowledge(doc, 'undo', requestDigest, author, now(), change);
     const changeId = change?.changeId ?? 'legacy:' + randomUUID();
     this.recordEdit(doc, before, [{ from: 0, to: before.length, insert: doc.content, removed: before }], 'undo', requestDigest, changeId, 'global-undo', changeId, previous.changeIds ?? []);
@@ -395,7 +395,7 @@ export class Documents {
     await this.keepBase(doc);
     doc.content = apply(current, reverse);
     doc.undo.push({ content: current, group: kind + ':' + change.changeId, author, changeIds: [change.changeId] });
-    doc.version++; doc.dirty = true;
+    doc.version++; doc.dirty = doc.pendingSave ? true : doc.diskDigest === undefined ? true : digest(doc.content) !== doc.diskDigest;
     const result = this.acknowledge(doc, kind, requestDigest, author, now(), change);
     this.recordEdit(doc, current, reverse, kind, requestDigest, change.changeId, kind, change.changeId, entries.map(e => e.changeId));
     await this.persist(doc); return { ...doc, ...(result.receipt ? { receipt: result.receipt } : {}) };

@@ -5,13 +5,25 @@
   color-scheme: light dark;
   --surface: #fff; --well: #f5f6f9; --ink: #20212b; --muted: #606373; --line: #dfe1e9;
   --accent: #5046c8; --on-accent: #fff; --selected: #eeedfc;
+  --ok-bg: #e7f6ec; --ok-ink: #166534; --warn-bg: #fff3db; --warn-ink: #8a5314; --err-bg: #feecec; --err-ink: #991b1b;
   font: 14px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--surface);
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-rho-theme="light"]) {
+    color-scheme: dark;
     --surface: #1b1c22; --well: #24252e; --ink: #eeeef4; --muted: #b0b1c0; --line: #3e404b;
     --accent: #aba6ff; --on-accent: #17162b; --selected: #34314f;
+    --ok-bg: #183425; --ok-ink: #86efac; --warn-bg: #3b2d15; --warn-ink: #fcd34d; --err-bg: #3d1d22; --err-ink: #fca5a5;
   }
+}
+:root[data-rho-theme="dark"] {
+  color-scheme: dark;
+  --surface: #1b1c22; --well: #24252e; --ink: #eeeef4; --muted: #b0b1c0; --line: #3e404b;
+  --accent: #aba6ff; --on-accent: #17162b; --selected: #34314f;
+  --ok-bg: #183425; --ok-ink: #86efac; --warn-bg: #3b2d15; --warn-ink: #fcd34d; --err-bg: #3d1d22; --err-ink: #fca5a5;
+}
+:root[data-rho-theme="light"] {
+  color-scheme: light;
 }
 * { box-sizing: border-box; }
 body { margin: 0 auto; padding: clamp(14px, 2.5vw, 32px); overflow-wrap: anywhere; }
@@ -39,7 +51,18 @@ details { border-top: 1px solid var(--line); padding: 12px 0; }
 details[open] summary { color: var(--accent); }
 details .row { margin: 10px 0; }
 aside { position: sticky; top: 16px; min-width: 0; padding: 18px; background: var(--well); border-radius: 8px; }
-#status { margin: 6px 0 0; color: var(--muted); }
+#status { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+#status.warn { color: var(--warn-ink); background: var(--warn-bg); padding: 7px 10px; border-radius: 6px; font-weight: 550; }
+#status.err { color: var(--err-ink); background: var(--err-bg); padding: 7px 10px; border-radius: 6px; font-weight: 550; }
+#status.ok { color: var(--ok-ink); background: var(--ok-bg); padding: 7px 10px; border-radius: 6px; font-weight: 550; }
+.summary-list { display: grid; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
+.summary-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; padding: 6px 9px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); font-size: 12.5px; }
+.summary-badge { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.summary-badge.ok { background: var(--ok-bg); color: var(--ok-ink); }
+.summary-badge.err { background: var(--err-bg); color: var(--err-ink); }
+.summary-badge.warn { background: var(--warn-bg); color: var(--warn-ink); }
+.op-tag { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 550; background: var(--well); color: var(--muted); border: 1px solid var(--line); vertical-align: middle; }
+.raw-details { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 ui-monospace, monospace; max-height: 55vh; overflow: auto; border-top: 1px solid var(--line); padding-top: 14px; }
 #output:empty { display: none; }
 .note { font-size: 13px; margin: 10px 0 0; }
@@ -52,31 +75,121 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 ui-monospac
 <h1>sclet</h1><p>Work with a SingleCellExperiment in this project’s shared R session.</p>
 <main><div>
 <section><h2>Session</h2>
-<p>Read sessions to check what’s running. Checking packages starts R if needed.</p>
-<div class="row"><button class="primary" data-op="sessions">Read sessions</button><button data-op="check">Check R packages</button><button data-op="skill">Read sclet guide</button></div>
+<p>Inspect sessions is read-only and never starts R. Checking R packages starts R if needed.</p>
+<div class="row"><button class="primary" data-op="sessions">Inspect sessions (read-only)</button><button data-op="check">Check R packages (runs R)</button><button data-op="skill">Open sclet guide</button></div>
 <p class="note">Install missing packages in the selected R environment.</p></section>
-<section><h2>Explore an object</h2>
-<p>Load data in Notebook first. Reading a ledger runs a small cell. Assay matrices stay in R.</p>
+<section><h2>Explore an object <span class="op-tag">Runs R cell</span></h2>
+<p>Load data in Notebook first. These actions run a small cell in your project’s R session; assay matrices stay in R.</p>
 <label>R object <input id="object" value="sce" maxlength="128"></label>
-<div class="row"><button data-op="ledger">Read ledger</button><button data-op="profile">Data profile</button><button data-op="design">Read design</button><button data-op="registry">Available actions</button></div></section>
-<section><h2>Reports</h2><label>Report ID <input id="report-id" placeholder="Active result, or a record ID" maxlength="128"></label><button data-op="report">Read report</button></section>
+<div class="row"><button data-op="ledger">Inspect ledger</button><button data-op="profile">Data profile</button><button data-op="design">Inspect design</button><button data-op="registry">Available actions</button></div></section>
+<section><h2>Reports <span class="op-tag">Runs R cell</span></h2><label>Report ID <input id="report-id" placeholder="Active result, or a record ID" maxlength="128"></label><button data-op="report">Fetch report</button></section>
 <details><summary>Confirm design roles</summary><p>GetAIProfile suggests design candidates; sclet never infers roles from column names. Declare which colData column plays each role (batch, condition, subject, sample); column values stay in R.</p><label for="design">Design JSON</label><textarea id="design" spellcheck="false" placeholder='{"batch":"batch_id","condition":"condition"}'></textarea><div class="row"><button data-op="confirm-design">Confirm design</button></div></details>
 <details><summary>Plan and execute</summary><p>Read the current ledger and action registry. Supply its fingerprint and your chosen actions; sclet validates native prerequisites before execution.</p>
 <label for="plan">Plan JSON</label><textarea id="plan" spellcheck="false" placeholder='{"task":"my-analysis","context_fingerprint":"from the current ledger","actions":[{"id":"s1","action":"normalize_data"}]}'></textarea>
 <div class="row"><button data-op="validate">Validate plan</button></div><label>Validation ID <input id="validation" placeholder="Returned by validation" size="38"></label><div class="row"><button data-op="execute">Execute validated plan</button></div><p class="note">Execution updates the selected R object. Execution status and scientific validity are separate; read the report and its evidence checks afterward.</p></details>
 <details><summary>Record an interpretation</summary><p>An execution record is not an analysis report. Supply the result your analysis supports; sclet audits claims and evidence before recording it.</p><label>Record ID <input id="record-id" value="analysis-report" maxlength="128"></label><label for="result">Result JSON</label><textarea id="result" spellcheck="false" placeholder='{"task":"analysis","answer":"Your interpretation","findings":[],"evidence":[]}'></textarea><div class="row"><button data-op="record">Record result</button></div></details>
 </div><aside><h2>Output</h2>
-<div id="status" role="status">Read sessions to see what is already running.</div>
+<div id="status" role="status">Inspect sessions to see what is already running.</div>
+<div id="summary"></div>
+<details id="raw-wrap" class="raw-details" hidden><summary>Raw output</summary><pre id="raw-output" tabindex="0"></pre></details>
 <pre id="output" tabindex="0" aria-label="sclet output"></pre><button id="refresh" hidden>Refresh original cell</button>
 </aside></main>
 <script>
+function applyHostTheme(theme){if(theme==='dark'||theme==='light')document.documentElement.dataset.rhoTheme=theme}
+if(window.rho?.theme)applyHostTheme(window.rho.theme);
+window.addEventListener('rho-theme-change',e=>applyHostTheme(e.detail));
 let cellId=null,timer=null,busy=false;
-const out=document.querySelector('#output'),status=document.querySelector('#status'),refresh=document.querySelector('#refresh');
+const out=document.querySelector('#output'),rawWrap=document.querySelector('#raw-wrap'),rawOut=document.querySelector('#raw-output'),summary=document.querySelector('#summary'),status=document.querySelector('#status'),refresh=document.querySelector('#refresh');
 function policyOf(text){try{const value=JSON.parse(text);if(value&&typeof value==='object'&&value.policy)return value.policy}catch{}const found=text.match(/^Outbound policy: (\{.*\})$/m);if(found){try{return JSON.parse(found[1])}catch{}}return null}
 function policyNote(text){const policy=policyOf(text);if(!policy)return '';const count=Array.isArray(policy.redacted_fields)?policy.redacted_fields.length:0;if(!count&&!policy.requires_user_consent)return '';return 'Outbound policy: '+count+' redacted field(s)'+(policy.requires_user_consent?'; consent required before sending to a provider':'')}
-function show(cell){cellId=cell.cellId;out.textContent=(cell.outputs||[]).map(x=>x.text||'').join('\n')+(cell.error?'\n'+(typeof cell.error==='string'?cell.error:JSON.stringify(cell.error)):'');status.textContent='Notebook cell '+cell.cellId+' · '+cell.state;const note=policyNote(out.textContent);if(note)status.textContent+=' · '+note;refresh.hidden=false;const found=out.textContent.match(/"validationId"\s*:\s*"([a-f0-9]{64})"/);if(found)document.querySelector('#validation').value=found[1];clearTimeout(timer);if(['running','queued','waiting'].includes(cell.state))timer=setTimeout(observe,700)}
-async function observe(){if(!cellId)return;try{const result=await rho.call('cell',{cellId});if(result.state!=='completed')throw new Error(result.error||result.state);const cell=result.value.cells?.find(x=>x.cellId===cellId);if(cell)show(cell);else status.textContent='Original cell is not available. Keep its identity; do not resubmit.'}catch(error){status.textContent=error.message;refresh.hidden=false}}
+function setStatusTone(text,tone=''){status.textContent=text;status.className=tone}
+function persistUi(payload){try{window.rho?.rememberState?.(JSON.stringify(payload))}catch{}}
+function renderDependencyCheck(text){
+  const lines=text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+  const pkgs=[];const missing=[];
+  for(const line of lines){
+    const mMiss=line.match(/^([A-Za-z0-9._-]+)\s+MISSING(?:\s*[—-]\s*(.*))?$/);
+    if(mMiss){pkgs.push({name:mMiss[1],ok:false,kind:'pkg',detail:mMiss[2]||'Required · Missing'});missing.push(mMiss[1]);continue}
+    const mOk=line.match(/^([A-Za-z0-9._-]+)\s+([0-9][0-9A-Za-z._-]*)$/);
+    if(mOk){pkgs.push({name:mOk[1],ok:true,kind:'pkg',detail:'v'+mOk[2]});continue}
+    const mFlag=line.match(/^(GetAIAgentPayload):\s*(TRUE|FALSE)$/i);
+    if(mFlag){const ok=mFlag[2].toUpperCase()==='TRUE';pkgs.push({name:mFlag[1],ok,kind:'export',detail:ok?'Available':'Unavailable (needs sclet)'})}
+  }
+  if(!pkgs.length)return null;
+  const ul=document.createElement('ul');ul.className='summary-list';
+  for(const p of pkgs){
+    const li=document.createElement('li');li.className='summary-row';
+    const left=document.createElement('strong');left.textContent=p.name;
+    const badge=document.createElement('span');
+    badge.className='summary-badge '+(p.ok?'ok':p.kind==='export'?'warn':'err');
+    badge.textContent=p.ok?p.detail:(p.kind==='export'?p.detail:'Required · Missing');
+    li.append(left,badge);ul.append(li);
+  }
+  return {node:ul,missing};
+}
+function renderSessionsSummary(val){
+  const sessions=Array.isArray(val?.sessions)?val.sessions:[];
+  const ul=document.createElement('ul');ul.className='summary-list';
+  if(!sessions.length){
+    const li=document.createElement('li');li.className='summary-row';
+    li.textContent='No active R or Python sessions in this project.';
+    ul.append(li);
+  }else{
+    for(const s of sessions){
+      const li=document.createElement('li');li.className='summary-row';
+      const left=document.createElement('span');
+      const lang=(s.language||'').toUpperCase();
+      const ver=(s.version||'').trim();
+      const head=lang&&ver.toUpperCase().startsWith(lang+' ')?ver:`${lang} ${ver}`.trim();
+      left.textContent=`${head} · PID ${s.pid??'—'}`.trim();
+      const badge=document.createElement('span');badge.className='summary-badge '+(s.state==='idle'||s.state==='busy'?'ok':'warn');badge.textContent=s.state||'unknown';
+      li.append(left,badge);ul.append(li);
+    }
+  }
+  return ul;
+}
+function renderCellText(id,state,text,fromRestore=false){
+  cellId=id;
+  summary.replaceChildren();rawWrap.hidden=true;out.textContent='';
+  const parsed=state==='done'?renderDependencyCheck(text):null;
+  let tone='';
+  let label='Notebook cell '+id+' · '+state;
+  if(parsed){
+    summary.append(parsed.node);
+    rawOut.textContent=text;rawWrap.hidden=false;
+    if(parsed.missing.length){
+      tone='err';
+      label=`Check finished · ${parsed.missing.length} required ${parsed.missing.length===1?'package':'packages'} missing (${parsed.missing.join(', ')})`;
+    }else{
+      tone='ok';
+      label='Check finished · all checked packages available';
+    }
+  }else{
+    out.textContent=text;
+    if(state==='error'||state==='interrupted')tone='err';
+  }
+  const note=policyNote(text);if(note)label+=' · '+note;
+  setStatusTone(label,tone);
+  refresh.hidden=!id;
+  const found=text.match(/"validationId"\s*:\s*"([a-f0-9]{64})"/);if(found)document.querySelector('#validation').value=found[1];
+  if(!fromRestore)persistUi({kind:'cell',cellId:id,state,text});
+}
+function show(cell){
+  const text=(cell.outputs||[]).map(x=>x.text||'').join('\n')+(cell.error?'\n'+(typeof cell.error==='string'?cell.error:JSON.stringify(cell.error)):'');
+  renderCellText(cell.cellId,cell.state,text,false);
+  clearTimeout(timer);if(['running','queued','waiting'].includes(cell.state))timer=setTimeout(observe,700);
+}
+async function observe(){if(!cellId)return;try{const result=await rho.call('cell',{cellId});if(result.state!=='completed')throw new Error(result.error||result.state);const cell=result.value.cells?.find(x=>x.cellId===cellId);if(cell)show(cell);else setStatusTone('Original cell is not available. Keep its identity; do not resubmit.','warn')}catch(error){setStatusTone(error.message,'err');refresh.hidden=false}}
 refresh.onclick=observe;
+// Restore latest in-session output across layout resize / iframe remount.
+try{
+  if(window.rho?.savedState){
+    const prev=JSON.parse(window.rho.savedState);
+    if(prev?.kind==='cell'&&prev.cellId)renderCellText(prev.cellId,prev.state||'done',prev.text||'',true);
+    else if(prev?.kind==='sessions'&&prev.value){summary.replaceChildren(renderSessionsSummary(prev.value));rawOut.textContent=JSON.stringify(prev.value,null,2);rawWrap.hidden=false;out.textContent='';setStatusTone('Observed existing sessions. No session was started.','ok')}
+    else if(prev?.kind==='plain'){out.textContent=prev.text||'';setStatusTone(prev.status||'','')}
+  }
+}catch{}
 document.querySelectorAll('[data-op]').forEach(button=>button.onclick=async()=>{
  if(busy)return;const operation=button.dataset.op,object=document.querySelector('#object').value.trim();let input={};
  try{
@@ -87,10 +200,21 @@ document.querySelectorAll('[data-op]').forEach(button=>button.onclick=async()=>{
  if(operation==='validate')input={object,plan:JSON.parse(document.querySelector('#plan').value)};
  if(operation==='record')input={object,recordId:document.querySelector('#record-id').value.trim(),result:JSON.parse(document.querySelector('#result').value)};
  if(operation==='execute')input={validationId:document.querySelector('#validation').value.trim()};
- busy=true;document.querySelectorAll('[data-op]').forEach(b=>b.disabled=true);status.textContent='Submitting '+operation+'…';clearTimeout(timer);
+ busy=true;document.querySelectorAll('[data-op]').forEach(b=>b.disabled=true);setStatusTone('Submitting '+operation+'…','');clearTimeout(timer);
  const result=await rho.call(operation,input);if(result.state!=='completed')throw new Error(result.error||result.state);
  if(operation==='record')document.querySelector('#report-id').value=input.recordId;
- if(result.value.cell)show(result.value.cell);else{out.textContent=JSON.stringify(result.value,null,2);status.textContent='Observed existing sessions. No session was started.'}
- }catch(error){status.textContent=error.message}finally{busy=false;document.querySelectorAll('[data-op]').forEach(b=>b.disabled=false)}
+ if(result.value.cell)show(result.value.cell);
+ else if(operation==='sessions'){
+   summary.replaceChildren(renderSessionsSummary(result.value));
+   rawOut.textContent=JSON.stringify(result.value,null,2);rawWrap.hidden=false;out.textContent='';refresh.hidden=true;
+   setStatusTone('Observed existing sessions. No session was started.','ok');
+   persistUi({kind:'sessions',value:result.value});
+ }else{
+   const txt=typeof result.value?.text==='string'?result.value.text:JSON.stringify(result.value,null,2);
+   summary.replaceChildren();rawWrap.hidden=true;out.textContent=txt;refresh.hidden=true;
+   setStatusTone(operation==='skill'?'Opened sclet guide.':'Completed '+operation+'.','ok');
+   persistUi({kind:'plain',text:txt,status:status.textContent});
+ }
+ }catch(error){setStatusTone(error.message,'err')}finally{busy=false;document.querySelectorAll('[data-op]').forEach(b=>b.disabled=false)}
 });
 </script></body></html>

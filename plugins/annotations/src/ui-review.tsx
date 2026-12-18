@@ -182,8 +182,27 @@ function ProjectReview({
   ) : latest;
   const subject: Ref | undefined = compose ? anchor?.resource : undefined;
   const selected = (r: Ref) => subject?.id === r.id && subject.version === r.version;
-  const versions = resources.slice(-reviewLimits.versions);
-  if (subject && !versions.some(selected)) versions[0] = subject;
+  const selectedFile = (r: Ref) => !!subject && (selected(r) || name(subject) === name(r));
+  // Deduplicate identical path+version entries so repeated registrations never crowd the picker.
+  const dedupedResources = (() => {
+    const seen = new Set<string>();
+    const out: any[] = [];
+    for (let i = resources.length - 1; i >= 0; i--) {
+      const r = resources[i];
+      const k = name(r) + '@' + r.version;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(r);
+    }
+    return out;
+  })();
+  const versions = dedupedResources.slice(0, reviewLimits.versions);
+  if (subject && !versions.some(r => name(r) === name(subject) && r.version === subject.version)) {
+    versions.unshift(subject);
+  }
+  const subjectVersions = subject
+    ? dedupedResources.filter(r => name(r) === name(subject))
+    : [];
   async function newQuestion(ref: Ref) {
     if (!canAsk || opening || busy || pending || selected(ref)) return;
     setError('');
@@ -381,7 +400,7 @@ function ProjectReview({
           </button>}
         </div>
       </header>
-      {error && <p role="alert">{error}</p>}
+      {error && !compose && <p className="review-alert" role="alert">{error}</p>}
       {pending && (
         <p>
           Original {pending.kind} retained.{' '}
@@ -442,7 +461,7 @@ function ProjectReview({
                 {matches.slice(0, reviewLimits.results).map(({ resource: r, earlier }) => (
                   <li key={r.id + r.version}>
                     <button className="review-result"
-                      aria-pressed={selected(r)}
+                      aria-pressed={selectedFile(r)}
                       disabled={opening || busy || !!pending}
                       onClick={() => void newQuestion(r)}
                     >
@@ -451,10 +470,12 @@ function ProjectReview({
                         {name(r).includes('/') && <small>{name(r).slice(0, name(r).lastIndexOf('/'))}</small>}
                       </span>
                       <small>
-                        {selected(r) && 'Selected · '}{r.kind}
+                        {selectedFile(r) && 'Selected · '}{r.kind}
                         {earlier ? ' · ' + earlier + (earlier === 1 ? ' earlier version' : ' earlier versions') : ''}
                       </small>
-                      <code title={r.version}>{r.version.slice(0, 8)}</code>
+                      <code title={selectedFile(r) && subject ? subject.version : r.version}>
+                        {(selectedFile(r) && subject ? subject.version : r.version).slice(0, 8)}
+                      </code>
                     </button>
                   </li>
                 ))}
@@ -469,7 +490,7 @@ function ProjectReview({
                 <select
                   aria-label="Choose an exact result version"
                   disabled={opening || busy || !!pending}
-                  value={subject ? versionKey(subject) : ''}
+                  value={subject ? versionKey(versions.find(r => name(r) === name(subject) && r.version === subject.version) ?? subject) : ''}
                   onChange={(e) => {
                     const r = versions.find((r) => versionKey(r) === e.target.value);
                     if (r) void newQuestion(r);
@@ -484,8 +505,8 @@ function ProjectReview({
                 </select>
               </label>
             )}
-            {resources.length > reviewLimits.versions && (
-              <small>Showing {reviewLimits.versions} versions. Older versions may be omitted.</small>
+            {dedupedResources.length > reviewLimits.versions && (
+              <small>Showing {reviewLimits.versions} unique versions. Older versions may be omitted.</small>
             )}
           </>
         )}
@@ -494,9 +515,29 @@ function ProjectReview({
         <section className="review-writing">
           <h2>Your question</h2>
           {subject && (
-            <p className="review-subject" role="status">
-              <strong>{name(subject)}</strong> · Version <code>{subject.version.slice(0, 8)}</code>
-            </p>
+            <div className="review-subject" role="status">
+              <span><strong>{name(subject)}</strong> · Version <code>{subject.version.slice(0, 8)}</code></span>
+              {subjectVersions.length > 1 && (
+                <label className="review-inline-version">
+                  <span>Version</span>
+                  <select
+                    aria-label={'Choose version of ' + name(subject)}
+                    disabled={opening || busy || !!pending}
+                    value={versionKey(subjectVersions.find(r => r.version === subject.version) ?? subject)}
+                    onChange={(e) => {
+                      const picked = subjectVersions.find(r => versionKey(r) === e.target.value);
+                      if (picked) void newQuestion(picked);
+                    }}
+                  >
+                    {subjectVersions.map((r, idx) => (
+                      <option key={versionKey(r)} value={versionKey(r)}>
+                        {idx === 0 ? 'Latest' : `Earlier #${subjectVersions.length - idx}`} · {r.version.slice(0, 8)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
           )}
           {!picking && threads.length > 0 && <button disabled={opening || busy || !!pending}
             aria-expanded={retargeting} onClick={() => setRetargeting(!retargeting)}>
@@ -504,6 +545,7 @@ function ProjectReview({
           </button>}
           <p className="review-delivery">Keep this question in the project. You can send it to an Agent afterwards.</p>
           {draftView}
+          {error && <p className="review-alert" role="alert">{error}</p>}
           <button className="review-submit"
             disabled={!canAsk || opening || busy || !!pending || !draftState.ready}
             onClick={() => void ask()}
@@ -646,6 +688,7 @@ function ProjectReview({
                 </small>
               </article>
             ))}
+            <p className="review-decision-note">Recording a decision does not send a message or change files.</p>
           </section>
           <section>
             <h2>Continue with an Agent</h2>
@@ -698,7 +741,6 @@ function ProjectReview({
             >
               {target === 'copy' ? 'Copy request' : 'Ask Agent to respond'}
             </button>
-            <p>Recording a decision does not send a message or change files.</p>
           </section>
           {onExport && (
             <button onClick={() => onExport(thread.annotationId)}>

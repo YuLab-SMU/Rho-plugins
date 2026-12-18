@@ -3,7 +3,7 @@ import type { EntryPresentation, PluginPresentation } from '@rho-workspace/plugi
 export const presentation: PluginPresentation = {
   categoryOrder: 40,
   order: 10,
-  description: "Files keeps references to project files and the exact bytes registered as outputs. Claude Code can read bounded parts of a file and check a run against its declared outputs.",
+  description: "Files keeps references to project files and the exact bytes registered as outputs. Your Agent can read bounded parts of a file and check a run against its declared outputs.",
   icon: {"background": "#ECEFF2", "color": "#4F5B63", "paths": ["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"]},
   developer: "Rho",
   license: "AGPL-3.0-only",
@@ -27,4 +27,4 @@ export const operationPresentation = {
   'artifact.check': { order: 40, displayName: 'Check outputs', description: "Checks declared outputs for completeness and byte integrity.", readOnly: false, runsCode: false },
 } satisfies Record<string, EntryPresentation>;
 
-export const skillPresentation: EntryPresentation = {"displayName": "File workspace", "description": "Teaches Claude Code to register versioned files, read bounded bytes and check declared outputs."};
+export const skillPresentation: EntryPresentation = {"displayName": "File workspace", "description": "Teaches your Agent to register versioned files, read bounded bytes and check declared outputs."};

@@ -49,7 +49,7 @@ const copy = {
     '“Which command wrote results/summary.csv?”',
     '“Why did the last command fail?”',
   ]],
-  agent: ['Agent', 'Working with your Agent', 'Connect Claude Code and hand it exact context', [
+  agent: ['Agent', 'Working with your Agent', 'Connect external Agents and hand them exact context', [
     '“Use the rows I shared from results.csv as context.”',
     '“Which views have you opened in this project?”',
     "“Show what you've done in this project since this morning.”",
@@ -104,7 +104,7 @@ test('all ten headless descriptors ship the Paper U1-06d copy and independent ef
       assert.equal(action.id, 'r.execute');
       assert.deepEqual(action.presentation, plugin.operations.find(o => o.method === 'action.submit').presentation);
     }
-    assert.equal(p.viewNote, id === 'annotations' ? 'Inside other views' : id === 'console' ? 'Its own page in each project' : ['files', 'requirements'].includes(id) ? 'No view' : undefined);
+    assert.equal(p.viewNote, id === 'annotations' ? 'Inside other views' : id === 'console' ? 'Opens as Terminal in Studio (+ Views)' : ['files', 'requirements'].includes(id) ? 'No view' : undefined);
   }
   assert.deepEqual(seen.sort(), Object.keys(names).sort());
   assert.deepEqual(seenViews.sort(), Object.keys(views).sort());

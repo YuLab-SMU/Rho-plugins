@@ -18,7 +18,7 @@ export const presentation: PluginPresentation = {
     '“Which variables are in the Python session now?”',
     '“Run R on the lab server, in ~/projects/rnaseq, and load the counts there.”',
   ],
-  viewNote: 'Its own page in each project',
+  viewNote: 'Opens as Notebook in Studio (+ Views)',
   readOnly: false, runsCode: true,
 };
 export const operationPresentation = {

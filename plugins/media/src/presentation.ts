@@ -24,4 +24,4 @@ export const operationPresentation = {
 } satisfies Record<string, EntryPresentation>;
 export const viewPresentation: EntryPresentation = { description: "Shows an image or PDF with its original source reference.", displayName: 'Media', readOnly: true, runsCode: false };
 
-export const skillPresentation: EntryPresentation = {"displayName": "Media workspace", "description": "Teaches Claude Code to inspect original media metadata and validate coordinate regions."};
+export const skillPresentation: EntryPresentation = {"displayName": "Media workspace", "description": "Teaches your Agent to inspect original media metadata and validate coordinate regions."};

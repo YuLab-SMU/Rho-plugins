@@ -4,7 +4,7 @@ import { themeQuartz } from 'ag-grid-community';
 import { formatCell } from './ui-card-model.js';
 
 export type TableColumn = { name: string; type: 'string' | 'number' | 'boolean' };
-export type TableFilter = { column: string; op: 'eq' | 'lt' | 'gt' | 'isNull'; value?: string | number | boolean | null };
+export type TableFilter = { column: string; op: 'eq' | 'contains' | 'lt' | 'gt' | 'isNull'; value?: string | number | boolean | null };
 export type Density = 'compact' | 'comfortable';
 
 export const pageRows = 200;
@@ -19,7 +19,7 @@ export function writeDensity(next: Density) {
   try { localStorage.setItem(densityKey, next); } catch { /* preference only */ }
 }
 
-export const opLabel = { eq: 'is', lt: 'is below', gt: 'is above', isNull: 'is empty' } as const;
+export const opLabel = { contains: 'contains', eq: 'is', lt: 'is below', gt: 'is above', isNull: 'is empty' } as const;
 
 const baseThemeParams = {
   fontFamily: 'var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)',
@@ -48,9 +48,31 @@ export const themes: Record<Density, ReturnType<typeof themeQuartz.withParams>> 
   comfortable: themeQuartz.withParams({ ...baseThemeParams, fontSize: 13, rowHeight: rowHeights.comfortable, headerHeight: 38, cellHorizontalPaddingScale: 0.85 }),
 };
 
+// Sniff whether an undeclared lexical string column holds purely finite numbers in sampled rows
+// (used for right-alignment and enabling numeric filter options without altering underlying strings).
+export function isNumericColumn(column: TableColumn, sample: Record<string, unknown>[]): boolean {
+  if (column.type === 'number') return true;
+  if (column.type !== 'string' || !sample.length) return false;
+  let seen = 0;
+  for (let i = 0; i < Math.min(sample.length, 30); i++) {
+    const v = sample[i]?.[column.name];
+    if (v === null || v === undefined || v === '') continue;
+    const text = String(v).trim();
+    if (!text || /^(na|nan|null)$/i.test(text)) continue;
+    // Preserve leading-zero identifiers like "00123" as text.
+    if (/^0\d+$/.test(text)) return false;
+    if (!Number.isFinite(Number(text))) return false;
+    seen++;
+  }
+  return seen > 0;
+}
+
 // Converts a typed filter value; numbers and booleans are compared as typed.
-export function typedValue(column: TableColumn, raw: string): TableFilter['value'] {
-  if (column.type === 'number') { const n = Number(raw); return raw.trim() === '' || !Number.isFinite(n) ? undefined : n; }
+export function typedValue(column: TableColumn, raw: string, op?: TableFilter['op']): TableFilter['value'] {
+  if (op === 'lt' || op === 'gt' || column.type === 'number') {
+    const n = Number(raw);
+    return raw.trim() === '' || !Number.isFinite(n) ? undefined : n;
+  }
   if (column.type === 'boolean') return raw === 'true' ? true : raw === 'false' ? false : undefined;
   return raw;
 }

@@ -3,7 +3,7 @@ import type { EntryPresentation, PluginPresentation } from '@rho-workspace/plugi
 export const presentation: PluginPresentation = {
   categoryOrder: 30,
   order: 20,
-  description: "Comments attach to an exact code range or table entity and preserve the source version they refer to. Claude Code can read them and explicitly link a reply; making a comment available does not claim the Agent has read it.",
+  description: "Comments attach to an exact code range or table entity and preserve the source version they refer to. Your Agent can read them and explicitly link a reply; making a comment available does not claim the Agent has read it.",
   icon: {"background": "#FBF2D8", "color": "#8A6A10", "paths": ["M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4 3v-3H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"]},
   dependencies: [{"pluginId": "documents", "purpose": "to freeze comment and reply messages"}],
   developer: "Rho",
@@ -29,4 +29,4 @@ export const operationPresentation = {
   'annotation.delete': { order: 50, displayName: 'Delete', description: "Removes a sticky note thread from the workspace.", readOnly: false, runsCode: false },
 } satisfies Record<string, EntryPresentation>;
 
-export const skillPresentation: EntryPresentation = {"displayName": "Annotation workspace", "description": "Teaches Claude Code to preserve versioned anchors and link replies to submitted comments."};
+export const skillPresentation: EntryPresentation = {"displayName": "Annotation workspace", "description": "Teaches your Agent to preserve versioned anchors and link replies to submitted comments."};

@@ -64,6 +64,7 @@ const legacyContracts = {
             "op": {
               "enum": [
                 "eq",
+                "contains",
                 "lt",
                 "gt",
                 "isNull"

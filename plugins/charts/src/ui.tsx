@@ -19,6 +19,8 @@ export interface ScatterViewProps {
   selectionScope?: { kind: 'shared'; id: string };
   // That channel as the host last read it.
   sharedSelection?: SharedSelection | null;
+  // Optional callback when points are selected in a lexical CSV scatter (for local table linking).
+  onSelectPoints?: (info: { entityKey: string; x: string; y: string; points: Point[] }) => void;
   // Shared single-row view toolbar provided by the host shell; without one the scatter renders its own bar.
   toolbar?: (controls: ReactNode) => ReactNode;
 }
@@ -40,8 +42,10 @@ const chartStyles = `
 .rho-chart-values button:not(:disabled):hover,.rho-chart-values button[aria-pressed=true],.rho-chart-values button[data-inspect]{background:var(--color-accent-soft,#e5f1e9);color:var(--color-accent-strong,#164e3c)}
 .rho-chart-values span:first-child{text-align:left;min-width:0}
 .rho-chart-values b{display:inline-grid;place-items:center;margin-right:8px;width:20px;height:20px;background:var(--color-accent-strong,#164e3c);color:var(--color-surface,#fff);font-size:11px;border-radius:50%}
-.rho-chart-stage{flex:1;min-height:0;position:relative}
-.rho-chart-pt:hover .rho-chart-dot{stroke:var(--color-ink,#202927);stroke-width:1.5}
+.rho-chart-stage{flex:1;min-height:0;position:relative;user-select:none;-webkit-user-select:none}
+.rho-chart-stage svg{user-select:none;-webkit-user-select:none;touch-action:none}
+.rho-chart-pt:hover .rho-chart-dot{stroke:var(--color-ink,#202927);stroke-width:1.75}
+.rho-chart-brush{fill:color-mix(in srgb,var(--color-accent,#5046c8) 14%,transparent);stroke:var(--color-accent,#5046c8);stroke-width:1.25;stroke-dasharray:4 2;pointer-events:none}
 `;
 let chartStylesAdded = false;
 function ensureChartStyles() {
@@ -57,14 +61,18 @@ function extent(values: number[]): [number, number] {
   return low === high ? [low - 1, high + 1] : [low, high];
 }
 
-export function ScatterView({ view, projectId, client, selectable = true, selectionScope, sharedSelection, toolbar }: ScatterViewProps) {
+export function ScatterView({ view, projectId, client, selectable = true, selectionScope, sharedSelection, onSelectPoints, toolbar }: ScatterViewProps) {
   ensureChartStyles();
   const resource = view.bindings.data as Ref | undefined;
   const x = String(view.props.x ?? ''), y = String(view.props.y ?? '');
+  const keyColumn = typeof view.props.keyColumn === 'string' && view.props.keyColumn.trim() ? view.props.keyColumn.trim() : undefined;
   const scope = selectionScope ?? { kind: 'shared' as const, id: view.id };
   const [plot, setPlot] = useState<Plot | null>(null), [failure, setFailure] = useState(''), [attempt, setAttempt] = useState(0);
   const [inspected, inspect] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(() => new Set());
+  const [brush, setBrush] = useState<{ x0: number; y0: number; x1: number; y1: number; additive: boolean } | null>(null);
+  const brushRef = useRef<{ x0: number; y0: number; x1: number; y1: number; additive: boolean } | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const known = useRef<number | null>(null), queue = useRef<Promise<unknown>>(Promise.resolve());
   const frame = useRef<HTMLDivElement | null>(null), [size, setSize] = useState({ width: 640, height: 400 });
   useEffect(() => {
@@ -77,9 +85,9 @@ export function ScatterView({ view, projectId, client, selectable = true, select
   useEffect(() => {
     if (!resource) return;
     let current = true;
-    client.call('data.plot', { projectId, resource, x, y }).then(value => { if (current) { setPlot(value); setFailure(''); } }, (error: any) => { if (current) setFailure(error?.error?.message ?? error?.message ?? 'Points could not be read.'); });
+    client.call('data.plot', { projectId, resource, x, y, ...(keyColumn ? { keyColumn } : {}) }).then(value => { if (current) { setPlot(value); setFailure(''); } }, (error: any) => { if (current) setFailure(error?.error?.message ?? error?.message ?? 'Points could not be read.'); });
     return () => { current = false; };
-  }, [client, projectId, resource?.id, resource?.version, x, y, attempt]);
+  }, [client, projectId, resource?.id, resource?.version, x, y, keyColumn, attempt]);
   // Apply what another view of this version wrote; a write of our own is already shown.
   useEffect(() => {
     if (!sharedSelection || sharedSelection.version === known.current) return;
@@ -89,7 +97,13 @@ export function ScatterView({ view, projectId, client, selectable = true, select
   }, [sharedSelection?.version, resource?.id, resource?.version]);
   function publish(next: Set<string>) {
     setChosen(next);
-    if (!selectable || !resource) return;
+    if (plot && onSelectPoints) {
+      const picked = plot.points.filter(p => next.has(p.key));
+      onSelectPoints({ entityKey: plot.spec.entityKey, x, y, points: picked });
+    }
+    // Lexical CSV scatters (explicit keyColumn without a registered schema namespace) sync locally
+    // via onSelectPoints rather than rejecting through interaction.selection.set.
+    if (!selectable || !resource || keyColumn) return;
     const entities = [...next];
     queue.current = queue.current.catch(() => undefined).then(async () => {
       const expectedVersion = known.current ?? (await client.call('interaction.selection.read', { projectId, scope })).version;
@@ -100,21 +114,63 @@ export function ScatterView({ view, projectId, client, selectable = true, select
   const placed = useMemo(() => {
     if (!plot) return null;
     const complete = plot.points.filter((p): p is Point & { x: number; y: number } => typeof p.x === 'number' && typeof p.y === 'number');
-    if (!complete.length) return { complete, missing: plot.points.length, sx: () => 0, sy: () => 0, xs: [0, 1] as [number, number], ys: [0, 1] as [number, number] };
+    if (!complete.length) return { complete, missing: plot.points.length, sx: () => 0, sy: () => 0, xs: [0, 1] as [number, number], ys: [0, 1] as [number, number], pad: 0 };
     const xs = extent(complete.map(p => p.x)), ys = extent(complete.map(p => p.y));
-    const sx = (v: number) => box.left + (v - xs[0]) / (xs[1] - xs[0]) * (box.width - box.left - box.right);
-    const sy = (v: number) => box.height - box.bottom - (v - ys[0]) / (ys[1] - ys[0]) * (box.height - box.top - box.bottom);
-    return { complete, missing: plot.points.length - complete.length, sx, sy, xs, ys };
+    const pad = complete.length <= 12 ? 14 : 6;
+    const plotW = Math.max(1, box.width - box.left - box.right - pad * 2);
+    const plotH = Math.max(1, box.height - box.top - box.bottom - pad * 2);
+    const sx = (v: number) => box.left + pad + (v - xs[0]) / (xs[1] - xs[0]) * plotW;
+    const sy = (v: number) => box.height - box.bottom - pad - (v - ys[0]) / (ys[1] - ys[0]) * plotH;
+    return { complete, missing: plot.points.length - complete.length, sx, sy, xs, ys, pad };
   }, [plot, box.width, box.height]);
   if (!resource) return <p style={{ padding: 14, fontSize: 12.5, color: 'var(--color-muted, #596560)' }}>This view has no table.</p>;
   const count = !plot ? 'Reading points…' : plot.downsampled ? `${plot.points.length.toLocaleString()} of ${plot.originalPoints.toLocaleString()} points (every ${Math.ceil(plot.originalPoints / plot.points.length)}th)` : `${plot.points.length.toLocaleString()} points`;
   const any = chosen.size > 0;
-  const numbered = placed && placed.complete.length > 0 && placed.complete.length <= 8;
-  const visibleRows = placed?.complete.filter(p => numbered || chosen.has(p.key)).slice(0, 8) ?? [];
+  const numbered = placed && placed.complete.length > 0 && placed.complete.length <= 12;
+  const visibleRows = placed?.complete.filter(p => numbered || chosen.has(p.key)).slice(0, 12) ?? [];
   const toggle = (key: string) => {
     if (!selectable) return;
     const next = new Set(chosen);
     if (next.has(key)) next.delete(key); else next.add(key);
+    publish(next);
+  };
+  const svgPoint = (e: React.PointerEvent<SVGSVGElement>) => {
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+  const onStageDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!selectable || !placed || e.button !== 0) return;
+    if ((e.target as Element).closest('.rho-chart-pt')) return;
+    const pt = svgPoint(e);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const next = { x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y, additive: e.shiftKey };
+    brushRef.current = next;
+    setBrush(next);
+  };
+  const onStageMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!brushRef.current) return;
+    const pt = svgPoint(e);
+    const next = { ...brushRef.current, x1: pt.x, y1: pt.y };
+    brushRef.current = next;
+    setBrush(next);
+  };
+  const onStageUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    const b = brushRef.current;
+    if (!b) return;
+    brushRef.current = null;
+    setBrush(null);
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    if (!placed) return;
+    const dx = Math.abs(b.x1 - b.x0), dy = Math.abs(b.y1 - b.y0);
+    if (dx < 5 && dy < 5) return;
+    const minX = Math.min(b.x0, b.x1), maxX = Math.max(b.x0, b.x1);
+    const minY = Math.min(b.y0, b.y1), maxY = Math.max(b.y0, b.y1);
+    const next = b.additive ? new Set(chosen) : new Set<string>();
+    for (const p of placed.complete) {
+      const px = placed.sx(p.x), py = placed.sy(p.y);
+      if (px >= minX && px <= maxX && py >= minY && py <= maxY) next.add(p.key);
+    }
     publish(next);
   };
   const barControls = <>
@@ -128,8 +184,9 @@ export function ScatterView({ view, projectId, client, selectable = true, select
   return <div className="rho-chart">
     {toolbar ? toolbar(barControls) : <div className="rho-chart-bar" role="toolbar" aria-label="Scatter">{barControls}</div>}
     {failure && <div role="alert" className="rho-chart-alert"><span>{failure}</span><button className="rho-chart-btn" onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
-    {placed && <div ref={frame} className="rho-chart-stage"><svg viewBox={`0 0 ${box.width} ${box.height}`} width={box.width} height={box.height} style={{ position: 'absolute', inset: 0, display: 'block' }} role="img"
-      aria-label={`${y} by ${x}: ${placed.complete.length} points${any ? `, ${chosen.size} selected` : ''}`}>
+    {placed && <div ref={frame} className="rho-chart-stage"><svg ref={svgRef} viewBox={`0 0 ${box.width} ${box.height}`} width={box.width} height={box.height} style={{ position: 'absolute', inset: 0, display: 'block', cursor: selectable ? 'crosshair' : 'default' }} role="img"
+      aria-label={`${y} by ${x}: ${placed.complete.length} points${any ? `, ${chosen.size} selected` : ''}`}
+      onPointerDown={onStageDown} onPointerMove={onStageMove} onPointerUp={onStageUp} onPointerCancel={() => { brushRef.current = null; setBrush(null); }}>
       {ticks.map(t => {
         const gx = box.left + t * (box.width - box.left - box.right);
         const gy = box.top + t * (box.height - box.top - box.bottom);
@@ -141,23 +198,28 @@ export function ScatterView({ view, projectId, client, selectable = true, select
       <line x1={box.left} y1={box.height - box.bottom} x2={box.width - box.right} y2={box.height - box.bottom} stroke="var(--color-hairline-strong, #bcc8c1)" />
       <line x1={box.left} y1={box.top} x2={box.left} y2={box.height - box.bottom} stroke="var(--color-hairline-strong, #bcc8c1)" />
       {placed.complete.length > 0 && <g fontSize={11} fill="var(--color-muted, #596560)">
-        <text x={box.left} y={box.height - box.bottom + 16} textAnchor="start">{format(placed.xs[0])}</text>
-        <text x={box.width - box.right} y={box.height - box.bottom + 16} textAnchor="end">{format(placed.xs[1])}</text>
-        <text x={box.left - 6} y={box.height - box.bottom} textAnchor="end">{format(placed.ys[0])}</text>
-        <text x={box.left - 6} y={box.top + 10} textAnchor="end">{format(placed.ys[1])}</text>
+        <text x={box.left + placed.pad} y={box.height - box.bottom + 16} textAnchor="start">{format(placed.xs[0])}</text>
+        <text x={box.width - box.right - placed.pad} y={box.height - box.bottom + 16} textAnchor="end">{format(placed.xs[1])}</text>
+        <text x={box.left - 6} y={box.height - box.bottom - placed.pad + 4} textAnchor="end">{format(placed.ys[0])}</text>
+        <text x={box.left - 6} y={box.top + placed.pad + 4} textAnchor="end">{format(placed.ys[1])}</text>
         <text x={(box.left + box.width - box.right) / 2} y={box.height - 6} textAnchor="middle" fontWeight={600} fill="var(--color-ink, #202927)">{x}</text>
         <text x={14} y={(box.top + box.height - box.bottom) / 2} textAnchor="middle" fontWeight={600} fill="var(--color-ink, #202927)" transform={`rotate(-90 14 ${(box.top + box.height - box.bottom) / 2})`}>{y}</text>
       </g>}
       {placed.complete.map((p, i) => {
         const on = chosen.has(p.key);
+        const dim = any && !on;
         return <g key={p.key} className="rho-chart-pt" data-entity={p.key} data-selected={on || undefined} style={{ cursor: selectable ? 'pointer' : 'default' }}
           onMouseEnter={numbered ? () => inspect(p.key) : undefined} onMouseLeave={numbered ? () => inspect(null) : undefined} onClick={() => toggle(p.key)}>
           <title>{`${p.key}: ${x}=${format(p.x)}, ${y}=${format(p.y)}`}</title>
-          <circle cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={9} fill="transparent" />
-          <circle className="rho-chart-dot" cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={numbered ? (on || inspected === p.key ? 13 : 10) : on ? 5.5 : 3.5} fill={on ? 'var(--color-accent-strong, #164e3c)' : 'var(--color-accent, #1e6b52)'} fillOpacity={numbered ? 1 : any && !on ? 0.25 : 0.8} stroke={on ? 'var(--color-surface, #fff)' : 'none'} strokeWidth={1.5} />
-          {numbered && <text pointerEvents="none" x={placed.sx(p.x)} y={placed.sy(p.y)} dy="0.35em" textAnchor="middle" fontSize="11" fontWeight="650" fill="var(--color-surface,#fff)">{i + 1}</text>}
+          <circle cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={11} fill="transparent" />
+          {on && <circle cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={numbered ? 15.5 : 8.5} fill="none" stroke="var(--color-accent-strong, #164e3c)" strokeWidth={2} strokeOpacity={0.85} />}
+          <circle className="rho-chart-dot" cx={placed.sx(p.x)} cy={placed.sy(p.y)} r={numbered ? (on || inspected === p.key ? 12.5 : 10) : on ? 5.5 : 3.5} fill={on ? 'var(--color-accent-strong, #164e3c)' : 'var(--color-accent, #1e6b52)'} fillOpacity={dim ? (numbered ? 0.34 : 0.22) : numbered ? 1 : 0.85} stroke={on ? 'var(--color-surface, #fff)' : 'none'} strokeWidth={1.75} />
+          {numbered && <text pointerEvents="none" x={placed.sx(p.x)} y={placed.sy(p.y)} dy="0.35em" textAnchor="middle" fontSize="11" fontWeight="650" fill="var(--color-surface,#fff)" fillOpacity={dim ? 0.72 : 1}>{i + 1}</text>}
         </g>;
       })}
+      {brush && (Math.abs(brush.x1 - brush.x0) >= 3 || Math.abs(brush.y1 - brush.y0) >= 3) && (
+        <rect className="rho-chart-brush" x={Math.min(brush.x0, brush.x1)} y={Math.min(brush.y0, brush.y1)} width={Math.abs(brush.x1 - brush.x0)} height={Math.abs(brush.y1 - brush.y0)} />
+      )}
     </svg></div>}
     {plot && !!visibleRows.length && <div className="rho-chart-values" role="group" aria-label="Plotted values">
       {!numbered && chosen.size > visibleRows.length && <small>Showing {visibleRows.length} selected points with coordinates.</small>}

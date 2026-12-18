@@ -20,6 +20,7 @@ const compareStyles = `
 .rho-comparison .review-table-scroll{overflow:auto;border:1px solid var(--color-hairline,#e1e6e3);border-radius:8px;margin:8px 0}
 .rho-comparison table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
 .rho-comparison th,.rho-comparison td{padding:6px 10px;border-bottom:1px solid var(--color-divider,#edf0ee);border-right:1px solid var(--color-divider,#edf0ee);text-align:left;white-space:nowrap}
+.rho-comparison th.num,.rho-comparison td.num{text-align:right}
 .rho-comparison thead th{background:var(--color-well,#f3f5f5);font-weight:600;color:var(--color-muted,#596560)}
 .rho-comparison tbody tr[data-changed="true"]{background:color-mix(in srgb,var(--color-warn,#d97706) 9%,transparent)}
 .rho-comparison tbody tr[data-changed="true"] td.rho-diff-delta{font-weight:650;color:var(--color-warn-ink,var(--color-warn,#92400e))}
@@ -28,6 +29,12 @@ const compareStyles = `
 .rho-comparison .rho-diff-badge.added{background:color-mix(in srgb,var(--color-accent,#1e6b52) 15%,transparent);color:var(--color-accent-strong,#164e3c)}
 .rho-comparison .rho-diff-badge.removed{background:color-mix(in srgb,var(--color-failed,#b91c1c) 15%,transparent);color:var(--color-failed,#b91c1c)}
 .rho-comparison .rho-diff-badge.same{color:var(--color-muted,#596560)}
+.rho-comparison-schema{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:7px 10px;margin:0 0 10px;border:1px solid var(--color-hairline,#e1e6e3);border-radius:7px;background:var(--color-well,#f3f5f5);font-size:12.5px}
+.rho-comparison-schema code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;padding:1px 5px;border-radius:4px;background:var(--color-surface,#fff);border:1px solid var(--color-divider,#edf0ee)}
+.rho-comparison th.rho-col-added{background:color-mix(in srgb,var(--color-accent,#1e6b52) 12%,var(--color-well,#f3f5f5));color:var(--color-accent-strong,#164e3c)}
+.rho-comparison th.rho-col-removed{background:color-mix(in srgb,var(--color-failed,#b91c1c) 12%,var(--color-well,#f3f5f5));color:var(--color-failed,#b91c1c)}
+.rho-comparison td.rho-col-added{background:color-mix(in srgb,var(--color-accent,#1e6b52) 5%,transparent)}
+.rho-comparison td.rho-col-removed{background:color-mix(in srgb,var(--color-failed,#b91c1c) 5%,transparent);color:var(--color-muted,#596560)}
 `;
 let compareStylesInjected = false;
 function ensureCompareStyles() {
@@ -200,9 +207,22 @@ export function TableComparison({
       .sort((c1, c2) => rankKeyColumn(c1) - rankKeyColumn(c2));
   }, [a, b, declaredKeyed]);
 
+  const schemaDiff = useMemo((): { added: string[]; removed: string[] } => {
+    if (!a || !b) return { added: [], removed: [] };
+    const leftNames: string[] = (a.columns ?? []).map((c: any) => String(c.name));
+    const rightNames: string[] = (b.columns ?? []).map((c: any) => String(c.name));
+    const leftSet = new Set(leftNames), rightSet = new Set(rightNames);
+    return {
+      added: rightNames.filter(n => !leftSet.has(n)),
+      removed: leftNames.filter(n => !rightSet.has(n)),
+    };
+  }, [a, b]);
+
   const lexicalDiff = useMemo(() => {
     if (!a || !b || declaredKeyed || !lexicalKey) return null;
     const cols = fields.filter(f => f !== lexicalKey);
+    const addedCols = schemaDiff.added.filter(c => c !== lexicalKey).slice(0, 8);
+    const removedCols = schemaDiff.removed.filter(c => c !== lexicalKey).slice(0, 8);
     const leftMap = new Map<string, Record<string, unknown>>();
     const rightMap = new Map<string, Record<string, unknown>>();
     const order: string[] = [];
@@ -222,6 +242,12 @@ export function TableComparison({
       const entry: Record<string, any> = { key, left_present: !!l, right_present: !!r, changed: false };
       if (!l) { added++; entry.changed = true; }
       else if (!r) { removed++; entry.changed = true; }
+      addedCols.forEach((col, i) => {
+        entry['added_' + i] = r ? (r[col] ?? null) : null;
+      });
+      removedCols.forEach((col, i) => {
+        entry['removed_' + i] = l ? (l[col] ?? null) : null;
+      });
       cols.forEach((col, i) => {
         const lv = l ? l[col] : null;
         const rv = r ? r[col] : null;
@@ -243,11 +269,13 @@ export function TableComparison({
     });
     return {
       cols,
+      addedCols,
+      removedCols,
       rows,
       coverage: { changed, added, removed, total: rows.length },
       truncated: Boolean(a.more || b.more),
     };
-  }, [a, b, declaredKeyed, lexicalKey, fields]);
+  }, [a, b, declaredKeyed, lexicalKey, fields, schemaDiff.added, schemaDiff.removed]);
 
   async function compare() {
     setError('');
@@ -315,9 +343,12 @@ export function TableComparison({
 
   const activeRows: any[] = declaredKeyed ? (page?.rows ?? []) : (lexicalDiff?.rows ?? []);
   const activeCols: string[] = declaredKeyed ? applied : (lexicalDiff?.cols ?? []);
+  const addedCols: string[] = declaredKeyed ? [] : (lexicalDiff?.addedCols ?? []);
+  const removedCols: string[] = declaredKeyed ? [] : (lexicalDiff?.removedCols ?? []);
+  const hasSchemaChange = schemaDiff.added.length > 0 || schemaDiff.removed.length > 0;
   const coverage = declaredKeyed ? page?.resource?.coverage : lexicalDiff?.coverage;
-  const hasAnyChange = Boolean(coverage && (coverage.changed > 0 || coverage.added > 0 || coverage.removed > 0));
-  const displayedRows = changedOnly && hasAnyChange ? activeRows.filter(r => r.changed || !r.left_present || !r.right_present) : activeRows;
+  const hasAnyRowChange = Boolean(coverage && (coverage.changed > 0 || coverage.added > 0 || coverage.removed > 0));
+  const displayedRows = changedOnly && hasAnyRowChange ? activeRows.filter(r => r.changed || !r.left_present || !r.right_present) : activeRows;
   const indexedCols = useMemo(() => {
     const entries = activeCols.map((name, idx) => {
       const hasColDiff = activeRows.some(row => {
@@ -327,11 +358,11 @@ export function TableComparison({
       });
       return { name, idx, hasColDiff };
     });
-    if (changedOnly && hasAnyChange && entries.some(e => e.hasColDiff)) {
+    if (changedOnly && hasAnyRowChange && entries.some(e => e.hasColDiff)) {
       return entries.filter(e => e.hasColDiff);
     }
     return entries;
-  }, [activeCols, activeRows, changedOnly, hasAnyChange]);
+  }, [activeCols, activeRows, changedOnly, hasAnyRowChange]);
 
   return (
     <section className="rho-comparison" aria-label="Result differences">
@@ -418,13 +449,30 @@ export function TableComparison({
           </div>
         )
       )}
-      {coverage && activeCols.length > 0 && (
+      {hasSchemaChange && (
+        <div className="rho-comparison-schema" role="status">
+          <strong>Columns:</strong>
+          {schemaDiff.added.length > 0 && (
+            <span>
+              <span className="rho-diff-badge added">+{schemaDiff.added.length} added</span>{' '}
+              {schemaDiff.added.map(name => <code key={'add-' + name}>{name}</code>)}
+            </span>
+          )}
+          {schemaDiff.removed.length > 0 && (
+            <span>
+              <span className="rho-diff-badge removed">−{schemaDiff.removed.length} removed</span>{' '}
+              {schemaDiff.removed.map(name => <code key={'rem-' + name}>{name}</code>)}
+            </span>
+          )}
+        </div>
+      )}
+      {coverage && (activeCols.length > 0 || addedCols.length > 0 || removedCols.length > 0) && (
         <>
           <div className="rho-comparison-controls">
             <span>
-              <strong>{coverage.changed}</strong> changed · <strong>{coverage.added}</strong> added · <strong>{coverage.removed}</strong> removed
+              <strong>Rows (shared columns):</strong> <strong>{coverage.changed}</strong> changed · <strong>{coverage.added}</strong> added · <strong>{coverage.removed}</strong> removed
             </span>
-            {hasAnyChange && (activeRows.length > displayedRows.length || indexedCols.length < activeCols.length || !changedOnly) && (
+            {hasAnyRowChange && (activeRows.length > displayedRows.length || indexedCols.length < activeCols.length || !changedOnly) && (
               <label>
                 <input type="checkbox" checked={changedOnly} onChange={e => setChangedOnly(e.target.checked)} />
                 <span>Changed only ({displayedRows.length} of {activeRows.length} rows)</span>
@@ -437,6 +485,18 @@ export function TableComparison({
                 <tr>
                   <th>{declaredKeyed ? a.entityKey : lexicalKey}</th>
                   <th>Row</th>
+                  {addedCols.map((name, i) => {
+                    const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['added_' + i]) !== null);
+                    return <th key={'add-h-' + name} className={'rho-col-added' + (isNum ? ' num' : '')}>
+                      {name} <span className="rho-diff-badge added">Added</span>
+                    </th>;
+                  })}
+                  {removedCols.map((name, i) => {
+                    const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['removed_' + i]) !== null);
+                    return <th key={'rem-h-' + name} className={'rho-col-removed' + (isNum ? ' num' : '')}>
+                      {name} <span className="rho-diff-badge removed">Removed</span>
+                    </th>;
+                  })}
                   {indexedCols.map((c) => (
                     <th key={c.name} colSpan={3}>
                       {c.name}
@@ -446,13 +506,22 @@ export function TableComparison({
                 <tr>
                   <th />
                   <th />
-                  {indexedCols.map((c) => (
-                    <Fragment key={c.name}>
-                      <th key={c.name + 'before'}>Before</th>
-                      <th key={c.name + 'after'}>After</th>
-                      <th key={c.name + 'delta'}>Change</th>
-                    </Fragment>
-                  ))}
+                  {addedCols.map((name, i) => {
+                    const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['added_' + i]) !== null);
+                    return <th key={'add-sub-' + name} className={'rho-col-added' + (isNum ? ' num' : '')}>After</th>;
+                  })}
+                  {removedCols.map((name, i) => {
+                    const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['removed_' + i]) !== null);
+                    return <th key={'rem-sub-' + name} className={'rho-col-removed' + (isNum ? ' num' : '')}>Before</th>;
+                  })}
+                  {indexedCols.map((c) => {
+                    const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['before_' + c.idx]) !== null || parseFiniteNumber(r['after_' + c.idx]) !== null);
+                    return <Fragment key={c.name}>
+                      <th key={c.name + 'before'} className={isNum ? 'num' : undefined}>Before</th>
+                      <th key={c.name + 'after'} className={isNum ? 'num' : undefined}>After</th>
+                      <th key={c.name + 'delta'} className={isNum ? 'num' : undefined}>Change</th>
+                    </Fragment>;
+                  })}
                 </tr>
               </thead>
               <tbody>
@@ -471,19 +540,32 @@ export function TableComparison({
                       <td>
                         <span className={'rho-diff-badge ' + status}>{statusLabel}</span>
                       </td>
-                      {indexedCols.map((c) => (
-                        <Fragment key={c.name}>
-                          <td key={c.name + 'b'}>
-                            {row.left_present ? fmt(row['before_' + c.idx]) : 'No row'}
+                      {addedCols.map((name, i) => {
+                        const val = row['added_' + i];
+                        return <td key={'add-c-' + name} className={'rho-col-added' + (parseFiniteNumber(val) !== null ? ' num' : '')}>
+                          {row.right_present ? fmt(val) : 'No row'}
+                        </td>;
+                      })}
+                      {removedCols.map((name, i) => {
+                        const val = row['removed_' + i];
+                        return <td key={'rem-c-' + name} className={'rho-col-removed' + (parseFiniteNumber(val) !== null ? ' num' : '')}>
+                          {row.left_present ? fmt(val) : 'No row'}
+                        </td>;
+                      })}
+                      {indexedCols.map((c) => {
+                        const bv = row['before_' + c.idx], av = row['after_' + c.idx], dv = row['delta_' + c.idx];
+                        return <Fragment key={c.name}>
+                          <td key={c.name + 'b'} className={parseFiniteNumber(bv) !== null ? 'num' : undefined}>
+                            {row.left_present ? fmt(bv) : 'No row'}
                           </td>
-                          <td key={c.name + 'a'}>
-                            {row.right_present ? fmt(row['after_' + c.idx]) : 'No row'}
+                          <td key={c.name + 'a'} className={parseFiniteNumber(av) !== null ? 'num' : undefined}>
+                            {row.right_present ? fmt(av) : 'No row'}
                           </td>
-                          <td key={c.name + 'd'} className="rho-diff-delta">
-                            {fmtDelta(row['delta_' + c.idx])}
+                          <td key={c.name + 'd'} className={'rho-diff-delta' + (parseFiniteNumber(dv) !== null ? ' num' : '')}>
+                            {fmtDelta(dv)}
                           </td>
-                        </Fragment>
-                      ))}
+                        </Fragment>;
+                      })}
                     </tr>
                   );
                 })}

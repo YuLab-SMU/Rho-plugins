@@ -195,8 +195,18 @@ export class Tables {
     if (filter) {
       const col = table.columns.find(c => c.name === filter.column);
       requireThat(col, 'invalid', 'Filter column is unavailable.');
-      requireThat(filter.op === 'isNull' || filter.value === null || typeof filter.value === col.type, 'invalid', 'Filter value does not match the column type.');
-      requireThat(!['lt', 'gt'].includes(filter.op) || col.type === 'number' && typeof filter.value === 'number', 'invalid', 'Ordered filters require a numeric column and value.');
+      if (filter.op === 'contains') {
+        requireThat(col.type === 'string' && typeof filter.value === 'string', 'invalid', 'Contains filters require a text column and string value.');
+      } else if (['lt', 'gt'].includes(filter.op)) {
+        const numericTarget = typeof filter.value === 'number' && Number.isFinite(filter.value) ? filter.value : NaN;
+        const lexicalNumeric = col.type === 'string' && table.rows.some(r => {
+          const v = r[col.name];
+          return typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v));
+        });
+        requireThat((col.type === 'number' || lexicalNumeric) && Number.isFinite(numericTarget), 'invalid', 'Ordered filters require a numeric column and value.');
+      } else {
+        requireThat(filter.op === 'isNull' || filter.value === null || typeof filter.value === col.type, 'invalid', 'Filter value does not match the column type.');
+      }
     }
     if (sort) requireThat(table.columns.some(c => c.name === sort.column), 'invalid', 'Sort column is unavailable.');
     let rows: Record<string, any>[];
@@ -210,17 +220,44 @@ export class Tables {
         rows = table.rows;
         if (filter) {
           const name = filter.column;
-          rows = rows.filter(r => filter.op === 'isNull' ? r[name] === null : filter.op === 'eq' ? r[name] === filter.value : r[name] !== null && (filter.op === 'lt' ? r[name] < filter.value : r[name] > filter.value));
+          const col = table.columns.find(c => c.name === name)!;
+          if (filter.op === 'isNull') {
+            rows = rows.filter(r => r[name] === null || r[name] === '');
+          } else if (filter.op === 'contains') {
+            const needle = String(filter.value ?? '').toLowerCase();
+            rows = rows.filter(r => typeof r[name] === 'string' && r[name].toLowerCase().includes(needle));
+          } else if (filter.op === 'eq') {
+            rows = rows.filter(r => r[name] === filter.value);
+          } else {
+            const target = typeof filter.value === 'number' ? filter.value : Number(filter.value);
+            rows = rows.filter(r => {
+              const raw = r[name];
+              if (raw === null || raw === undefined || raw === '') return false;
+              const num = col.type === 'number' ? raw : Number(String(raw).trim());
+              if (typeof num !== 'number' || !Number.isFinite(num)) return false;
+              return filter.op === 'lt' ? num < target : num > target;
+            });
+          }
         }
         if (sort) {
           const name = sort.column, dir = sort.direction === 'desc' ? -1 : 1, keyCol = table.entityKey;
+          const col = table.columns.find(c => c.name === name);
+          const numericLexical = col?.type === 'string' && rows.length > 0 && rows.every(r => {
+            const v = r[name];
+            if (v === null || v === undefined || v === '') return true;
+            return typeof v === 'string' && Number.isFinite(Number(v.trim()));
+          });
           rows = [...rows].sort((a, b) => {
             const x = a[name], y = b[name];
-            if (x === null || y === null) {
-              if (x === y) return keyCol ? String(a[keyCol]).localeCompare(String(b[keyCol])) : 0;
-              return x === null ? 1 : -1;
+            const xNull = x === null || x === undefined || (numericLexical && x === '');
+            const yNull = y === null || y === undefined || (numericLexical && y === '');
+            if (xNull || yNull) {
+              if (xNull === yNull) return keyCol ? String(a[keyCol]).localeCompare(String(b[keyCol])) : 0;
+              return xNull ? 1 : -1;
             }
-            const cmp = x === y ? 0 : x < y ? -1 : 1;
+            const nx = numericLexical ? Number(String(x).trim()) : x;
+            const ny = numericLexical ? Number(String(y).trim()) : y;
+            const cmp = nx === ny ? 0 : nx < ny ? -1 : 1;
             if (cmp !== 0) return cmp * dir;
             return keyCol ? String(a[keyCol]).localeCompare(String(b[keyCol])) : 0;
           });

@@ -3,7 +3,7 @@ import type { EntryPresentation, PluginPresentation } from '@rho-workspace/plugi
 export const presentation: PluginPresentation = {
   categoryOrder: 10,
   order: 40,
-  description: "Claude Code checks only the R packages explicitly declared for the selected work. Preparing missing packages is a separate action that uses the project library and does not silently change the system library.",
+  description: "Your Agent checks only the R packages explicitly declared for the selected work. Preparing missing packages is a separate action that uses the project library and does not silently change the system library.",
   icon: {"background": "#E1F1F2", "color": "#2F7480", "paths": ["M12 3 20 7.5v9L12 21l-8-4.5v-9z", "M4 7.5 12 12l8-4.5M12 12v9"]},
   uses: "The Rscript selected on this machine",
   developer: "Rho",
@@ -25,4 +25,4 @@ export const operationPresentation = {
   'requirements.prepare': { order: 20, displayName: 'Install into the project', description: "Prepares missing declared packages in the project library.", readOnly: false, runsCode: true },
 } satisfies Record<string, EntryPresentation>;
 
-export const skillPresentation: EntryPresentation = {"displayName": "Requirements workspace", "description": "Teaches Claude Code to check declared dependencies and prepare missing packages explicitly."};
+export const skillPresentation: EntryPresentation = {"displayName": "Requirements workspace", "description": "Teaches your Agent to check declared dependencies and prepare missing packages explicitly."};

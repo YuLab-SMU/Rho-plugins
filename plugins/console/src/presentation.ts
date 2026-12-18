@@ -17,7 +17,7 @@ export const presentation: PluginPresentation = {
     '“Which command wrote results/summary.csv?”',
     '“Why did the last command fail?”',
   ],
-  viewNote: 'Its own page in each project',
+  viewNote: 'Opens as Terminal in Studio (+ Views)',
   readOnly: false, runsCode: true,
 };
 export const operationPresentation = {
