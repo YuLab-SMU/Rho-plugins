@@ -165,7 +165,10 @@ export function HtmlView(props: HtmlViewProps) {
   const { snapshot, shell } = props, ops = snapshot.catalog.operations;
   const binding = props.view.bindings.document as { documentId?: string } | undefined;
   const doc = snapshot.documents?.find(d => d.id === binding?.documentId);
-  const location = JSON.stringify([props.projectId, props.principalId, props.view.id, doc?.id, doc?.revision, doc?.version]);
+  // A newly opened document can reach the snapshot after the frame has
+  // connected. Updating the scroll key must not close its one-shot port.
+  const location = useRef('');
+  location.current = JSON.stringify([props.projectId, props.principalId, props.view.id, doc?.id, doc?.revision, doc?.version]);
   const maxUnconfirmedBytes = Math.max(1, Math.min(1024 * 1024, (snapshot.limits?.documents as { maxBufferBytes?: number } | undefined)?.maxBufferBytes ?? 1024 * 1024));
   const { buffer, failure, retry } = useDocumentBuffer({ client: props.client, projectId: props.projectId, documentId: binding?.documentId, documentVersion: doc?.version, principalId: props.principalId, maxUnconfirmedBytes });
   const [mode, setMode] = useState<'read' | 'source'>('read');
@@ -221,9 +224,9 @@ export function HtmlView(props: HtmlViewProps) {
         return;
       }
       if (page && event.data.token === page.prepared.probeToken && shell?.readingPosition) {
-        if (event.data.type === 'rho-html-offset') { shell.readingPosition(location, event.data.top); return; }
+        if (event.data.type === 'rho-html-offset') { shell.readingPosition(location.current, event.data.top); return; }
         if (event.data.type === 'rho-html-mounted') {
-          const top = shell.readingPosition(location);
+          const top = shell.readingPosition(location.current);
           if (top) frame.current.contentWindow?.postMessage({ type: 'rho-html-restore', token: page.prepared.probeToken, top }, '*');
           return;
         }
@@ -247,7 +250,7 @@ export function HtmlView(props: HtmlViewProps) {
       visualProbes.clear();
       window.removeEventListener('message', message);
     };
-  }, [page, buffer?.path, location, shell, showSource]);
+  }, [page, buffer?.path, shell, showSource]);
 
   const editable = ['document.edit', 'document.undoOwn', 'document.revert', 'document.change.read'].every(m => allowed(ops, m));
   const modes = <div className="rho-html-modes" role="group" aria-label="Show as">
