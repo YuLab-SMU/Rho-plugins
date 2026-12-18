@@ -313,6 +313,7 @@ const legacyContracts = {
                     "encoding": {
                       "enum": [
                         "csv",
+                        "tsv",
                         "json-rows"
                       ]
                     },

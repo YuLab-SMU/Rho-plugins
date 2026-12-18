@@ -5,11 +5,27 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { Files, verifyArtifacts } from '@rho-workspace/plugin-files';
 import { Documents } from '@rho-workspace/plugin-documents';
-import { Tables, declarationValidator } from '@rho-workspace/plugin-tables';
+import { captureActivityArtifact } from '@rho-workspace/plugin-agent';
+import { Tables, declarationValidator, lexicalCsvDeclaration } from '@rho-workspace/plugin-tables';
 import { Charts } from '@rho-workspace/plugin-charts';
 import { checkRequirements } from '@rho-workspace/plugin-requirements';
 import { planExecution } from '@rho-workspace/plugin-r';
 import { digest } from '@rho-workspace/plugin-contracts';
+test('observed TSV and TAB snapshots keep their delimiter, literal fields and original versions', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'rho-tab-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const data = new Files(root, 'test', {}, [declarationValidator]), tables = new Tables(data);
+  for (const file of ['scores.TSV', 'data.tab']) {
+    const text = 'code\tlabel\tvalue\n001\t"east,\twest"\tNA\n';
+    await fs.writeFile(path.join(root, file), text);
+    await assert.rejects(captureActivityArtifact(root, 'test', file, undefined, data, lexicalCsvDeclaration, 4), { kind: 'limit' });
+    const found = await captureActivityArtifact(root, 'test', file, digest(Buffer.from(text)), data, lexicalCsvDeclaration);
+    assert.equal(found.kind, 'table');
+    await fs.writeFile(path.join(root, file), 'other\tname\n2\t3\n');
+    assert.deepEqual((await tables.page(ref(found), 0, 10)).rows, [{ code: '001', label: 'east,\twest', value: 'NA' }]);
+    await assert.rejects(captureActivityArtifact(root, 'test', file, found.version, data, lexicalCsvDeclaration), { kind: 'stale' });
+  }
+});
 const ref = r => ({ id: r.id, version: r.version });
 const declaration = (file, key = 'sample_id', namespace = 'samples') => ({ path: file, kind: 'table', format: { encoding: 'csv', columns: [{ name: key, type: 'string', nullValues: [] }, { name: 'label', type: 'string', nullValues: [] }, { name: 'value', type: 'number', nullValues: ['', 'NA'] }], key: { column: key, namespace } } });
 test('declared types retain 001 and literal NA; joins retain nulls, namespaces and both input versions', async () => {

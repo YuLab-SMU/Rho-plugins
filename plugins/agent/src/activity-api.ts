@@ -47,7 +47,7 @@ export async function captureActivityArtifact(root: string, projectId: string, r
   try {
     const stat = await handle.stat();
     requireThat(stat.isFile(), 'invalid', 'Only a regular file can be opened.');
-    const maximum = /\.csv$/i.test(relative) ? maxCsvBytes : 8 * 1024 * 1024;
+    const maximum = /\.(csv|tsv|tab)$/i.test(relative) ? maxCsvBytes : 8 * 1024 * 1024;
     requireThat(stat.size <= maximum, 'limit', `This file exceeds the ${maximum.toLocaleString('en-US')}-byte preview limit. Open a smaller extract to inspect its rows or contents.`, { maximum });
     const buffer = Buffer.alloc(stat.size + 1); let size = 0;
     while (size < buffer.length) { const r = await handle.read(buffer, size, buffer.length - size, null); if (!r.bytesRead) break; size += r.bytesRead; }
@@ -59,11 +59,11 @@ export async function captureActivityArtifact(root: string, projectId: string, r
   const ext = path.extname(relative).toLowerCase();
   const mime: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.pdf': 'application/pdf' };
   let declaration: Declaration;
-  if (ext === '.csv') {
-    requireThat(csvDeclaration, 'unavailable', 'The Tables plugin is needed to open this CSV.');
+  if (ext === '.csv' || ext === '.tsv' || ext === '.tab') {
+    requireThat(csvDeclaration, 'unavailable', 'The Tables plugin is needed to open this table.');
     declaration = csvDeclaration(bytes, relative);
   } else {
-    requireThat(mime[ext], 'unavailable', 'Activity previews support CSV, PNG, JPEG, SVG and PDF. Open other formats in a compatible viewer.');
+    requireThat(mime[ext], 'unavailable', 'Activity previews support CSV, TSV, PNG, JPEG, SVG and PDF. Open other formats in a compatible viewer.');
     declaration = { path: relative, kind: 'media', format: { mimeType: mime[ext] } };
   }
   files.validateDeclaration(declaration);

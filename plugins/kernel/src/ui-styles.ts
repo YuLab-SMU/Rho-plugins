@@ -177,7 +177,7 @@ button.nb-cell-link:hover { background: var(--color-hover); text-decoration: und
 /* There the new cell is one line that grows as they write: the code, its language, Run. */
 .nb-page.compact:not(.roomy) .nb-new { flex-direction: row; flex-wrap: wrap; align-items: flex-end; }
 .nb-page.compact:not(.roomy) .nb-new { --nb-pad: 8px 11px; }
-.nb-page.compact:not(.roomy) .nb-editor { flex: 1 1 8rem; }
+.nb-page.compact:not(.roomy) .nb-new .nb-editor { flex: 1 1 8rem; }
 .nb-page.compact:not(.roomy) .nb-compose-foot { flex: none; max-width: 100%; margin-left: auto; padding: 4px 5px; }
 .nb-page.compact:not(.roomy) .nb-compose-foot small { display: none; }
 .nb-page.compact:not(.roomy) .nb-compose-note { flex-basis: 100%; }
@@ -190,7 +190,7 @@ button.nb-cell-link:hover { background: var(--color-hover); text-decoration: und
 /* A very narrow view puts the code on a line of its own, above its language and Run. */
 @container (max-width: 420px) {
   .nb-page.compact:not(.roomy) .nb-new { --nb-pad: 8px 11px 2px; }
-  .nb-page.compact:not(.roomy) .nb-editor { flex-basis: 100%; }
+  .nb-page.compact:not(.roomy) .nb-new .nb-editor { flex-basis: 100%; }
 }
 @container (max-width: 820px) {
   .nb-page { grid-template-columns: minmax(0, 1fr); gap: 18px; }

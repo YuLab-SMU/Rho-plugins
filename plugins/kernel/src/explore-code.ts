@@ -4,7 +4,7 @@
 export type Language = 'r' | 'python';
 export const languageNames: Record<Language, string> = { r: 'R', python: 'Python' };
 // The sessions run in the project folder; a file of an added source folder (@…) is outside it.
-export const explorableTable = (path: string | undefined | null): path is string => !!path && !path.startsWith('@') && /\.(csv|tsv)(\.gz)?$/i.test(path);
+export const explorableTable = (path: string | undefined | null): path is string => !!path && !path.startsWith('@') && /\.(csv|tsv|tab)(\.gz)?$/i.test(path);
 // A table's project path: a kept version lives under .rho, and names the file it was kept from.
 export function projectPath(resource: { path: string; provenance?: unknown }) {
   const from = resource.provenance as { originalPath?: string; observation?: { path?: string }; restoredFrom?: { path?: string } } | undefined;
@@ -18,7 +18,7 @@ const reserved: Record<Language, Set<string>> = {
 };
 // A name from the file's own name that no value in the session has, so loading never replaces one.
 export function valueName(path: string, language: Language, taken: Set<string>) {
-  let base = (path.split('/').at(-1) ?? '').replace(/\.(csv|tsv)(\.gz)?$/i, '').replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'table';
+  let base = (path.split('/').at(-1) ?? '').replace(/\.(csv|tsv|tab)(\.gz)?$/i, '').replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'table';
   if (/^[0-9]/.test(base)) base = 'table_' + base;
   if (reserved[language].has(base)) base += '_table';
   let name = base;
@@ -27,7 +27,7 @@ export function valueName(path: string, language: Language, taken: Set<string>) 
 }
 // File names are written as string literals both languages read the same way.
 export function loadCode(path: string, language: Language, name: string) {
-  const file = JSON.stringify(path), tabs = /\.tsv(\.gz)?$/i.test(path);
+  const file = JSON.stringify(path), tabs = /\.(tsv|tab)(\.gz)?$/i.test(path);
   return language === 'r'
     ? `${name} <- ${tabs ? 'read.delim' : 'read.csv'}(${file})\ndim(${name})\nhead(${name})`
     : `import pandas as pd\n${name} = pd.read_csv(${file}${tabs ? ', sep="\\t"' : ''})\nprint(${name}.shape)\n${name}.head()`;

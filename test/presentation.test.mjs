@@ -24,7 +24,7 @@ const copy = {
     "“Install the missing ones into this project's library.”",
     '“Which version of ggplot2 does this project use?”',
   ]],
-  tables: ['Tables', 'Code & data', 'Browse and compare CSV or JSON tables', [
+  tables: ['Tables', 'Code & data', 'Browse and compare CSV, TSV or JSON tables', [
     '“Show rows of results.csv where p < 0.05, largest effect first.”',
     "“Join samples.csv and scores.csv on sample_id and list what didn't match.”",
     '“How many rows in results.csv have no score?”',

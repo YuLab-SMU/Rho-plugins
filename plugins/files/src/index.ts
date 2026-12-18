@@ -74,7 +74,7 @@ export class Files {
     this.validateDeclaration(declaration);
     const version = digest(data);
     requireThat(!expectedDigest || expectedDigest === version, 'stale', 'Captured bytes differ from the expected version.');
-    const snapshotLimit = declaration.kind === 'table' && /\.csv$/i.test(declaration.path) ? this.limits.maxCsvSnapshotBytes : 8 * 1024 * 1024;
+    const snapshotLimit = declaration.kind === 'table' && /\.(csv|tsv|tab)$/i.test(declaration.path) ? this.limits.maxCsvSnapshotBytes : 8 * 1024 * 1024;
     const maximum = Math.min(this.limits.maxFileBytes, snapshotLimit);
     requireThat(data.length <= maximum, 'limit', 'Capture exceeds the snapshot byte limit.', { maximum });
     const id = digest(canonical({ capture: 1, declaration, version, source }));

@@ -316,6 +316,7 @@ export const operationContracts = {
                           "encoding": {
                             "enum": [
                               "csv",
+                              "tsv",
                               "json-rows"
                             ]
                           },

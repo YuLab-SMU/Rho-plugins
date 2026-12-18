@@ -30,18 +30,19 @@ export function visitDelimitedRecords(data: Buffer, delimiter: string, visit: (r
     on_record: (row: string[]) => { visit(row); return null; } });
 }
 
-// Opening an observed CSV supplies a lexical view, with no guessed numeric,
+// Opening an observed CSV or TSV supplies a lexical view, with no guessed numeric,
 // missing-value or entity semantics. The usual table reader validates all rows.
 export function lexicalCsvDeclaration(data: Buffer, relative: string, maximum = 8 * 1024 * 1024): Declaration {
-  requireThat(data.length <= maximum, 'limit', 'CSV preview exceeds the snapshot byte limit.', { maximum });
-  const records: string[][] = parse(data, { bom: true, skip_empty_lines: true, max_record_size: 1024 * 1024, to: 1 });
-  const declaration: Declaration = { path: relative, kind: 'table', format: { encoding: 'csv', columns: csvColumnNames(records[0] ?? []).map(name => ({ name, type: 'string', nullValues: [] })), key: null } };
+  requireThat(data.length <= maximum, 'limit', 'Table preview exceeds the snapshot byte limit.', { maximum });
+  const encoding = /\.(tsv|tab)$/i.test(relative) ? 'tsv' : 'csv';
+  const records: string[][] = parse(data, { bom: true, delimiter: encoding === 'tsv' ? '\t' : ',', skip_empty_lines: true, max_record_size: 1024 * 1024, to: 1 });
+  const declaration: Declaration = { path: relative, kind: 'table', format: { encoding, columns: csvColumnNames(records[0] ?? []).map(name => ({ name, type: 'string', nullValues: [] })), key: null } };
   validateTableDeclaration(declaration); return declaration;
 }
 export function validateTableDeclaration(d: Declaration) {
   validateEnvelope(d); requireThat(d.kind === 'table', 'invalid', 'Select a table declaration.');
     const f = d.format as TableFormat;
-    requireThat(['csv', 'json-rows'].includes(f.encoding) && Array.isArray(f.columns) && f.columns.length > 0 && f.columns.length <= 256, 'invalid', 'Declare a supported table encoding and columns.');
+    requireThat(['csv', 'tsv', 'json-rows'].includes(f.encoding) && Array.isArray(f.columns) && f.columns.length > 0 && f.columns.length <= 256, 'invalid', 'Declare a supported table encoding and columns.');
     requireThat(new Set(f.columns.map(c => c.name)).size === f.columns.length && f.columns.every(c => c.name && ['string', 'number', 'boolean'].includes(c.type) && Array.isArray(c.nullValues) && c.nullValues.length <= 16 && c.nullValues.every(n => typeof n === 'string')), 'invalid', 'Column names, types and null encodings must be explicit and unique.');
     requireThat(f.key === null || f.key?.namespace && f.columns.some(c => c.name === f.key!.column && c.type === 'string'), 'invalid', 'Entity keys require a declared string column and namespace.');
 }
@@ -144,10 +145,10 @@ export class Tables {
         }
       }
     } else {
-      const records: string[][] = parse(data, { bom: true, skip_empty_lines: true, max_record_size: 1024 * 1024 });
+      const records: string[][] = parse(data, { bom: true, delimiter: f.encoding === 'tsv' ? '\t' : ',', skip_empty_lines: true, max_record_size: 1024 * 1024 });
       const header = records.shift() ?? [];
       const namedHeader = csvColumnNames(header);
-      requireThat(namedHeader.length === colCount && namedHeader.every((name, idx) => name === cols[idx]!.name), 'condition', 'CSV headers do not match the declared columns.');
+      requireThat(namedHeader.length === colCount && namedHeader.every((name, idx) => name === cols[idx]!.name), 'condition', 'Table headers do not match the declared columns.');
       requireThat(records.length <= this.limits.maxRows, 'limit', 'Table exceeds the row reader budget.', { limit: 'maxRows' });
       rows = new Array(records.length);
       for (let i = 0; i < records.length; i++) {

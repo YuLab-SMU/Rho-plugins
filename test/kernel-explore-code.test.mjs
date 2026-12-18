@@ -10,6 +10,11 @@ test('a table loads into a new value named from its file, never one the session 
   assert.equal(valueName('results/model_fit.csv', 'r', new Set()), 'model_fit');
   assert.equal(valueName('results/model_fit.csv', 'r', new Set(['model_fit', 'model_fit_2'])), 'model_fit_3');
   assert.equal(valueName('2024 counts (raw).tsv.gz', 'python', new Set()), 'table_2024_counts_raw');
+  assert.ok(explorableTable('a/b.TAB'));
+  assert.equal(valueName('results/items.tab', 'r', new Set()), 'items');
+  for (const lang of ['r', 'python']) {
+    assert.equal(loadCode('items.tab', lang, 'items'), loadCode('items.tsv', lang, 'items').replace('items.tsv', 'items.tab'));
+  }
   assert.equal(valueName('data.csv', 'r', new Set()), 'data_table');
   assert.equal(valueName('pd.csv', 'python', new Set()), 'pd_table');
   assert.equal(valueName('表.csv', 'r', new Set()), 'table');
