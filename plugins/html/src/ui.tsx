@@ -21,6 +21,9 @@ export interface ShellServices {
   fileBytes?(path: string, maxBytes: number): Promise<Uint8Array | null>;
   // The URL of the application's frame document: sandboxed, with no network, it answers
   // { type: 'rho-html-ready' } and then shows the page { type: 'rho-html-page', html } sent to it.
+  // One-way reports from a sandboxed panel. A view cannot send a message,
+  // invoke operations or gain access to any additional resources.
+  panelSelection?(selection: unknown): void;
   pageFrame?: string;
 }
 type Operation = { method: string; state: string; authorized: boolean };
@@ -61,7 +64,7 @@ export interface Prepared { html: string; web: number; unread: string[]; probeTo
 // The page with the project files it names put into it: stylesheets and scripts as their text,
 // images, media, icons and the fonts and images a stylesheet names as data. A file on the web
 // is left out and counted; one that cannot be read, or past the limits, is named.
-export async function preparePage(text: string, path: string, read?: ShellServices['fileBytes']): Promise<Prepared> {
+export async function preparePage(text: string, path: string, read?: ShellServices['fileBytes'], panel = false): Promise<Prepared> {
   const doc = new DOMParser().parseFromString(text, 'text/html');
   let files = 0, total = 0, web = 0;
   const unread = new Set<string>(), known = new Map<string, Promise<Uint8Array | null>>();
@@ -132,7 +135,27 @@ export async function preparePage(text: string, path: string, read?: ShellServic
         scrollTo({top:e.data.top,behavior:'instant'});
     });
   })();`;
-  guard.textContent = linkGuard + scrollBridge + htmlVisualProbeScript(probeToken);
+  // Install before project scripts. Keep the sending port in this closure.
+  // A load or synthetic click must never attach items to the person's draft.
+  const selectionBridge = panel ? `(function(){
+    const channel = new MessageChannel();
+    const publish = channel.port1.postMessage.bind(channel.port1);
+    parent.postMessage({type:'rho-panel-ready',token:${JSON.stringify(probeToken)}},'*',[channel.port2]);
+    let gesture = false;
+    function begin(event) {
+      if (!event.isTrusted) return;
+      gesture = true;
+      setTimeout(function(){ gesture = false; }, 0);
+    }
+    for (const name of ['input','change','click','keydown']) addEventListener(name, begin, true);
+    window.rho = { select(items, filter) {
+      if (!gesture) return;
+      if (!Array.isArray(items) || items.length > 64 || items.some(s => typeof s !== 'string' || s.length > 320)
+          || (filter !== undefined && (typeof filter !== 'string' || filter.length > 240))) publish(null);
+      else publish({items,filter});
+    }};
+  })();` : '';
+  guard.textContent = selectionBridge + linkGuard + scrollBridge + htmlVisualProbeScript(probeToken);
   doc.head.prepend(guard);
   return { html: (doc.doctype ? '<!DOCTYPE html>\n' : '') + doc.documentElement.outerHTML, web, unread: [...unread], probeToken };
 }
@@ -155,7 +178,7 @@ export function HtmlView(props: HtmlViewProps) {
   useEffect(() => {
     if (!buffer || showSource) return;
     let live = true;
-    const timer = setTimeout(() => preparePage(buffer.content, buffer.path, shell?.fileBytes).then(
+    const timer = setTimeout(() => preparePage(buffer.content, buffer.path, shell?.fileBytes, !!shell?.panelSelection).then(
       prepared => { if (live) { setPage({ key: ++made.current, prepared }); setProblem(''); } },
       error => { if (live) setProblem(error instanceof Error ? error.message : 'The page could not be made.'); }), made.current ? 400 : 0);
     return () => { live = false; clearTimeout(timer); };
@@ -164,6 +187,7 @@ export function HtmlView(props: HtmlViewProps) {
   const frame = useRef<HTMLIFrameElement>(null), [outside, setOutside] = useState(''), [frameReady, setFrameReady] = useState(false);
   useEffect(() => {
     let loaded = false;
+    let selection: MessagePort | undefined;
     let readyTimer: number | null = null;
     setFrameReady(false);
     const visualProbes = new Map<string, (report: unknown) => void>();
@@ -186,6 +210,16 @@ export function HtmlView(props: HtmlViewProps) {
         readyTimer = window.setTimeout(() => { readyTimer = null; setFrameReady(true); }, 60);
         return;
       }
+      if (page && loaded && shell?.panelSelection && event.data.type === 'rho-panel-ready'
+          && event.origin === 'null' && event.data.token === page.prepared.probeToken && !selection && event.ports[0]) {
+        const source = event.source;
+        selection = event.ports[0];
+        selection.onmessage = message => {
+          const current = frame.current;
+          if (current && current.contentWindow === source && current.getClientRects().length) shell.panelSelection?.(message.data);
+        };
+        return;
+      }
       if (page && event.data.token === page.prepared.probeToken && shell?.readingPosition) {
         if (event.data.type === 'rho-html-offset') { shell.readingPosition(location, event.data.top); return; }
         if (event.data.type === 'rho-html-mounted') {
@@ -206,8 +240,14 @@ export function HtmlView(props: HtmlViewProps) {
       }
     }
     window.addEventListener('message', message);
-    return () => { if (readyTimer !== null) window.clearTimeout(readyTimer); unregister?.(); visualProbes.clear(); window.removeEventListener('message', message); };
-  }, [page, buffer?.path, location, shell]);
+    return () => {
+      if (selection) { selection.close(); shell?.panelSelection?.({ items: [] }); }
+      if (readyTimer !== null) window.clearTimeout(readyTimer);
+      unregister?.();
+      visualProbes.clear();
+      window.removeEventListener('message', message);
+    };
+  }, [page, buffer?.path, location, shell, showSource]);
 
   const editable = ['document.edit', 'document.undoOwn', 'document.revert', 'document.change.read'].every(m => allowed(ops, m));
   const modes = <div className="rho-html-modes" role="group" aria-label="Show as">

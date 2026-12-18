@@ -36,6 +36,8 @@ export function lexicalCsvDeclaration(data: Buffer, relative: string, maximum = 
   requireThat(data.length <= maximum, 'limit', 'Table preview exceeds the snapshot byte limit.', { maximum });
   const encoding = /\.(tsv|tab)$/i.test(relative) ? 'tsv' : 'csv';
   const records: string[][] = parse(data, { bom: true, delimiter: encoding === 'tsv' ? '\t' : ',', skip_empty_lines: true, max_record_size: 1024 * 1024, to: 1 });
+  requireThat(records[0]?.length, 'invalid', 'The file has no header row.');
+  requireThat(records[0].length <= 256, 'invalid', 'Table preview supports up to 256 columns. This header has ' + records[0].length + '.');
   const declaration: Declaration = { path: relative, kind: 'table', format: { encoding, columns: csvColumnNames(records[0] ?? []).map(name => ({ name, type: 'string', nullValues: [] })), key: null } };
   validateTableDeclaration(declaration); return declaration;
 }

@@ -5,10 +5,16 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { Files } from '@rho-workspace/plugin-files';
 import { Documents } from '@rho-workspace/plugin-documents';
-import { Tables, declarationValidator } from '@rho-workspace/plugin-tables';
+import { Tables, declarationValidator, lexicalCsvDeclaration } from '@rho-workspace/plugin-tables';
 import { Charts } from '@rho-workspace/plugin-charts';
 
 const ref = r => ({ id: r.id, version: r.version });
+
+test('a table preview explains which header prevents reading the data', () => {
+  assert.throws(() => lexicalCsvDeclaration(Buffer.from('\n'), 'empty.tsv'), /no header row/);
+  const header = Array.from({ length: 300 }, (_, i) => 'field' + i).join('\t');
+  assert.throws(() => lexicalCsvDeclaration(Buffer.from(header), 'wide.tsv'), /256 columns.*300/);
+});
 
 test('lexical CSV supports contains, numeric lt/gt with number value, numeric sort, and explicit keyColumn plotting', async () => {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'rho-lexical-'));
