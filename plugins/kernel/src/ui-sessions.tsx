@@ -3,6 +3,7 @@ import { endedHow, languageName, languages, latestCheckpoints, latestSessions, u
 import { showNotebook, useShownNotebook } from './ui-notebook-target.js';
 import { notebookName } from './ui-notebook-pick.js';
 import { PlaceChip, usePlaces } from './ui-servers.js';
+import { SessionResources } from './ui-session-resources.js';
 import { bytesText } from './ui-variables.js';
 import { call, clock, durationText, environmentOf, type UiClient, type UiSnapshot } from './ui-base.js';
 
@@ -17,7 +18,7 @@ const failure = (error: unknown) => error instanceof Error ? error.message : 'Th
 const stateWords: Record<Session['state'], string> = { starting: 'Starting', idle: 'Idle', busy: 'Running a cell', ended: 'Ended' };
 const live = (s?: Session) => s && s.state !== 'ended' ? s : undefined;
 
-export function SessionsPane({ client, snapshot, onCell, onFork, notebooks }: { onFork?: (book: string) => void; client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames }) {
+export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canSample }: { canSample?: boolean; onFork?: (book: string) => void; client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames }) {
   const projectId = snapshot.project.id;
   const { read, off, problem, again } = useKernel(client, projectId, snapshot.cursor);
   const { places, setPlaces } = usePlaces(client, projectId, snapshot.cursor);
@@ -133,6 +134,7 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks }: { 
       {active ? <>
         <dl className="nb-proc-facts">
           <div><dt>Runs</dt><dd>{active.place ? <>on {active.place.label} <small>in {active.place.folder}</small></> : <>on this machine{active.host ? <small> {active.host}</small> : null}</>}{where}</dd></div>
+          {active.place && <div><dt>Run host</dt><dd><strong>{active.host || 'Not reported yet'}</strong> <small>via {active.place.destination}</small></dd></div>}
           {active.program && <div><dt>Program</dt><dd><code>{active.program}</code>{environmentOf(active) && <small> · the project's {environmentOf(active)}</small>}</dd></div>}
           <div><dt>Process</dt><dd>{active.pid ? <code>{active.pid}</code> : 'not reported yet'}</dd></div>
           <div><dt>Started</dt><dd>by {by(active.startedBy)} at {clock(Date.parse(active.startedAt))} <small>· {durationText(Math.max(now, Date.now()) - Date.parse(active.startedAt))} ago</small></dd></div>
@@ -140,6 +142,7 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks }: { 
           <div><dt>Cells</dt><dd>{active.cells} run{waiting ? ` · ${waiting} waiting` : ''}</dd></div>
           <div><dt>Holds</dt><dd>{active.variables.length + active.variablesOmitted} {active.variables.length + active.variablesOmitted === 1 ? 'value' : 'values'}{held ? <small> · {bytesText(held)} as the session measures them</small> : null}</dd></div>
         </dl>
+        {canSample && active.place && active.host && active.pid && <SessionResources key={active.sessionId} client={client} projectId={projectId} sessionId={active.sessionId} />}
         {running && <p className="nb-proc-running"><span className="pulse-dot" aria-hidden="true" />
           {onCell ? <button className="text-button" title="Show the cell in its notebook" onClick={() => { showNotebook(book); onCell(running.cellId, book); }}>{languageName[language]} {running.number}</button> : <span>{languageName[language]} {running.number}</span>}
           <span>{running.purpose ?? running.code.split('\n').find(line => line.trim())?.trim()}</span>
@@ -168,7 +171,7 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks }: { 
       <summary>{ended.length} {ended.length === 1 ? 'session' : 'sessions'} ended</summary>
       <ul>{ended.slice(0, sessionsPaneLimits.ended).map(s => <li key={s.sessionId}>
         <span className={'nb-lang ' + s.language}>{languageName[s.language]}</span>
-        <span className="nb-proc-ended-what"><strong>{s.version ? s.version.replace(/^R version (\S+).*$/, 'R $1') : languageName[s.language]}</strong>{of(s.notebook ?? null)}{s.place ? ' on ' + s.place.label : ''} · {s.cells} {s.cells === 1 ? 'cell' : 'cells'}
+        <span className="nb-proc-ended-what"><strong>{s.version ? s.version.replace(/^R version (\S+).*$/, 'R $1') : languageName[s.language]}</strong>{of(s.notebook ?? null)}{s.place ? ' on ' + s.place.label + (s.host ? ' · ' + s.host : '') : ''} · {s.cells} {s.cells === 1 ? 'cell' : 'cells'}
           <small>{clock(Date.parse(s.startedAt))}–{s.endedAt ? clock(Date.parse(s.endedAt)) : '?'} · {endedHow(s, who).split('.')[0]}</small></span>
       </li>)}</ul>
       {ended.length > sessionsPaneLimits.ended && <p className="nb-note">The {sessionsPaneLimits.ended} newest are listed.</p>}

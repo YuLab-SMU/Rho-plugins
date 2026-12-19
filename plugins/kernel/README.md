@@ -239,6 +239,22 @@ multiple hard links and setuid or setgid files. Uncoordinated external writers
 can still race the final check. The replacement does not promise to retain
 extended attributes or custom ACLs.
 
+The Sessions view names the host the runner reported. A host can offer
+`kernel.session.resources` for a connected remote session. The probe uses
+Python 3 on the same Linux host and checks the process owner and identity
+against the running supervisor's lease and parent PID, or a direct runner's
+session marker. It starts no kernel, runs no setup or cell and requests no
+allocation. An alias that connects to a different machine cannot verify the
+runner. Concurrent checks share one request per session. The host stops the
+probe and reports an error past `remoteResourceTimeoutMs` (18 seconds) or
+`remoteResourceBytes` (16 KiB of response by default).
+
+The process sample covers the runner alone. Slurm job data comes from
+`scontrol`, with `sacct` for missing request or allocation records. When
+available, `sstat` reports mean CPU time and peak task RSS for up to three
+steps, with an ellipsis for further steps. Controller state and node-wide
+allocations have their own labels. Missing accounting stays unknown.
+
 With `kernel.place.connection` enabled for a managed place, one Hoploom
 command handles folder listings and document reads under the selected root.
 The stream uses Python 3 and accepts only a probe, a listing or a read.

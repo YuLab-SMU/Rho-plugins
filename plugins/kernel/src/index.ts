@@ -1,4 +1,5 @@
 import { transferDocument, type ServerFolder, type ServerWrite } from './remote-document.js';
+import { sampleResources } from './session-resources.js';
 import { FileConnection } from './file-connection.js';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
@@ -177,6 +178,8 @@ export const kernelLimits = { maxCells: 500, maxReceipts: 4096, maxRetiredReques
   // Per live session, evict the oldest inspected pages first. Plot previews reuse existing PNGs.
   inspectSnapshotBytes: 4 * 1024 * 1024, inspectRows: 50, inspectColumns: 50, inspectChildren: 200, inspectCellChars: 120, inspectTextBytes: 16 * 1024, inspectSortRows: 1000000, inspectTimeoutMs: 10000, inspectGiveUpMs: 5000, inspectForkShare: 0.25, inspectForkStartMs: 2000, inspectPictureBytes: 1024 * 1024, maxInspectedFigures: 24,
   maxPlaces: 16, remoteStartTimeoutMs: 90000, remoteCheckTimeoutMs: 60000, remoteListTimeoutMs: 30000, remoteSignalTimeoutMs: 15000, remoteEntries: 500, remoteListBytes: 1024 * 1024, remoteCopyBytes: 64 * 1024 * 1024, remoteCopyTimeoutMs: 600000, maxCopies: 500,
+  // End a slow or oversized resource check without touching the runner.
+  remoteResourceTimeoutMs: 18000, remoteResourceBytes: 16384,
   // Close unused file connections and refuse extra reads beyond the per-place queue.
   remoteBrowseIdleMs: 300000, remoteBrowseQueue: 16,
   serverctlReadMs: 15000, serverctlSessionS: 7 * 24 * 3600, serverSkillBytes: 256 * 1024,
@@ -1654,7 +1657,7 @@ export class KernelHost {
     const source = place ? await this.remoteRunner(language) : null;
     const runner = source && `.cache/rho/kernel/runner-${digest(source).slice(0, 16)}${language === 'r' ? '.R' : '.py'}`;
     const pipe = windows && language === 'r' ? await answerPipe() : null;
-    const child = place ? await this.transport(place).spawn(place, sessionCommand(place, language === 'r' ? 'Rscript' : 'python3', runner!, source!.length), root)
+    const child = place ? await this.transport(place).spawn(place, sessionCommand(place, language === 'r' ? 'Rscript' : 'python3', runner!, source!.length, record.sessionId), root)
       : spawn(program, [runners[language], root], { cwd: root, ...ownGroup, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], env: { ...childEnv, ...(pipe ? { RHO_KERNEL_ANSWERS: pipe.name } : {}) } });
     const live: Live = { started: selected, root, ended, settle, readySettled, resolveReady, record, child, processExited: false, pendingRestore, place, remotePid: null, answers: '', early: '', order: Promise.resolve(), queue: [], current: null, stopping: false, printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks, forkGone: null, pipe: pipe?.server };
     this.live.set(slot(language, notebook), live);
@@ -2514,6 +2517,26 @@ export class KernelHost {
     requireThat(place, 'not_found', `No place is named ${placeId}. Read kernel.places for the places there are.`);
     return structuredClone(place);
   }
+  // Observe the original live connection only. Never load a cold session or follow a changed place.
+  private resourceReads = new Map<string, ReturnType<typeof sampleResources>>();
+  async resources(sessionId: string) {
+    const live = [...this.live.values()].find(l => l.record.sessionId === sessionId);
+    requireThat(live?.place && live.record.state !== 'ended' && !live.stopping, 'condition', 'This session has no live remote process.');
+    const { pid, host } = live.record;
+    requireThat(pid && host && !live.remoteShim?.detached, 'condition', 'The remote runner is not connected yet.');
+    const pending = this.resourceReads.get(sessionId);
+    if (pending) return pending;
+    const { remoteResourceTimeoutMs, remoteResourceBytes } = this.limits;
+    const request = sampleResources(this.transport(live.place), live.place, sessionId, pid, host, live.remoteShim ? 'supervised' : 'direct', remoteResourceTimeoutMs, remoteResourceBytes)
+      .then(sample => {
+        requireThat(this.live.get(slot(live.record.language, live.record.notebook)) === live && live.record.pid === pid && !live.remoteShim?.detached && !live.stopping,
+          'condition', 'The session changed during the resource check.');
+        return sample;
+      }).finally(() => this.resourceReads.delete(sessionId));
+    this.resourceReads.set(sessionId, request);
+    return request;
+  }
+
   async places() { return structuredClone(await this.placeState()); }
 
   // Naming a place, removing one, and choosing where each language's next session starts. A

@@ -94,6 +94,18 @@ export const checkpointSchema = obj({
   skipped: { type: 'array', items: skippedVariableSchema },
 }, ['checkpointId', 'sessionId', 'language', 'place', 'createdAt', 'by', 'purpose', 'changeId', 'autoRestore', 'afterCellId', 'afterCellNumber', 'bytes', 'packages', 'variables', 'variablesOmitted', 'skipped']);
 
+export const slurmStates = ['unknown', 'not-detected', 'unverified', 'job'] as const;
+export const resourceFields = {
+  nodeState: text, controller: text, nodeCpuAlloc: text, nodeCpuTotal: text, nodeMemAlloc: text, nodeMemTotal: text, nodeLoad: text,
+  jobId: text, jobState: text, partition: text, nodes: text, requested: text, allocated: text, tres: text, jobCpus: text,
+  elapsed: text, timeLimit: text, steps: text,
+};
+const measure = { type: 'number', minimum: 0 };
+export const resourcesSchema = obj({
+  sessionId, host: text, pid: { type: 'integer', minimum: 2 }, at: time, via: { enum: ['ssh', 'hoploom'] },
+  cpuPercent: measure, cpuSeconds: measure, rssBytes: measure, threads: measure, slurm: { enum: [...slurmStates] }, ...resourceFields,
+}, ['sessionId', 'host', 'pid', 'at', 'via', 'cpuPercent', 'cpuSeconds', 'rssBytes', 'threads', 'slurm']);
+
 export const sessionSchema = obj({
   sessionId, language, state: { enum: [...sessionStates] }, version: maybe({ type: 'string' }), pid: maybe({ type: 'integer' }),
   startedAt: time, startedBy: text, endedAt: maybe(time),

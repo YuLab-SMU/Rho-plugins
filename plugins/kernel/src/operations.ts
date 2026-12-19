@@ -1,5 +1,5 @@
 import { objectSchema as obj, timelineContract } from '@rho-workspace/plugin-contracts';
-import { cellId, cellSchema, changeId, checkpointId, checkpointSchema, notebookId, completeStates, completionSchema, copySchema, inspectStates, language, objectSchema, placeCheckSchema, placeId, placeInput, placeRef, placesSchema, remoteEntrySchema, server, serverSkillTextSchema, serversSchema, sessionId, sessionSchema, sortInput } from './contract.js';
+import { cellId, cellSchema, changeId, checkpointId, checkpointSchema, notebookId, completeStates, completionSchema, copySchema, inspectStates, language, objectSchema, placeCheckSchema, placeId, placeInput, placeRef, placesSchema, resourcesSchema, remoteEntrySchema, server, serverSkillTextSchema, serversSchema, sessionId, sessionSchema, sortInput } from './contract.js';
 
 // Owner business contracts. Application project/authentication fields are separate.
 export const operationContracts = {
@@ -90,6 +90,11 @@ export const operationContracts = {
   'kernel.place.check': {
     inputSchema: obj({ placeId }),
     outputSchema: obj({ placeId, check: placeCheckSchema }),
+    requires: [] as string[], effect: 'native' as const,
+  },
+  'kernel.session.resources': {
+    inputSchema: obj({ sessionId }),
+    outputSchema: resourcesSchema,
     requires: [] as string[], effect: 'native' as const,
   },
   'kernel.place.connection': {

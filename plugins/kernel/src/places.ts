@@ -105,12 +105,13 @@ const utf8 = `case "$(locale charmap 2>/dev/null)" in UTF-8|utf8) ;; *) if [ -z 
 // code prints on standard error: ssh carries two streams back, and the answers need their own.
 // The folder is the one there after the setup lines, which may make it; a check looks for it the
 // same way.
-export function sessionCommand(place: Place, program: string, runner: string, bytes: number) {
+export function sessionCommand(place: Place, program: string, runner: string, bytes: number, sessionId: string) {
   return login(`f="$HOME"/${quote(runner)}; mkdir -p "$(dirname "$f")" && head -c ${bytes} > "$f.$$" && mv -f "$f.$$" "$f" || exit 96
 cd -- ${folderIn(place.folder)} 2>/dev/null
 ${place.setup}
 cd -- ${folderIn(place.folder)} || exit 97
 ${utf8}
+export RHO_KERNEL_SESSION_ID=${quote(sessionId)}
 exec ${program} "$f" "$PWD" 3>&1 1>&2`);
 }
 
@@ -167,6 +168,7 @@ else
   ${place.setup}
   cd -- ${folderIn(place.folder)} || exit 97
   ${utf8}
+  export RHO_KERNEL_SESSION_ID=${quote(sessionId)}
   exec ${program} "$f" "$PWD" 3>&1 1>&2
 fi`);
 }

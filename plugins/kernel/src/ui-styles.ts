@@ -332,6 +332,15 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .nb-proc-facts dt { color: var(--color-meta); }
 .nb-proc-facts dd { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--color-ink); }
 .nb-proc-facts dd small { color: var(--color-meta); font-size: 12px; }
+.nb-resources { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--color-hairline); font-size: 12px; font-variant-numeric: tabular-nums; }
+.nb-resources header { display: flex; gap: 4px 10px; align-items: center; flex-wrap: wrap; }
+.nb-resources header span { font-size: 11px; color: var(--color-meta); }
+.nb-resources .text-button { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; min-height: 24px; padding: 0 3px; color: var(--color-accent-strong); font: inherit; }
+.nb-resource-usage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; border-radius: 7px; background: var(--color-well); padding: 8px 10px; }
+.nb-resource-usage span { overflow-wrap: anywhere; font-weight: 600; font-size: 13px; }
+.nb-resource-usage small { display: block; margin-bottom: 2px; font-size: 11px; font-weight: 500; color: var(--color-meta); }
+.nb-resources dd { white-space: pre-line; }
+.nb-resource-error, .nb-no-job { margin: 0; color: var(--color-amber-text); }
 .nb-proc-facts code { font: 12px var(--font-mono); }
 .nb-proc-where { display: inline-flex; margin-left: 8px; vertical-align: middle; }
 .nb-proc-running { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; padding: 6px 8px; border-radius: 8px; background: var(--color-accent-soft); font-size: 12.5px; }
