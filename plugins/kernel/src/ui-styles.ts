@@ -487,12 +487,19 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .sv-entries small, .sv-copy, .sv-message { color: var(--color-meta); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .sv-date { width: 52px; text-align: right; white-space: nowrap; }
 .sv-copy { display: inline-flex; align-items: center; gap: 4px; color: var(--color-accent-strong); }
-.sv-copy.changed { color: var(--color-amber-text); }
+.sv-copy.sv-download { flex: none; color: var(--color-meta); }
+.sv-copy.sv-download:hover, .sv-copy.sv-download:focus-visible { color: var(--color-accent-strong); }
+.sv-entries small.sv-draft, .sv-copy.changed { color: var(--color-amber-text); }
 .sv-message { padding: 8px 12px; margin: 0; overflow-wrap: anywhere; }
 .sv-foot { border-top: 1px solid var(--color-divider); }
 .sv-files .inline-error { margin: 6px 12px; overflow-wrap: anywhere; }
 @container (max-width: 340px) { .sv-date { display: none; } }
-@container (max-width: 220px) { .sv-size, .sv-via { display: none; } }
+@container (max-width: 285px) {
+  .sv-size { display: none; }
+  .sv-entries li:not(.sv-message) { gap: 2px; }
+  .sv-entries small.sv-draft { color: transparent; font-size: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--color-amber-text); }
+}
+@container (max-width: 220px) { .sv-via { display: none; } }
 
 /* Where a language's next cell runs, beside its chip in the Notebook. */
 .sv-chip { position: relative; flex: none; }

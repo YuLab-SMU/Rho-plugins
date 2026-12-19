@@ -1,3 +1,4 @@
+import { transferDocument, type ServerFolder, type ServerWrite } from './remote-document.js';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
@@ -2573,6 +2574,24 @@ export class KernelHost {
     const place = await this.placeOf(placeId);
     const run = await this.transport(place).run(place, listCommand(place, sub), { timeoutMs: this.limits.remoteListTimeoutMs, maxBytes: this.limits.remoteListBytes });
     return { placeId, path: sub, readAt: now(), ...readList(run, this.limits.remoteEntries) };
+  }
+
+  // A direct document is scoped to the exact location selected in Files. It never
+  // creates a project file or starts a kernel. Changing a place cannot redirect a save.
+  async serverDocument(server: ServerFolder, file: string, maxBytes: number, write?: ServerWrite) {
+    requireThat(within(file, false) && !file.split('/').some(s => ['', '.', '.git', '.rho'].includes(s)), 'scope', 'Select a file inside the server folder.');
+    requireThat(Number.isSafeInteger(maxBytes) && maxBytes > 0, 'invalid', 'A positive document byte limit is required.');
+    if (write) {
+      requireThat(/^[a-f0-9]{64}$/.test(write.expected) && /^[a-f0-9]{64}$/.test(write.rootId), 'invalid', 'A server save needs the original root and file digest.');
+      requireThat(Buffer.byteLength(write.content) <= maxBytes, 'limit', 'The draft exceeds the document byte limit.', { limit: 'maxBufferBytes', maximum: maxBytes });
+    }
+    const transfer = async () => {
+      const place = await this.placeOf(server.placeId);
+      requireThat(place.destination === server.destination && place.folder === server.folder && place.via === server.via,
+        'scope', 'This server location changed. Reopen the file from Files.');
+      return transferDocument(this.transport(place), place, file, maxBytes, this.limits.remoteListTimeoutMs, write);
+    };
+    return write ? this.exclusive(transfer) : transfer();
   }
 
   // A copy of one file of a place in the project, at remote/<place>/<path>, with the size, time

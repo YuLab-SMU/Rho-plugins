@@ -18,7 +18,14 @@ async function fileDigest(file: string, maxBytes = 1024 * 1024): Promise<string 
   try { requireThat((await fs.stat(file)).size <= maxBytes, 'limit', 'Disk document exceeds the bounded digest reader; the acknowledged buffer is retained.', { limit: 'maxBufferBytes', maximum: maxBytes }); return digest(await fs.readFile(file)); } catch (e: any) { if (e.code === 'ENOENT') return null; throw e; }
 }
 
+export interface ServerFolder { placeId: string; via: 'ssh' | 'hoploom' | 'serverctl'; destination: string; folder: string }
+export type ServerDocumentIO = (server: ServerFolder, file: string, maxBytes: number,
+  write?: { rootId: string; expected: string; content: string }) => Promise<{ bytes: Buffer; rootId: string }>;
+const serverPrefix = (server: ServerFolder) => 'server://' + server.placeId + '/';
+const serverId = (path: string, server: ServerFolder & { rootId: string }) => digest(canonical({ path, server }));
+
 export interface DocumentState {
+  server?: ServerFolder & { rootId: string };
   id: string; path: string; version: number; content: string; diskDigest: string | null;
   dirty: boolean; author: string; acknowledgedAt: string;
   undo: { content: string; group: string; author: string; changeIds?: string[] }[];
@@ -141,6 +148,7 @@ export class Documents {
   }
   private async directory() { return stateDirectory(this.root, '.rho/plugins/documents'); }
   private async source(relative: string, missing = true) {
+    requireThat(!relative.startsWith('server://'), 'scope', 'Select the server location in Files.');
     requireThat(!/^@[^/]+\//.test(relative) || this.paths, 'unavailable', 'Source-folder access needs its selected file service.');
     if (this.paths) return this.paths.resolve(relative, missing);
     const file = await confined(this.root, relative, missing);
@@ -207,15 +215,31 @@ export class Documents {
   async peek(relative: string): Promise<PeekedDocument | null> {
     return peekDocument(this.root, relative, { paths: this.paths, maxBufferBytes: this.limits.maxBufferBytes, maxRecordBytes: this.limits.maxRecordBytes });
   }
-  async open(relative: string, author: string) {
+  async open(relative: string, author: string, server?: ServerFolder, access?: ServerDocumentIO) {
+    if (server) {
+      requireThat(access, 'unauthorized', 'This caller cannot open server files.');
+      const { bytes, rootId } = await access(server, relative, this.limits.maxBufferBytes);
+      const location = { ...server, rootId }, path = serverPrefix(server) + relative, id = serverId(path, location);
+      requireThat(bytes.length <= this.limits.maxBufferBytes, 'limit', 'The server file exceeds the document byte limit.', { limit: 'maxBufferBytes', maximum: this.limits.maxBufferBytes });
+      requireThat(!bytes.includes(0), 'invalid', 'This is a binary file. Choose Copy to project to use it locally.');
+      let content: string;
+      try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
+      catch { requireThat(false, 'invalid', 'Direct editing needs UTF-8 text. The original file is unchanged.'); }
+      let existing: DocumentState | undefined;
+      try { existing = await this.read(id); } catch (e: any) { if (e.code !== 'ENOENT') throw e; }
+      if (existing) {
+        requireThat(existing.id === id && existing.path === path && existing.server && serverId(path, existing.server) === id, 'scope', 'The retained server document has a different identity.');
+        if (existing.pendingSave || existing.diskDigest === digest(bytes)) return existing;
+        return this.followText(existing, content, digest(bytes));
+      }
+      return this.create(id, path, content, digest(bytes), location, author);
+    }
     requireThat(!relative.split('/').some(p => ['.rho', '.git'].includes(p)), 'scope', 'Internal state is not an editable document.');
     const { file, relative: normalized } = await this.source(relative);
     const id = digest(normalized);
     let existing: DocumentState | null = null;
     try { existing = await this.read(id); } catch (e: any) { if (e.code !== 'ENOENT') throw e; }
     if (existing) return this.followDisk(existing, file);
-    const all = await this.list();
-    requireThat(all.length < this.limits.maxDocuments, 'limit', 'Document count limit reached.', { limit: 'maxDocuments', maximum: this.limits.maxDocuments });
     let content = '';
     let diskDigest: string | null = null;
     try {
@@ -225,7 +249,12 @@ export class Documents {
       try { content = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
       catch { requireThat(false, 'invalid', 'The document is not valid UTF-8; its original bytes are retained.'); }
     } catch (e: any) { if (e.code !== 'ENOENT') throw e; }
-    const doc: DocumentState = { id, path: normalized, content, version: 1, diskDigest, dirty: false, author, acknowledgedAt: now(), undo: [], revision: 0, receipts: [], retainedFromRevision: 1, history: [], historyRetainedFromVersion: 2 };
+    return this.create(id, normalized, content, diskDigest, undefined, author);
+  }
+  private async create(id: string, path: string, content: string, diskDigest: string | null, server: DocumentState['server'], author: string) {
+    const all = await this.list();
+    requireThat(all.length < this.limits.maxDocuments, 'limit', 'Document count limit reached.', { limit: 'maxDocuments', maximum: this.limits.maxDocuments });
+    const doc: DocumentState = { id, path, ...(server && { server }), content, version: 1, diskDigest, dirty: false, author, acknowledgedAt: now(), undo: [], revision: 0, receipts: [], retainedFromRevision: 1, history: [], historyRetainedFromVersion: 2 };
     await this.persist(doc, all);
     return doc;
   }
@@ -248,6 +277,9 @@ export class Documents {
     if (actual === doc.diskDigest) return doc;
     let disk: string;
     try { disk = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return doc; }
+    return this.followText(doc, disk, actual);
+  }
+  private async followText(doc: DocumentState, disk: string, actual: string): Promise<DocumentState> {
     let content = disk;
     if (doc.dirty) {
       const base = await this.base(doc);
@@ -400,25 +432,46 @@ export class Documents {
     this.recordEdit(doc, current, reverse, kind, requestDigest, change.changeId, kind, change.changeId, entries.map(e => e.changeId));
     await this.persist(doc); return { ...doc, ...(result.receipt ? { receipt: result.receipt } : {}) };
   }
-  async save(id: string, expectedVersion: number, expectedDiskDigest: string | null, author: string, change?: DocumentChange): Promise<DocumentResult> {
+  async save(id: string, expectedVersion: number, expectedDiskDigest: string | null, author: string, change?: DocumentChange, access?: ServerDocumentIO): Promise<DocumentResult> {
     const { doc, requestDigest, receipt } = await this.mutation(id, expectedVersion, 'save', { expectedDiskDigest }, author, change);
     if (receipt) return { ...doc, receipt };
-    const { file } = await this.source(doc.path);
-    const actual = await fileDigest(file, this.limits.maxBufferBytes);
     const pending = doc.pendingSave;
-    const alreadyWritten = pending && actual === pending.contentDigest;
-    requireThat(alreadyWritten || (actual === expectedDiskDigest && actual === doc.diskDigest), 'conflict', 'Disk changed; the current buffer and undo are retained.', { documentId: id, actualDiskDigest: actual, expectedDiskDigest });
-    if (!pending) {
-      // Retain the original save identity before replacing disk bytes. Reads
-      // expose this pending fact; only an explicit identical save resumes it.
-      doc.pendingSave = { requestDigest, author, expectedDiskDigest, contentDigest: digest(doc.content), at: now(), ...(change ? { change } : {}) };
-      await this.persist(doc);
-    }
-    // Digest checked immediately before atomic replacement; external writers do
-    // not participate in the service lease. This is not a filesystem CAS.
-    if (!alreadyWritten) {
-      requireThat(await fileDigest(file, this.limits.maxBufferBytes) === expectedDiskDigest, 'conflict', 'Disk changed while preparing save; original pending save and buffer are retained.');
-      await atomicBytes(file, doc.content);
+    const prepare = async () => {
+      if (!pending) {
+        // Record the original intent before writing. Only an identical save resumes it.
+        doc.pendingSave = { requestDigest, author, expectedDiskDigest, contentDigest: digest(doc.content), at: now(), ...(change ? { change } : {}) };
+        await this.persist(doc);
+      }
+    };
+    if (doc.server) {
+      requireThat(access && change, 'unauthorized', 'A server save requires an authorized editor and a change identity.');
+      requireThat(doc.path.startsWith(serverPrefix(doc.server)) && serverId(doc.path, doc.server) === id, 'scope', 'The server document identity changed.');
+      requireThat(expectedDiskDigest && expectedDiskDigest === doc.diskDigest, 'conflict', 'Save against the server version you opened.');
+      await prepare();
+      try {
+        await access(doc.server, doc.path.slice(serverPrefix(doc.server).length), this.limits.maxBufferBytes,
+          { rootId: doc.server.rootId, expected: expectedDiskDigest, content: doc.content });
+      } catch (error: any) {
+        // An explicit rejection made no replacement. An unknown outcome keeps the
+        // original save identity until the user checks it by retrying that save.
+        if (error?.kind && !error.details?.writeUnconfirmed) {
+          delete doc.pendingSave;
+          await this.persist(doc);
+        }
+        throw error;
+      }
+    } else {
+      const { file } = await this.source(doc.path);
+      const actual = await fileDigest(file, this.limits.maxBufferBytes);
+      const alreadyWritten = pending && actual === pending.contentDigest;
+      requireThat(alreadyWritten || (actual === expectedDiskDigest && actual === doc.diskDigest), 'conflict', 'Disk changed; the current buffer and undo are retained.', { documentId: id, actualDiskDigest: actual, expectedDiskDigest });
+      await prepare();
+      // Digest checked immediately before atomic replacement; external writers do
+      // not participate in the service lease. This is not a filesystem CAS.
+      if (!alreadyWritten) {
+        requireThat(await fileDigest(file, this.limits.maxBufferBytes) === expectedDiskDigest, 'conflict', 'Disk changed while preparing save; original pending save and buffer are retained.');
+        await atomicBytes(file, doc.content);
+      }
     }
     delete doc.pendingSave;
     doc.diskDigest = digest(doc.content); doc.dirty = false;
@@ -433,6 +486,7 @@ export class Documents {
     requireThat(pending && pending.requestDigest === pendingRequestDigest, 'condition', 'Name the pending save currently retained by this document.', { documentId: id, pendingSave: pending ?? null });
     // Only a save that can no longer complete may be abandoned; a resumable
     // save must be resumed, so its intent is never silently dropped.
+    requireThat(!doc.server, 'condition', 'Retry the original server save to reconcile it.');
     const actual = await fileDigest((await this.source(doc.path)).file, this.limits.maxBufferBytes);
     requireThat(actual !== pending.contentDigest && actual !== pending.expectedDiskDigest, 'condition', 'This pending save can still complete; resume it with the original save request.', { documentId: id, actualDiskDigest: actual });
     // Disk is not touched. The acknowledged buffer, dirty state and undo stay.
@@ -461,6 +515,10 @@ export class Documents {
       validateHistory(imported.content, imported.version, imported.revision, imported.history, this.limits.maxBufferBytes);
       requireThat(Number.isSafeInteger(imported.revision) && imported.revision >= 0 && Array.isArray(imported.receipts) && new Set(imported.receipts.map(r => r.changeId)).size === imported.receipts.length && imported.receipts.every((r, i) => /^[A-Za-z0-9._:@-]{1,128}$/.test(r.changeId) && /^[a-f0-9]{64}$/.test(r.requestDigest) && ['edit', 'undo', 'save', 'abandon-save', 'undo-own', 'revert'].includes(r.kind) && typeof r.author === 'string' && r.author.length > 0 && typeof r.at === 'string' && Number.isSafeInteger(r.version) && r.version > 0 && r.version <= imported.version && Number.isSafeInteger(r.revision) && r.revision > 0 && r.revision <= imported.revision && (i === 0 || r.revision > imported.receipts[i - 1]!.revision)) && imported.retainedFromRevision === (imported.receipts[0]?.revision ?? imported.revision + 1), 'invalid', 'Invalid archived document revision or receipt boundary.');
       requireThat(!imported.path.split('/').some(p => ['.rho', '.git'].includes(p)), 'scope', 'Internal state is not an editable document.');
+      if (imported.server) {
+        requireThat(imported.path.startsWith(serverPrefix(imported.server)) && serverId(imported.path, imported.server) === imported.id, 'invalid', 'Invalid archived server document.');
+        continue;
+      }
       const { relative } = await this.source(imported.path);
       requireThat(digest(relative) === imported.id, 'invalid', 'Restored document identity does not match its project-relative path.');
       if (!imported.pendingSave && !known.has(imported.id)) {
@@ -476,6 +534,7 @@ export class Documents {
     requireThat(imported.history.length <= this.limits.maxHistoryEntries && imported.history.reduce((n, e) => n + e.edits.length, 0) <= this.limits.maxHistoryEdits, 'limit', 'Archived document history exceeds configured work limits.');
     validateHistory(imported.content, imported.version, imported.revision, imported.history, this.limits.maxBufferBytes);
     requireThat(Number.isSafeInteger(imported.revision) && imported.revision >= 0 && Array.isArray(imported.receipts) && new Set(imported.receipts.map(r => r.changeId)).size === imported.receipts.length && imported.receipts.every((r, i) => /^[A-Za-z0-9._:@-]{1,128}$/.test(r.changeId) && /^[a-f0-9]{64}$/.test(r.requestDigest) && ['edit', 'undo', 'save', 'abandon-save', 'undo-own', 'revert'].includes(r.kind) && typeof r.author === 'string' && r.author.length > 0 && typeof r.at === 'string' && Number.isSafeInteger(r.version) && r.version > 0 && r.version <= imported.version && Number.isSafeInteger(r.revision) && r.revision > 0 && r.revision <= imported.revision && (i === 0 || r.revision > imported.receipts[i - 1]!.revision)) && imported.retainedFromRevision === (imported.receipts[0]?.revision ?? imported.revision + 1), 'invalid', 'Invalid archived document revision or receipt boundary.');
+    if (imported.server) return { documentId: imported.id, state: 'conflict', reason: 'A server draft stays with the source project. Reopen it there.' };
     if (imported.pendingSave) return { documentId: imported.id, state: 'conflict', reason: 'Archive retains an unresolved save; resume it in the source project.', pendingSave: imported.pendingSave };
     requireThat(!imported.path.split('/').some(p => ['.rho', '.git'].includes(p)), 'scope', 'Internal state is not an editable document.');
     const { file: target, relative } = await this.source(imported.path);

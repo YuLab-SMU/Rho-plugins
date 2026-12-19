@@ -45,14 +45,14 @@ export class Hoploom implements Transport {
   // sessionS: Hoploom's own time limit for one command, which for a session is its lifetime.
   constructor(readonly program = defaultProgram(), private options: { reuseS: number; sessionS: number; readMs: number; skillBytes: number }) {}
   // Hoploom quotes each word for the server's shell.
-  private args(place: Pick<Place, 'destination'>, command: Remote, timeoutS: number) {
-    return ['exec', place.destination, '--timeout', String(timeoutS), '--reuse', String(this.options.reuseS), '--', ...command];
+  private args(place: Pick<Place, 'destination'>, command: Remote, timeoutS: number, input = false) {
+    return ['exec', place.destination, '--timeout', String(timeoutS), '--reuse', String(this.options.reuseS), ...(input ? ['--stdin-binary'] : []), '--', ...command];
   }
   async spawn(place: Pick<Place, 'destination'>, command: Remote, cwd: string): Promise<ChildProcess> {
     return spawn(this.program, this.args(place, command, this.options.sessionS), { cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
   }
   run(place: Pick<Place, 'destination'>, command: Remote, limits: RunLimits) {
-    return runProgram(this.program, this.args(place, command, Math.max(1, Math.ceil(limits.timeoutMs / 1000))), limits);
+    return runProgram(this.program, this.args(place, command, Math.max(1, Math.ceil(limits.timeoutMs / 1000)), limits.input !== undefined), limits);
   }
 
   // One read of the registry: its JSON, or what Hoploom said when it could not answer.

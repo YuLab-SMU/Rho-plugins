@@ -211,6 +211,19 @@ instructions say to read a server's skills before naming a place or running code
 there, and to follow them, for example in the place's setup lines; they guide work on
 that server and grant nothing.
 
+For direct editing, `serverDocument` reads one existing regular file under the
+selected place. It uses the same transport and a short Python 3 command on the
+server. No kernel starts. Hoploom carries new bytes on binary stdin. Both reads
+and writes use `remoteListTimeoutMs` (30 seconds by default) and the editor's
+`maxBufferBytes`. Excess bytes are refused. A missing reply leaves the save
+unconfirmed. Each directory below the root is opened without following links.
+The helper checks the root identity and the original content digest, writes
+a temporary file alongside the original, preserves owner, group and permission
+bits, checks the file again, then replaces the name atomically. It refuses
+multiple hard links and setuid or setgid files. Uncoordinated external writers
+can still race the final check. The replacement does not promise to retain
+extended attributes or custom ACLs.
+
 A place's files are listed and copied within its folder only: a path with `..`, or one
 that leads out through a link, is refused, and a link is not copied. A listing names
 entries with kind, size and modification time (whole seconds); listing uses GNU `find`

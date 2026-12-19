@@ -70,6 +70,10 @@ const styles = `
 .rho-doc-band button,.rho-doc-changes button{font:inherit;font-size:12px;min-height:24px;border:1px solid var(--color-control-border,#cbd3ce);background:var(--color-surface,#fff);color:inherit;border-radius:6px;padding:2px 8px;cursor:pointer}
 .rho-doc-band button:hover,.rho-doc-changes button:hover{background:var(--color-hover,#eef2ef)}
 .rho-doc-band .rho-doc-fill{flex:1}
+.rho-doc-server{display:flex;align-items:center;gap:8px;padding:5px 12px;color:var(--color-muted,#58667c);border-bottom:1px solid var(--color-divider,#edf0ee);font-size:12px}
+.rho-doc-server span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+.rho-doc-server small{flex:none;font-size:11px}
+.rho-doc-server strong{color:var(--color-accent-strong,#6357d6);font-weight:600}
 .rho-doc-save{border:1px solid var(--color-accent,#1e6b52) !important;background:var(--color-accent,#1e6b52) !important;color:var(--color-on-accent,#fff) !important;font-weight:600 !important;padding:2px 10px !important}
 .rho-doc-save:hover:not(:disabled){background:var(--color-accent-hover,#17553f) !important;border-color:var(--color-accent-hover,#17553f) !important}
 .rho-doc-exact{margin:0;padding:5px 12px;font-size:12px;color:var(--color-muted,#596560);border-bottom:1px solid var(--color-divider,#edf0ee);background:var(--color-well,#f3f5f5)}
@@ -183,7 +187,7 @@ function LiveDocumentView({ view, projectId, client, active, documentVersion, do
       EditorView.editable.of(!readOnly),
       EditorState.transactionFilter.of(tr => {
         if (!tr.docChanged || tr.annotation(remote)) return tr;
-        if (!sync.confirmed || sync.aside || readOnly) return [];
+        if (!sync.confirmed || sync.aside || readOnly || (sync.confirmed.server && sync.confirmed.pendingSave)) return [];
         if (new TextEncoder().encode(tr.newDoc.toString()).length > sync.limits.maxUnconfirmedBytes) { queueMicrotask(() => sync.refuseInput()); return []; }
         return tr;
       }),
@@ -207,10 +211,14 @@ function LiveDocumentView({ view, projectId, client, active, documentVersion, do
     const cm = new EditorView({ parent: host.current, doc: sync.sent, extensions: setup });
     editor.current = cm; editorCallback.current?.(cm);
     const port = {
-      text: () => cm.state.doc.toString(),
+      // CodeMirror uses LF internally. Preserve a server file's CRLF convention
+      // when translating the editor text back into shared-buffer offsets.
+      text: () => sync.confirmed?.server && sync.confirmed.content.includes('\r\n')
+        ? cm.state.doc.sliceString(0, cm.state.doc.length, '\r\n') : cm.state.doc.toString(),
       composing: () => cm.composing,
       replace(next: string) {
         const current = cm.state.doc.toString();
+        if (sync.confirmed?.server) next = next.replace(/\r\n/g, '\n');
         if (current === next) return;
         const edit = diff(current, next)!;
         cm.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, annotations: remote.of(true) });
@@ -254,9 +262,17 @@ function LiveDocumentView({ view, projectId, client, active, documentVersion, do
   const changes = <Changes sync={sync} me={sync.me} canRevert={!readOnly} />;
   // The header offers what can be done now: Save while text differs from the file, Review with a
   // selection, the highlight switch while there are edits to highlight.
-  const save = saveable && sync.confirmed?.dirty && <button type="button" className="rho-doc-save" aria-label="Save document" disabled={!sync.confirmed || !!sync.aside || composing || !sync.confirmed.dirty && !sync.busy}
-    onClick={() => void sync.save()}>Save</button>;
+  const server = sync.confirmed?.server;
+  const file = server && sync.confirmed!.path.slice(('server://' + server.placeId + '/').length);
+  const checking = server && sync.confirmed?.pendingSave;
+  const label = server ? checking ? 'Retry save' : 'Save to server' : 'Save';
+  const save = saveable && sync.confirmed?.dirty && <button type="button" className="rho-doc-save" aria-label={server ? label : 'Save document'} disabled={!!sync.aside || composing || sync.saving}
+    onClick={() => void sync.save()}>{sync.saving ? 'Saving…' : label}</button>;
   return <div className={'rho-doc' + (appearance === 'message' ? ' rho-doc-message' : '')} data-active={active || undefined}>
+    {server && <div className="rho-doc-server">
+      <span title={server.folder.replace(/\/$/, '') + '/' + file}><strong>{server.destination}</strong> · {file}</span>
+      <small role="status">{sync.saving ? 'Saving…' : checking ? 'Save unconfirmed' : sync.confirmed?.dirty || sync.busy ? 'Unsaved' : 'On server'}</small>
+    </div>}
     {!editable && <p className="rho-doc-exact">This tab can read this document but not edit it.</p>}
     {failure && <div className="rho-doc-band" role="alert"><span className="rho-doc-fill">{failure}</span><button onClick={() => { setFailure(''); void sync.load().catch(e => setFailure(e?.message ?? 'This document could not be read.')); }}>Try again</button></div>}
     {sync.aside && <div className="rho-doc-band" role="status"><span className="rho-doc-fill">The text changed while you were typing. Your last keystrokes were kept aside.</span>

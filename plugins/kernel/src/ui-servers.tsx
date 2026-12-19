@@ -310,6 +310,8 @@ function PlaceForm({ client, projectId, places, servers, editing, onDone }: { cl
 export function ServerFiles(props: {
   client: UiClient; projectId: string; place: Place; start: string; focus?: string; copies: Places['copies'];
   onCopied: (copy: Places['copies'][number]) => void; onPath?: (path: string) => void;
+  onOpen?: (path: string) => Promise<void>;
+  documents?: ReadonlyArray<{ id: string; path: string; diskDigest: string | null }>;
   onFolder?: (path: string) => void; pathAction?: (path: string) => ReactNode;
   canCopy?: boolean; dirty?: ReadonlySet<string>; activePath?: string | null;
 }) {
@@ -317,13 +319,15 @@ export function ServerFiles(props: {
   return <Folder key={JSON.stringify([projectId, place.placeId, place.destination, place.folder, place.via, start])} {...props} />;
 }
 
-function Folder({ client, projectId, place, start, focus, copies, onCopied, onPath, onFolder, pathAction, canCopy = true, dirty, activePath }: Parameters<typeof ServerFiles>[0]) {
+function Folder({ client, projectId, place, start, focus, copies, onCopied, onPath, onOpen, documents, onFolder, pathAction, canCopy = true, dirty, activePath }: Parameters<typeof ServerFiles>[0]) {
   const [path, setPath] = useState(start);
   const [listing, setListing] = useState<Listing | null>(null);
   const [reading, setReading] = useState(true);
   const [problem, setProblem] = useState('');
   const [query, setQuery] = useState('');
   const [copying, setCopying] = useState('');
+  const [opening, setOpening] = useState('');
+  const busy = !!copying || !!opening;
   const [round, setRound] = useState(0);
   const [copyProblem, setCopyProblem] = useState('');
   const focused = useRef<HTMLButtonElement>(null);
@@ -337,6 +341,16 @@ function Folder({ client, projectId, place, start, focus, copies, onCopied, onPa
       .finally(() => { if (live) setReading(false); });
     return () => { live = false; };
   }, [client, projectId, place.placeId, path, round]);
+  // Only a changed saved digest in this folder requires a fresh listing. Typing,
+  // undo and requests elsewhere in the project must not poll the server.
+  const versions = useRef(new Map<string, string | null>());
+  useEffect(() => {
+    if (!documents) return;
+    const parent = 'server://' + place.placeId + '/' + (path ? path + '/' : '');
+    const current = documents.filter(d => d.path.slice(0, d.path.lastIndexOf('/') + 1) === parent);
+    if (current.some(d => versions.current.has(d.id) && versions.current.get(d.id) !== d.diskDigest)) setRound(n => n + 1);
+    versions.current = new Map(current.map(d => [d.id, d.diskDigest]));
+  }, [documents, place.placeId, path]);
   useEffect(() => { focused.current?.scrollIntoView({ block: 'nearest' }); }, [focus, listing]);
   const go = (folder: string) => {
     setQuery(''); setCopyProblem('');
@@ -344,6 +358,12 @@ function Folder({ client, projectId, place, start, focus, copies, onCopied, onPa
     setListing(null); setPath(folder); onFolder?.(folder);
   };
   const parts = path ? path.split('/') : [];
+  async function openFile(file: string) {
+    setOpening(file); setCopyProblem('');
+    try { await onOpen!(file); }
+    catch (error) { if (mounted.current) setCopyProblem(failure(error)); }
+    finally { if (mounted.current) setOpening(''); }
+  }
   async function copyFile(file: string) {
     setCopying(file); setCopyProblem('');
     try {
@@ -364,8 +384,8 @@ function Folder({ client, projectId, place, start, focus, copies, onCopied, onPa
       <button className="text-button" disabled={reading} aria-label="Refresh remote folder" title="Refresh remote folder" onClick={() => setRound(n => n + 1)}><Icon name="refresh" size={15} /></button>
     </header>
     <nav className="sv-crumbs" aria-label="Remote folder">
-      <button title={root} disabled={!!copying} onClick={() => go('')}><Icon name="server" size={13} />{root.split('/').filter(Boolean).at(-1) || '/'}</button>
-      {parts.map((part, i) => <span key={i}>/<button disabled={!!copying} onClick={() => go(parts.slice(0, i + 1).join('/'))}>{part}</button></span>)}
+      <button title={root} disabled={busy} onClick={() => go('')}><Icon name="server" size={13} />{root.split('/').filter(Boolean).at(-1) || '/'}</button>
+      {parts.map((part, i) => <span key={i}>/<button disabled={busy} onClick={() => go(parts.slice(0, i + 1).join('/'))}>{part}</button></span>)}
       {pathAction?.(listing?.folder ?? [root, path].filter(Boolean).join('/'))}
     </nav>
     {reading && <p className="sv-message" role="status">Reading {place.label}…</p>}
@@ -377,28 +397,32 @@ function Folder({ client, projectId, place, start, focus, copies, onCopied, onPa
         const file = path ? path + '/' + entry.name : entry.name;
         const copy = known.get(file), folder = entry.kind === 'folder' || entry.kind === 'link';
         const changed = copy && (copy.bytes !== entry.bytes || copy.modifiedAt !== entry.modifiedAt);
-        const selected = (focus === entry.name && path === start) || (copy && activePath === copy.to);
+        const serverPath = 'server://' + place.placeId + '/' + file;
+        const selected = (focus === entry.name && path === start) || activePath === serverPath || (copy && activePath === copy.to);
         const blocked = copy && dirty?.has(copy.to);
-        const description = folder ? 'Open folder' : copy ? 'Open local copy' : 'Copy to project and open';
+        const description = folder ? 'Open folder' : onOpen ? 'Edit on server' : copy ? 'Open local copy' : 'Copy to project and open';
         return <li key={file} className={selected ? 'focus' : ''}>
           <button ref={focus === entry.name ? focused : undefined} className="sv-entry" data-kind={entry.kind} title={`${description} · ${file}`}
-            disabled={!!copying || (!folder && (entry.kind !== 'file' || (!copy && !canCopy)))}
-            onClick={() => folder ? go(file) : copy ? onPath?.(copy.to) : void copyFile(file)}>
+            disabled={busy || (!folder && (entry.kind !== 'file' || (!onOpen && !copy && !canCopy)))}
+            onClick={() => folder ? go(file) : onOpen ? void openFile(file) : copy ? onPath?.(copy.to) : void copyFile(file)}>
             <Icon name={folder ? (entry.kind === 'link' ? 'link' : 'folder') : /\.(csv|tsv|parquet|xlsx?)$/i.test(file) ? 'table' : /\.(r|py|js|sh)$/i.test(file) ? 'code' : 'file'} size={15} />
             <FileName name={entry.name} />
           </button>
-          {copying === file ? <small role="status">Copying…</small> : copy
-            ? <button className={'sv-copy' + (changed ? ' changed' : '')} disabled={!canCopy || !!copying || blocked}
+          {opening === file ? <small role="status">Opening…</small> : copying === file ? <small role="status">Copying…</small> : copy
+            ? <button className={'sv-copy' + (changed ? ' changed' : '')} disabled={!canCopy || busy || blocked}
               title={blocked ? 'Save or discard your unsaved changes first' : `Update local copy · ${copy.to} · copied ${day(copy.copiedAt)}`}
               aria-label={`Update local copy of ${entry.name}`} onClick={() => void copyFile(file)}>
               {blocked ? 'Unsaved' : changed ? 'Changed' : 'Copied'}<Icon name="refresh" size={12} /></button>
             : <small className="sv-size">{entry.kind === 'file' ? size(entry.bytes) : ''}</small>}
+          {onOpen && dirty?.has(serverPath) && <small className="sv-draft">Draft</small>}
+          {onOpen && canCopy && !copy && entry.kind === 'file' && <button className="sv-copy sv-download" disabled={busy}
+            aria-label={`Copy ${entry.name} to project`} title="Copy to project and open locally" onClick={() => void copyFile(file)}><Icon name="download" size={14} /></button>}
           <small className="sv-date">{entry.modifiedAt ? day(entry.modifiedAt) : ''}</small>
           {pathAction?.(file)}
         </li>;
       })}
       {(listing.omitted > 0 || listing.cut) && <li className="sv-message">{listing.omitted > 0 ? `${listing.omitted} more entries are not listed.` : 'The listing reached its size limit.'}</li>}
     </ul>}
-    <p className="sv-message sv-foot">{canCopy ? <>Files open as local copies in <code>remote/{place.placeId}/</code>. Edits stay local.</> : 'You can browse this folder and open existing copies.'}</p>
+    <p className="sv-message sv-foot">{onOpen ? <>Text saves to <strong>{place.label}</strong>.{canCopy && ' Use the download button for a local copy.'}</> : canCopy ? <>Files open as local copies in <code>remote/{place.placeId}/</code>. Edits stay local.</> : 'You can browse this folder and open existing copies.'}</p>
   </section>;
 }

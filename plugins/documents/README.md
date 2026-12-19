@@ -1,10 +1,20 @@
 # Documents and code plugin
 
-`@rho-workspace/plugin-documents` 0.4.7 is an independently packed npm plugin.
+`@rho-workspace/plugin-documents` 0.4.11 is an independently packed npm plugin.
 
 Public entries: `Documents`, `documentLimits`; `./contract` exports Node schemas.
 
 One logical document buffer, Unicode edits, undo, snapshots, conditional save and restore.
+
+For a server file, pass the selected server folder and a host-provided
+`ServerDocumentIO` to `open`. Its identity includes the server location, the
+observed root and the relative path. The editor retains its normal draft, undo
+and receipts under project state. No project file is needed. `save` takes the
+same adapter after the change identity. A confirmed refusal keeps the draft
+editable. An interrupted save keeps its request identity for an explicit retry.
+Reopening can merge changes on other lines. An overlapping edit stays unsaved.
+A project archive cannot reconnect a server or write a draft back on restore.
+
 Direct Node embeddings must serialize mutations under a project writer lease,
 as the Rho service does; independent concurrent writers are not supported.
 

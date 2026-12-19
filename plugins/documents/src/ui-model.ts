@@ -8,7 +8,10 @@ export interface HistoryEntry {
   changeId: string; author: string; kind: 'edit' | 'undo' | 'undo-own' | 'revert';
   groupId: string; version: number; at: string; edits: Delta[]; reverts: string[];
 }
-export interface Buffer { id: string; path: string; content: string; version: number; revision: number; dirty?: boolean; diskDigest?: string | null; history?: HistoryEntry[]; historyRetainedFromVersion?: number; receipt?: { author: string } }
+export interface Buffer {
+  server?: { placeId: string; destination: string; folder: string };
+  pendingSave?: { change?: { changeId: string; expectedRevision: number } };
+  id: string; path: string; content: string; version: number; revision: number; dirty?: boolean; diskDigest?: string | null; history?: HistoryEntry[]; historyRetainedFromVersion?: number; receipt?: { author: string } }
 export interface Port { text(): string; replace(next: string): void; composing(): boolean }
 export interface Group { groupId: string; author: string; kind: HistoryEntry['kind']; at: string; changeIds: string[]; active: boolean; lines: [number, number] | null; reverts: string[] }
 
@@ -123,6 +126,7 @@ export class DocumentSync {
   private ports = new Set<Port>();
   private source: Port | null = null;
   private draft = '';
+  saving = false;
   private inflight = false;
   private pending = false;
   private group = identity();
@@ -164,6 +168,7 @@ export class DocumentSync {
       const buffer: Buffer = await this.client.call('document.read', { projectId: this.projectId, documentId: this.documentId });
       if (this.busy || [...this.ports].some(p => p.composing())) return buffer;
       if (this.confirmed && buffer.revision < this.confirmed.revision) return this.confirmed;
+      if (buffer.server && this.confirmed && buffer.diskDigest !== this.confirmed.diskDigest) this.notice = '';
       this.accept(buffer); this.sent = buffer.content; this.draft = buffer.content;
       for (const port of this.ports) port.replace(buffer.content);
       this.changed(); return buffer;
@@ -295,6 +300,8 @@ export class DocumentSync {
       await this.whenIdle();
       if (!this.confirmed || this.aside || [...this.ports].some(p => p.composing()) || this.confirmed.diskDigest === undefined) return false;
       let base = this.confirmed, merged = false;
+      if (base.server && !base.dirty && !base.pendingSave) return true;
+      this.saving = true;
       this.inflight = true; this.changed();
       try {
         for (;;) {
@@ -302,12 +309,13 @@ export class DocumentSync {
             // A missing acknowledgement retries these exact conditions and identity.
             // Typing during the save remains pending against this acknowledged buffer.
             const saved: Buffer = await this.deliver('document.save', { projectId: this.projectId, documentId: this.documentId,
-              expectedVersion: base.version, expectedRevision: base.revision, expectedDiskDigest: base.diskDigest, changeId: identity() });
+              expectedVersion: base.version, expectedRevision: base.revision, expectedDiskDigest: base.diskDigest,
+              changeId: (base.server && base.pendingSave?.change?.changeId) || identity() });
             this.accept(saved); this.notice = merged ? 'Saved, together with the change made to the file on disk.' : ''; return true;
           } catch (error) {
             // The file changed on disk: its owner takes the change into this buffer when it
             // touches other lines, and the save then writes both, once. Typing meanwhile stops it.
-            if (kindOf(error) !== 'conflict' || merged || this.pending) throw error;
+            if (base.server || kindOf(error) !== 'conflict' || merged || this.pending) throw error;
             await this.client.call('document.open', { projectId: this.projectId, path: base.path });
             const current: Buffer = await this.client.call('document.read', { projectId: this.projectId, documentId: this.documentId });
             if (current.diskDigest === base.diskDigest || this.pending) throw error;
@@ -319,11 +327,20 @@ export class DocumentSync {
         }
       } catch (error) {
         if (kindOf(error) === 'stale') this.seenRevision = Math.max(this.seenRevision, base.revision + 1);
+        if (base.server) {
+          // The server may have committed just before the connection broke. Keep
+          // the original change ID for the next explicit save, including after reload.
+          const current: Buffer | null = await this.client.call('document.read', { projectId: this.projectId, documentId: this.documentId }).catch(() => null);
+          if (current?.version === base.version && current.revision === base.revision) this.accept(current);
+          this.notice = kindOf(error) === 'conflict' ? 'The file changed on the server. Your draft is kept. Reopen the file to merge changes on other lines.'
+            : error instanceof Error ? error.message : 'Save could not be confirmed. Your draft is kept.';
+          return false;
+        }
         this.notice = kindOf(error) === 'conflict' ? 'The file changed on disk where you also edited. Your text is kept and was not saved.'
           : kindOf(error) === 'stale' ? 'The shared document changed before saving. Read its current version and save again.' : 'The document could not be saved. Your buffer is kept.';
         return false;
       } finally {
-        this.inflight = false; this.changed();
+        this.saving = false; this.inflight = false; this.changed();
         if (this.pending) this.flush(); else this.settle();
       }
     });
