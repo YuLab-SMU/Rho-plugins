@@ -93,19 +93,22 @@ function parser() {
   const { escapeHtml } = md.utils;
   md.renderer.rules.fence = (tokens, i) => {
     const token = tokens[i]!, language = fenceLanguage(token.info);
-    return `<pre class="rho-md-code"${language ? ` data-language="${escapeHtml(language)}"` : ''}><code>${escapeHtml(token.content)}</code></pre>\n`;
+    return `<pre class="rho-md-code"${language ? ` data-language="${escapeHtml(language)}"` : ''}${md!.renderer.renderAttrs(token)}><code>${escapeHtml(token.content)}</code></pre>\n`;
   };
-  md.renderer.rules.code_block = (tokens, i) => `<pre class="rho-md-code"><code>${escapeHtml(tokens[i]!.content)}</code></pre>\n`;
+  md.renderer.rules.code_block = (tokens, i) => `<pre class="rho-md-code"${md!.renderer.renderAttrs(tokens[i]!)}><code>${escapeHtml(tokens[i]!.content)}</code></pre>\n`;
   return md;
 }
 
 // The document's text as HTML for its view. documentPath places relative links and images.
-export function renderMarkdown(text: string, documentPath: string, limits = markdownLimits): Rendered {
+export function renderMarkdown(text: string, documentPath: string, limits = markdownLimits, sourceLines = false): Rendered {
   const parse = parser(), env = {}, tokens = dropComments(parse.parse(text, env));
   const slug = slugger(), headings: Heading[] = [], images: string[] = [], links: string[] = [];
   const { escapeHtml } = parse.utils;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
+    if (sourceLines && token.map && (token.nesting === 1 || token.type === 'fence' || token.type === 'code_block')) {
+      token.attrSet('data-rho-lines', `${token.map[0] + 1}-${token.map[1]}`);
+    }
     if (token.type === 'heading_open') {
       const text = tokens[i + 1]?.children?.filter(c => c.type === 'text' || c.type === 'code_inline').map(c => c.content).join('') ?? '';
       const heading = { level: Number(token.tag.slice(1)), text, slug: slug(text) };

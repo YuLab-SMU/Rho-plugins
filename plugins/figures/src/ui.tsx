@@ -60,6 +60,8 @@ export interface FigureProps {
   onAsk?: (ask: FigureAsk) => void;
   // Pin a persistent collaborative sticky note anchored directly to the selected SVG marks.
   onPinNote?: (target: FigurePinNote) => void;
+  onMarkSurface?: (surface: { svg: SVGSVGElement; elements: ReadonlyArray<{ el: Element; marks: string[] }> } | null) => void;
+  renderPinAction?: (pin: () => void) => ReactNode;
   // External focus trigger (e.g. clicking a figure sticky note) that highlights marks and links to TableView.
   focusNote?: { marks: string[]; seq: number } | null;
   // Host table linkage: when provided, the figure delegates row inspection to the real Table
@@ -270,7 +272,7 @@ function matchMarksFromTableRows(rows: FigureTableRow[], columns: FigureTableCol
   return [...new Set(matched)];
 }
 
-export function SemanticFigure({ client, projectId, cellId, plot, file, width = file ? undefined : 1008, label, name, fit, fallback, cursor, author, onAsk, onPinNote, focusNote, onPublish, onOpenTable, linkedTableOpen }: FigureProps) {
+export function SemanticFigure({ client, projectId, cellId, plot, file, width = file ? undefined : 1008, label, name, fit, fallback, cursor, author, onAsk, onPinNote, renderPinAction, onMarkSurface, focusNote, onPublish, onOpenTable, linkedTableOpen }: FigureProps) {
   ensureFigureStyles();
   const ref = useMemo(() => refOf(cellId, plot, file), [cellId, plot, file?.path, file?.sha256, file?.page]); // eslint-disable-line react-hooks/exhaustive-deps
   const key = refKey(ref);
@@ -352,6 +354,11 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
       return { el, marks: refs.map(markName) };
     });
   }, [loaded]);
+  useEffect(() => {
+    if (!loaded || !onMarkSurface) return;
+    onMarkSurface({ svg: loaded.svg, elements });
+    return () => onMarkSurface(null);
+  }, [loaded, elements, onMarkSurface]);
   const byElement = useMemo(() => new Map(elements.map(e => [e.el, e.marks])), [elements]);
 
   useLayoutEffect(() => {
@@ -555,6 +562,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
       {brush && <div className="fig-brush" style={{ left: brush.x, top: brush.y, width: brush.w, height: brush.h }} />}
       {tip && tip.rows[0] && <Tip record={record} tip={tip} box={canvas.current?.getBoundingClientRect()} />}
     </div>
+    {selected.size > 0 && onPinNote && renderPinAction?.(pinNote)}
     {selected.size > 0 ? <Selected record={record} marks={[...selected]} from={from} who={from ? author?.(from.by).name ?? 'Agent' : undefined} agent={agentShown}
       asking={asking} onAsk={onAsk ? ask : undefined} onPinNote={onPinNote ? pinNote : undefined} onOpenTable={openTable} linkedTableOpen={!!linkedTableOpen} onClear={() => { setSelected(new Set()); setFrom(null); }} />
       : <p className="fig-hint">{bound ? <>{coordinates ? 'These rectangles show plotted values. Source rows are unavailable.' : 'Point at a mark to inspect its values.'} <b>Click</b> or <b>drag</b> to select{onAsk ? ', then ask the Agent' : ''}.{openTable && <> <button type="button" className="fig-hint-link" onClick={openTable}>{linkedTableOpen ? 'Show linked table' : coordinates ? 'View coordinates' : 'Open data in Table'}</button></>}</> : 'Nothing in this plot could be bound to its rows.'}
@@ -601,7 +609,7 @@ function Selected({ record, marks, from, who, agent, asking, onAsk, onPinNote, o
           title={linkedTableOpen ? 'Focus the linked Table view showing these rows' : 'Inspect and filter these rows in Rho\'s Table view'}>
           <TableLinkIcon /><span>{linkedTableOpen ? 'In Table' : 'View in Table'}</span>
         </button>}
-        {onPinNote && <button type="button" className="secondary" onClick={onPinNote} title="Pin a sticky note on these selected plot marks">+ Pin note</button>}
+        {onPinNote && <button type="button" className="secondary" onClick={onPinNote} title="Pin a sticky note on these selected plot marks">Note on selection</button>}
         {onAsk && <button type="button" className="primary" disabled={asking} onClick={onAsk}>{asking ? 'Keeping…' : 'Ask the Agent'}</button>}
         <button type="button" className="secondary" onClick={onClear}>Clear</button>
       </div>

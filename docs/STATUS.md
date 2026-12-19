@@ -2,6 +2,8 @@
 
 Updated: 2026-12-18.
 
+Figures can offer the host a note action for the selected marks and the elements that draw them. The Markdown reader can expose source lines on rendered blocks and the existing editor in source mode. The application check reopened the same note in both modes. The 22 focused Figures and Markdown tests passed.
+
 The HTML view can relay a selection from an interactive page to an opt-in host through a private message port. Reading and synthetic clicks alone leave the draft untouched. Chromium verified the selection on a live Codex panel in Rho. Tables explains missing headers and headers wider than 256 columns. Tables and Agent capture now read .tsv and .tab with a declared tab delimiter, preserving quoted cells, leading zeros and literal NA under the same byte limits as CSV. The compact Notebook confines its flexible editor height to the new cell, keeping edited code above the old output. Tables, Charts, Documents, Annotations 0.5.5, Agent icons, Semantic figures 0.1.2 and sclet 0.1.1 received two-round blind review fixes (source): lexical CSV `contains`/numeric `lt`/`gt` filtering and numeric sorting, dynamic pane-resize column refit, portaled viewport-clamped table popovers, right-aligned numeric diff columns with added/removed schema banners, explicit `keyColumn` scatter plotting with drag-brushing and high-contrast halos, `document.undo`/`undoOwn` clearing `dirty` when content matches disk bytes, Review inline version switching and inline empty-draft alerts (building on searchable 12-match result filtering and retained draft edits), dark-safe `codex`/`kimi` marks, CTM-aware circular `ggtree` framing with non-overlapping tip offsets, clickable tip labels and `.rds` initial source prefill, and `sclet` in-session resize state restore with distinct `Required · Missing` vs `Unavailable (needs sclet)` badges. Full `npm run build` and `npm test` (294 tests, 5 Windows-only skips, 0 failures) pass locally; browser replays used Rho on disposable copies, and `sclet` execution with installed single-cell packages remains unverified here.
 
 The literature-review and teaching replays used an existing 14 MB CSV and 2.1 MB HTML lesson. Files now exposes `maxCsvSnapshotBytes` (16 MiB by default). The application passes the lower of that and `maxFileBytes` through Agent capture and lexical Tables validation. Standalone callers retain their 8 MiB preview default. Excess bytes are refused before a new snapshot replaces anything. Tables keeps up to 32 recent filters of at most 1,024 characters per client, table version and view. It drops the oldest and skips longer values. A new client starts unfiltered. Chart points in small plots have numbered, selectable value rows. Unmatched rectangles disclose coordinates. HTML and Markdown use optional host reading positions, and Semantic figures can recover a layout name. These changes passed 70 targeted component checks. The generic evaluator separately checked subset keys and summary arithmetic. No evaluation of paper quality or human performance was made.
@@ -42,11 +44,9 @@ Agent **0.4.33** records its shared MCP export, stdio transport and four tools i
 does not maintain another list or start a server. Three intent/unreachable-MCP
 regressions pass; Rho separately checked actual stdio tool discovery and its
 [plugin disclosure episode](https://github.com/YuLab-SMU/Rho/blob/main/docs/PLUGIN-DISCLOSURE-EPISODE.md).
-The [README entry records](../README.md#entry-records) identify the current owner
-declarations and distinguish capability, UI extension and asset packages.
+The [README entry records](../README.md#entry-records) identify the current owner declarations and distinguish capability, UI extension and asset packages.
 
-Agent **0.4.30** lists and reads the Claude Code and Codex sessions recorded for a
-project folder from the Agents' own files, with where each started, whether another
+Agent **0.4.30** lists and reads the Claude Code and Codex sessions recorded for a project folder from the Agents' own files, with where each started, whether another
 process holds it now and its resume command; reading starts no Agent and is bounded
 by `nativeSessionLimits`. ACP conversations can continue a copy of a session
 (`forkFrom`, ACP fork), and the adapter no longer passes inherited Claude Code session

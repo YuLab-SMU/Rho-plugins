@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { renderMarkdown, projectPath, markdownLimits } from '@rho-workspace/plugin-markdown/render';
 
+test('the reader can map duplicate blocks and fenced code back to their own lines', () => {
+  const text = 'Same\n\nSame\n**again**\n\n~~~py\nprint(42)\n~~~';
+  const { html } = renderMarkdown(text, 'read.md', undefined, true);
+  assert.deepEqual([...html.matchAll(/data-rho-lines="([\d-]+)"/g)].map(m => m[1]), ['1-1', '3-4', '6-8']);
+  assert.doesNotMatch(renderMarkdown(text, 'read.md').html, /data-rho-lines/);
+});
+
 test('paths a document names resolve inside the project only', () => {
   assert.equal(projectPath('report/notes.md', 'figures/a.png'), 'report/figures/a.png');
   assert.equal(projectPath('report/notes.md', '../data/x.csv'), 'data/x.csv');

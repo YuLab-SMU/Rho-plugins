@@ -48,6 +48,9 @@ export interface MarkdownViewProps {
   contextTarget?: HTMLElement | null;
   headerTarget?: HTMLElement | null;
   shell?: ShellServices;
+  onReadSurface?: (page: HTMLElement | null, content: string) => void;
+  onSourceEditor?: React.ComponentProps<typeof DocumentEditorView>['onEditor'];
+  sourceExtensions?: React.ComponentProps<typeof DocumentEditorView>['extensionsFor'];
 }
 
 type Renderer = typeof import('./render.js');
@@ -160,8 +163,9 @@ export function MarkdownView(props: MarkdownViewProps) {
   const [renderer, setRenderer] = useState<Renderer | null>(null), [loadFailure, setLoadFailure] = useState('');
   useEffect(() => { let live = true; loadRenderer().then(r => { if (live) setRenderer(r); }, () => { if (live) setLoadFailure('The Markdown reader could not be loaded. Source shows the text.'); }); return () => { live = false; }; }, []);
   const large = buffer ? bytes(buffer.content) > (renderer?.markdownLimits.maxRenderBytes ?? Infinity) : false;
-  const rendered = useMemo(() => renderer && buffer && !large ? renderer.renderMarkdown(buffer.content, buffer.path) : null, [renderer, buffer?.content, buffer?.path, large]);
+  const rendered = useMemo(() => renderer && buffer && !large ? renderer.renderMarkdown(buffer.content, buffer.path, undefined, !!props.onReadSurface) : null, [renderer, buffer?.content, buffer?.path, large, props.onReadSurface]);
   const [page, setPage] = useState<HTMLElement | null>(null);
+  useEffect(() => { props.onReadSurface?.(page, buffer?.content ?? ''); }, [page, buffer?.content, props.onReadSurface]);
   useEffect(() => {
     const reader = page?.parentElement;
     if (!reader || !props.active || !shell?.readingPosition) return;
@@ -295,7 +299,7 @@ export function MarkdownView(props: MarkdownViewProps) {
     <DocumentEditorView view={props.view} projectId={props.projectId} client={props.client} active={props.active} documentVersion={doc?.version} documentRevision={doc?.revision}
       principalId={props.principalId} contextTarget={props.contextTarget} headerTarget={props.headerTarget} maxUnconfirmedBytes={maxUnconfirmedBytes}
       editable={editable} saveable={allowed(ops, 'document.save')}
-      askable={allowed(ops, 'context.create')} extensionsFor={shell?.languageExtensions} onEditor={cm => { editor.current = cm as EditorLike | null; }} />
+      askable={allowed(ops, 'context.create')} extensionsFor={props.sourceExtensions ?? shell?.languageExtensions} onEditor={cm => { editor.current = cm as EditorLike | null; props.onSourceEditor?.(cm); }} />
   </div>;
   return <div className="rho-md" aria-label={buffer ? buffer.path : 'Markdown document'}>
     {header ?? <div className="rho-md-bar">{modes}</div>}
