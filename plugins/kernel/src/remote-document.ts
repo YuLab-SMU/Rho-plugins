@@ -3,13 +3,13 @@ import { digest, requireThat } from '@rho-workspace/plugin-contracts';
 import { said, type Place, type Transport } from './places.js';
 
 // Code and file data travel separately. Never put document text in process arguments.
-const script = readFileSync(new URL('../runners/remote-document.py', import.meta.url), 'utf8');
+export const documentScript = readFileSync(new URL('../runners/remote-document.py', import.meta.url), 'utf8');
 export type ServerFolder = Pick<Place, 'placeId' | 'via' | 'destination' | 'folder'>;
 export interface ServerWrite { rootId: string; expected: string; content: string }
 
 export async function transferDocument(transport: Transport, place: Place, file: string, max: number, timeoutMs: number, write?: ServerWrite) {
   const wanted = write ? digest(write.content) : '';
-  const command = ['python3', '-I', '-c', script, place.folder, file, String(max), write?.rootId ?? '-', write?.expected ?? '-', wanted || '-'];
+  const command = ['python3', '-I', '-c', documentScript, place.folder, file, String(max), write?.rootId ?? '-', write?.expected ?? '-', wanted || '-'];
   const run = await transport.run(place, command, { maxBytes: (write ? 0 : max) + 8192, timeoutMs, input: write?.content });
   const marker = '\x1eRHO\x1e', at = run.out.indexOf(marker), end = run.out.indexOf(10, at + marker.length);
   const uncertain = { writeUnconfirmed: !!write };

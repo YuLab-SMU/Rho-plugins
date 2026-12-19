@@ -35,6 +35,7 @@ export const operationPresentation = {
   'kernel.places': { order: 60, displayName: 'Read the places', description: "Reads the servers sessions can run on, where each language's next session starts, and the files copied from them.", readOnly: true, runsCode: false },
   'kernel.place.set': { order: 62, displayName: 'Name a place', description: "Names a folder on a server as a place sessions can run in, removes one, or chooses where R or Python runs next.", readOnly: false, runsCode: false },
   'kernel.place.check': { order: 64, displayName: 'Check a place', description: "Connects to a place and reports its system, its folder, and R and Python there.", readOnly: true, runsCode: false },
+  'kernel.place.connection': { order: 65, displayName: 'Keep Files connected', description: 'Opens, renews or closes the read-only Hoploom connection for this folder.', readOnly: false, runsCode: false },
   'kernel.place.list': { order: 66, displayName: 'List files on a server', description: "Lists a folder within a place's folder on its server.", readOnly: true, runsCode: false },
   'kernel.place.copy': { order: 68, displayName: 'Copy a file from a server', description: "Copies one file from a place's folder into the project, under remote/<place>/, with its size, time and digest.", readOnly: false, runsCode: false },
   'kernel.servers': { order: 70, displayName: 'Read your servers', description: "Reads the servers you manage with Hoploom and the skills bound to each.", readOnly: true, runsCode: false },

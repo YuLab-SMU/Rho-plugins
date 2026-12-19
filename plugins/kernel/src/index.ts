@@ -1,4 +1,5 @@
 import { transferDocument, type ServerFolder, type ServerWrite } from './remote-document.js';
+import { FileConnection } from './file-connection.js';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
@@ -176,6 +177,8 @@ export const kernelLimits = { maxCells: 500, maxReceipts: 4096, maxRetiredReques
   // Per live session, evict the oldest inspected pages first. Plot previews reuse existing PNGs.
   inspectSnapshotBytes: 4 * 1024 * 1024, inspectRows: 50, inspectColumns: 50, inspectChildren: 200, inspectCellChars: 120, inspectTextBytes: 16 * 1024, inspectSortRows: 1000000, inspectTimeoutMs: 10000, inspectGiveUpMs: 5000, inspectForkShare: 0.25, inspectForkStartMs: 2000, inspectPictureBytes: 1024 * 1024, maxInspectedFigures: 24,
   maxPlaces: 16, remoteStartTimeoutMs: 90000, remoteCheckTimeoutMs: 60000, remoteListTimeoutMs: 30000, remoteSignalTimeoutMs: 15000, remoteEntries: 500, remoteListBytes: 1024 * 1024, remoteCopyBytes: 64 * 1024 * 1024, remoteCopyTimeoutMs: 600000, maxCopies: 500,
+  // Close unused file connections and refuse extra reads beyond the per-place queue.
+  remoteBrowseIdleMs: 300000, remoteBrowseQueue: 16,
   serverctlReadMs: 15000, serverctlSessionS: 7 * 24 * 3600, serverSkillBytes: 256 * 1024,
   // Checkpoints and resident local supervision: automatic checkpoints on stop stay within
   // checkpointAutoBytes (and checkpointAutoObjectBytes per value) and checkpointAutoTimeoutMs so
@@ -693,6 +696,8 @@ export class KernelHost {
   private placesWriting: Promise<void> = Promise.resolve();
   private ssh: Ssh;
   private hoploom: Hoploom;
+  private fileLinks = new Map<string, { at: string; root: string; until: number; link?: FileConnection }>();
+  private closingFiles = false;
   // extensions.r and extensions.python: files a local session loads to describe what its plots draw
   // (the figures plugin's). A session on a server has none: its plots stay pictures.
   // keepSessions keeps local sessions alive under supervisor.mjs across Rho restarts and reattaches.
@@ -2539,11 +2544,13 @@ export class KernelHost {
           // The local files stay, but they no longer describe this source.
           state.copies = state.copies.filter(c => c.placeId !== p.placeId);
         }
+        this.disconnectFiles(p.placeId);
         state.places = known ? state.places.map(x => x === known ? next : x) : [...state.places, next];
       }
       if (input.remove) {
         requireThat(!this.checkpoints.some(c => c.place?.placeId === input.remove), 'conflict', 'Discard the saved checkpoints at this place before removing it.');
         requireThat(![...this.live.values()].some(l => l.place?.placeId === input.remove), 'conflict', 'A live session runs there. Stop it before removing the place.');
+        this.disconnectFiles(input.remove);
         state.places = state.places.filter(p => p.placeId !== input.remove);
         state.copies = state.copies.filter(c => c.placeId !== input.remove);
         for (const language of Object.keys(state.use) as Language[]) if (state.use[language] === input.remove) state.use[language] = 'local';
@@ -2568,10 +2575,55 @@ export class KernelHost {
     return { placeId, check };
   }
 
+  private disconnectFiles(id: string) {
+    const lease = this.fileLinks.get(id);
+    this.fileLinks.delete(id);
+    lease?.link?.close();
+  }
+  private browse(place: Place) {
+    const lease = this.fileLinks.get(place.placeId);
+    if (!lease || this.closingFiles) return;
+    requireThat(lease.at === place.at, 'scope', 'This server location changed. Reopen Files.');
+    if (!lease.link && lease.until <= Date.now()) { this.fileLinks.delete(place.placeId); return; }
+    // Only a new read can reconnect a lost channel. Never replay pending work.
+    if (!lease.link) {
+      const link = new FileConnection(this.hoploom, place, this.root, lease, this.limits, () => {
+        if (lease.link === link) lease.link = undefined;
+      });
+      lease.link = link;
+    }
+    return lease.link;
+  }
+  async connectFiles(placeId: string, at: string, connected: boolean) {
+    const place = (await this.placeState()).places.find(p => p.placeId === placeId);
+    requireThat(place && place.at === at && place.via !== 'ssh', 'scope', 'Select the current Hoploom server in Files.');
+    requireThat(!this.closingFiles, 'unavailable', 'The project is closing.');
+    if (!connected) { this.disconnectFiles(placeId); return { connected: false }; }
+    const previous = this.fileLinks.get(placeId);
+    const nowMs = Date.now();
+    const opening = !previous || (!previous.link && previous.until <= nowMs);
+    const lease = opening ? { at, root: '-', until: 0 } : previous;
+    lease.until = nowMs + this.limits.remoteBrowseIdleMs;
+    this.fileLinks.set(placeId, lease);
+    const link = this.browse(place)!;
+    try { await link.ping(); }
+    catch (error) {
+      // An unavailable Python helper must not disable ordinary one-shot browsing.
+      if (opening && this.fileLinks.get(placeId) === lease && lease.root === '-') this.disconnectFiles(placeId);
+      throw error;
+    }
+    return { connected: true };
+  }
+
   // A folder within a place's folder, as the server lists it now.
   async list(placeId: string, sub = '') {
     requireThat(within(sub, true), 'scope', 'Name a folder within the place\'s folder, without parent steps.');
     const place = await this.placeOf(placeId);
+    const link = this.browse(place);
+    if (link) {
+      const listing = await link.list(sub);
+      return { placeId, path: sub, readAt: now(), ...listing };
+    }
     const run = await this.transport(place).run(place, listCommand(place, sub), { timeoutMs: this.limits.remoteListTimeoutMs, maxBytes: this.limits.remoteListBytes });
     return { placeId, path: sub, readAt: now(), ...readList(run, this.limits.remoteEntries) };
   }
@@ -2589,6 +2641,8 @@ export class KernelHost {
       const place = await this.placeOf(server.placeId);
       requireThat(place.destination === server.destination && place.folder === server.folder && place.via === server.via,
         'scope', 'This server location changed. Reopen the file from Files.');
+      const link = !write && this.browse(place);
+      if (link) return link.read(file, maxBytes);
       return transferDocument(this.transport(place), place, file, maxBytes, this.limits.remoteListTimeoutMs, write);
     };
     return write ? this.exclusive(transfer) : transfer();
@@ -2704,6 +2758,8 @@ export class KernelHost {
   // chosen), leaving their processes and values alive for the next KernelHost; otherwise it ends
   // the sessions (optionally checkpointing idle local sessions first).
   async close(options: { detach?: boolean; save?: boolean } = {}) {
+    this.closingFiles = true;
+    for (const id of this.fileLinks.keys()) this.disconnectFiles(id);
     const detach = options.detach ?? !!this.options.keepSessions;
     const toStop: Live[] = [];
     for (const live of [...this.live.values()]) {

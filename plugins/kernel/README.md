@@ -224,7 +224,19 @@ multiple hard links and setuid or setgid files. Uncoordinated external writers
 can still race the final check. The replacement does not promise to retain
 extended attributes or custom ACLs.
 
-Folder listings skip the extra Bash login profile. Sessions still load it.
+With `kernel.place.connection` enabled for a managed place, one Hoploom
+command handles folder listings and document reads under the selected root.
+The stream uses Python 3 and accepts only a probe, a listing or a read.
+Conditional saves and explicit copies use their own commands. Changes to
+the place, removal and host shutdown close its file connection.
+The host keeps at most one stream per place (`maxPlaces`). The default
+`remoteBrowseIdleMs` closes an unused stream after five minutes. At
+`remoteBrowseQueue` (16 outstanding requests) the host refuses further
+reads. A timeout at `remoteListTimeoutMs` closes the stream and rejects
+pending reads. A later read can reconnect within the renewal period.
+It checks the same root identity and never replays a write.
+
+Ordinary folder listings skip the extra Bash login profile. Sessions still load it.
 The browser keeps up to eight recent listings per client in memory, evicting
 the oldest when full. A return visit can show names and metadata for up to
 five minutes after a read while checking the same location again. Failed

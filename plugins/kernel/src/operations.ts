@@ -92,6 +92,11 @@ export const operationContracts = {
     outputSchema: obj({ placeId, check: placeCheckSchema }),
     requires: [] as string[], effect: 'native' as const,
   },
+  'kernel.place.connection': {
+    inputSchema: obj({ placeId, at: { type: 'string', minLength: 1 }, connected: { type: 'boolean' } }),
+    outputSchema: obj({ connected: { type: 'boolean' } }),
+    requires: [] as string[], effect: 'native' as const,
+  },
   // path is a folder within the place's folder ("" for the folder itself).
   'kernel.place.list': {
     inputSchema: obj({ placeId, path: { type: 'string', maxLength: 1024 } }, ['placeId']),
