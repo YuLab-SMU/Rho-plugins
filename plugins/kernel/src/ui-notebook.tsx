@@ -25,7 +25,7 @@ type Language = Cell['language'];
 export const languages: Language[] = ['r', 'python'];
 export const languageName: Record<Language, string> = { r: 'R', python: 'Python' };
 // A Notebook view at least this wide shows the sessions beside the cells.
-export const notebookViewLimits = { cells: 300, codeLines: 14, outputLines: 12, railPlots: 12, cachedPlots: 64, wideViewPx: 840 };
+export const notebookViewLimits = { cells: 300, codeLines: 14, outputLines: 12, railPlots: 12, cachedPlots: 64, wideViewPx: 840, helpCodeChars: 2400, helpOutputChars: 2000 };
 const me = 'browser:local';
 const failure = (error: unknown) => error instanceof Error ? error.message : 'The live session could not be reached.';
 export const at = (iso: string) => clock(Date.parse(iso));
@@ -367,6 +367,7 @@ function CellView({ cell, earlier = [], author, who, client, projectId, now, onR
       </p>}
       {settled && <CellScriptFlow code={cell.code} language={cell.language} />}
       {(interrupted || (cell.problem && cell.state !== 'interrupted')) && <p className="nb-problem">{interrupted ?? cell.problem}</p>}
+      <CellHelp cell={cell} projectId={projectId} />
       {history && earlier.length > 0 && <ol className="nb-earlier" aria-label={'Earlier runs in the place of ' + name}>{earlier.map(run => <CellView key={run.cellId} cell={run} author={who(run.by)} who={who} client={client} projectId={projectId} now={now}
         onConversation={onConversation} relations={relations} onCell={onCell} mixed={mixed} />)}</ol>}
     </div>
@@ -574,6 +575,39 @@ function PlotSmall({ client, projectId, cell, output }: { client: UiClient; proj
   return src ? <img className="nbc-plot-img" src={src} alt={`Plot drawn by ${cell.purpose ?? 'this cell'}`} /> : <span className="nb-plot-wait nbc-plot-img" />;
 }
 
+// A process can die before sending a structured error. Its last diagnostic can then be
+// part of ordinary console output. Only collect excerpts when the person asks for help.
+function helpDraft(cell: Cell) {
+  const excerpt = (s: string, limit: number) => {
+    const chars = Array.from(s);
+    if (chars.length <= limit) return s;
+    const first = Math.floor(limit / 3);
+    return chars.slice(0, first).join('') + '\n[… excerpt omitted …]\n' + chars.slice(first - limit).join('');
+  };
+  const messages = cell.outputs.filter(o => o.kind !== 'plot');
+  const error = messages.findLast(o => o.kind === 'error' && o.text)?.text;
+  const output = error || messages.map(o => o.text).join('');
+  const diagnostic = !error && output.match(/^(?:Error(?: in |:)|Traceback \()/m);
+  const detail = diagnostic ? output.slice(diagnostic.index) : output;
+  const status = cell.state === 'error' ? 'failed' : cell.state === 'unknown' ? 'has an unknown outcome' : 'did not run';
+  return [
+    `This ${languageName[cell.language]} cell ${status}${cell.placeId ? ' on ' + cell.placeId : ''}. Explain why and suggest a safe next step. Do not rerun it or change files.`,
+    `Rho cell ${cell.cellId}${cell.version ? ' · ' + cell.version : ''}`,
+    cell.problem && excerpt(cell.problem, notebookViewLimits.helpOutputChars),
+    detail && 'Recorded output:\n' + excerpt(detail.trimEnd(), notebookViewLimits.helpOutputChars),
+    cell.cut && 'Rho did not retain the full output.',
+    'Code:\n' + excerpt(cell.code.trimEnd(), notebookViewLimits.helpCodeChars),
+  ].filter(Boolean).join('\n\n');
+}
+function CellHelp({ cell, projectId }: { cell: Cell; projectId: string }) {
+  const { draftAgent } = useShell();
+  if (!draftAgent || !['error', 'unknown', 'not-run'].includes(cell.state)) return null;
+  return <button className="nb-help" type="button" title="Review the code and output in an editable draft before sending"
+    onClick={() => draftAgent(projectId, helpDraft(cell))}><Icon name="chat" size={14} />
+    {cell.state === 'error' ? 'Ask Agent about this error' : 'Ask Agent about this cell'}
+  </button>;
+}
+
 // One cell as the console shows it. A cell someone else ran says who, and why, as a comment.
 function ConsoleCell({ cell, author, who, client, projectId, now, plotsBeside, plotNumber, onConversation, onPlot }: {
   cell: Cell; author: Author; who: (by: string) => Author; client: UiClient; projectId: string; now: number; plotsBeside: boolean; plotNumber: (cellId: string, plot: number) => number | undefined; onConversation: (id: string) => void; onPlot?: (cellId: string, plot: number) => void;
@@ -591,6 +625,8 @@ function ConsoleCell({ cell, author, who, client, projectId, now, plotsBeside, p
     {cell.state === 'queued' && <p className="nbc-state">Waiting for the cell before it</p>}
     {(interrupted || cell.state === 'not-run' || cell.state === 'unknown' || (cell.problem && cell.state !== 'error' && cell.state !== 'interrupted')) &&
       <p className="nbc-state">{interrupted ?? (cell.state === 'not-run' ? 'Not run' : cell.state === 'unknown' ? 'Outcome unknown' : cell.problem)}</p>}
+    {cell.state === 'error' && cell.problem && <p className="nbc-state failed">{cell.problem}</p>}
+    <CellHelp cell={cell} projectId={projectId} />
   </div>;
 }
 function ConsoleMark({ session, edge, who }: { session: Session; edge: 'start' | 'end'; who: (by: string) => Author }) {

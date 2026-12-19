@@ -89,6 +89,7 @@ export interface CodeBox {
   focus(at?: { x: number; y: number }): void; destroy(): void;
 }
 export interface KernelShell {
+  draftAgent?(projectId: string, message: string): void;
   highlight?(code: string, language: string): Promise<DocumentFragment | null>;
   codeBox?(parent: HTMLElement, options: CodeBoxOptions): Promise<CodeBox>;
   openPath?(path: string): void;

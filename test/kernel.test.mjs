@@ -75,6 +75,27 @@ test('R cells share one session: values stay, output, warnings, errors and plots
   await host.close();
 });
 
+test('headless R previews survive Xlib defaults and a failed PNG device keeps the session', { skip: process.platform === 'win32' }, async t => {
+  const root = await project(), host = new KernelHost(root, { rscript });
+  t.after(async () => { await host.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const run = async (code, changeId) => (await host.run({ language: 'r', code, changeId, by: 'browser:local', waitMs: 30000 })).cell;
+  const setup = await run('Sys.unsetenv("DISPLAY"); options(bitmapType="Xlib"); cat(capabilities("cairo"))', 'setup');
+  if (text(setup).trim() === 'TRUE') {
+    const plot = await run('plot(1:3)', 'headless');
+    assert.equal(plot.state, 'done');
+    assert.equal(plot.outputs.filter(o => o.kind === 'plot').length, 1);
+    assert.equal(text(await run('cat(getOption("bitmapType"))', 'unchanged')), 'Xlib');
+  }
+  const failed = await run('before <- dev.cur(); options(bitmapType="invalid"); x <- 6; print(x); plot(x)', 'bad-device');
+  assert.equal(failed.state, 'error');
+  assert.match(text(failed), /\[1\] 6/);
+  assert.ok(failed.outputs.some(o => o.kind === 'error' && /Plot preview failed after evaluation/.test(o.text)));
+  assert.ok(!failed.outputs.some(o => o.kind === 'plot'));
+  const check = await run('stopifnot(identical(before, dev.cur())); cat(x)', 'still-live');
+  assert.equal(check.sessionId, setup.sessionId);
+  assert.equal(text(check), '6');
+});
+
 // An Agent's Git Bash gives Rho LC_CTYPE=C.UTF-8, which Windows does not have: R warned at startup,
 // ran in the C locale and printed "3 × 2" as "3 <U+00D7> 2".
 test('on Windows a session given a POSIX C.UTF-8 locale prints text as it was written', { skip: process.platform !== 'win32' && 'only Windows has no C.UTF-8' }, async () => {

@@ -393,6 +393,19 @@ snapshot <- function() {
 setHook("before.plot.new", function() { snapshot(); started_page(FALSE) })
 setHook("before.grid.newpage", function() { snapshot(); started_page(TRUE) })
 
+# A headless server can default to Xlib even when Cairo is available. Select a device
+# just for the preview, leaving the session's bitmapType and any user devices alone.
+preview_png <- function(file, recorded) {
+  before <- grDevices::dev.cur()
+  on.exit(if (before %in% grDevices::dev.list()) grDevices::dev.set(before))
+  if (identical(getOption("bitmapType"), "Xlib") && !nzchar(Sys.getenv("DISPLAY")) && isTRUE(capabilities("cairo"))) {
+    grDevices::png(file, width = 7, height = 5, units = "in", res = 144, type = "cairo")
+  } else grDevices::png(file, width = 7, height = 5, units = "in", res = 144)
+  mine <- grDevices::dev.cur()
+  on.exit(if (mine %in% grDevices::dev.list()) grDevices::dev.off(mine), add = TRUE, after = FALSE)
+  grDevices::replayPlot(recorded)
+}
+
 # A page drawn on a file, ready to be described as that file: the object an extension named when
 # the page started, else the page as it was recorded.
 drawn_page <- function(p) list(env = p$object$env %||% Find(function(env) is.function(env$describe_page), extensions),
@@ -427,12 +440,11 @@ run <- function(msg) {
   # The devices drawn on from here are the runner's own.
   own_devices <<- TRUE
   shown <- final_plots(plots); plots <<- list()
-  for (i in seq_along(shown)) {
-    if (i > msg$maxPlots) break
+  send_plot <- function(i) {
     file <- file.path(if (is.null(msg$plots)) tempdir() else msg$plots, paste0(id, "-", i, ".png"))
-    grDevices::png(file, width = 7, height = 5, units = "in", res = 144)
-    tryCatch(grDevices::replayPlot(shown[[i]]), error = function(e) NULL)
-    grDevices::dev.off()
+    if (isTRUE(msg$inline)) on.exit(unlink(file))
+    preview_png(file, shown[[i]])
+    if (!isTRUE(file.size(file) > 0)) stop("The PNG device produced no image.")
     plot <- list(id = id, kind = "plot", file = file, width = 1008, height = 720)
     # A page no extension named an object for (base graphics) is offered to them as it was recorded.
     page <- attr(shown[[i]], "rho_page")
@@ -455,8 +467,16 @@ run <- function(msg) {
         unlink(record)
       }
     }
-    if (isTRUE(msg$inline)) { plot$data <- jsonlite::base64_enc(readBin(file, "raw", file.info(file)$size)); unlink(file) }
+    if (isTRUE(msg$inline)) plot$data <- jsonlite::base64_enc(readBin(file, "raw", file.size(file)))
     say(plot)
+  }
+  for (i in seq_along(shown)) {
+    if (i > msg$maxPlots) break
+    tryCatch(send_plot(i), error = function(e) {
+      ok <<- FALSE
+      say(list(id = id, kind = "error", text = paste0("Plot preview failed after evaluation: ", conditionMessage(e), "\n")))
+    }, interrupt = function(e) { interrupted <<- TRUE; ok <<- FALSE })
+    if (interrupted) break
   }
   # A page saved to a file in the project is described at the size it was saved at; its record is
   # kept with the cell's plots. A session on a server keeps none: its files are not here.

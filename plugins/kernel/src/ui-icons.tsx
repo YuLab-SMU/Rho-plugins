@@ -1,5 +1,5 @@
 // The icons these views draw, in the same 24-pixel stroke style as the application's.
-export type IconName = 'back' | 'book' | 'braces' | 'chart' | 'check' | 'chevron' | 'code' | 'download' | 'file' | 'folder' | 'grid' | 'link' | 'list' | 'monitor' | 'offline' | 'pencil' | 'plus' | 'refresh' | 'run' | 'search' | 'server' | 'signal' | 'table' | 'updown';
+export type IconName = 'back' | 'book' | 'braces' | 'chart' | 'chat' | 'check' | 'chevron' | 'code' | 'download' | 'file' | 'folder' | 'grid' | 'link' | 'list' | 'monitor' | 'offline' | 'pencil' | 'plus' | 'refresh' | 'run' | 'search' | 'server' | 'signal' | 'table' | 'updown';
 export function Icon({ name, size = 20, stroke = 1.6 }: { name: IconName; size?: number; stroke?: number }) {
   const paths: Record<IconName, string> = {
     download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
@@ -7,6 +7,7 @@ export function Icon({ name, size = 20, stroke = 1.6 }: { name: IconName; size?:
     book: 'M5 5.5A2 2 0 0 1 7 3.5h12v14H7a2 2 0 0 0-2 2zM5 19.5v-14M19 17.5v3H7M9 7.5h6',
     braces: 'M8.5 4.5c-2 0-2.5 1-2.5 2.75v2C6 10.5 5.25 11.5 3.5 12c1.75.5 2.5 1.5 2.5 2.75v2c0 1.75.5 2.75 2.5 2.75M15.5 4.5c2 0 2.5 1 2.5 2.75v2c0 1.25.75 2.25 2.5 2.75-1.75.5-2.5 1.5-2.5 2.75v2c0 1.75-.5 2.75-2.5 2.75',
     chart: 'M4 4v16h16M8 16v-5M12 16V8M16 16v-3',
+    chat: 'M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-8l-5 4v-4a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3Z',
     check: 'M5.1 12.3 9.9 17.1 18.9 7.5',
     chevron: 'M9 5.25 15.75 12 9 18.75',
     code: 'M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5',

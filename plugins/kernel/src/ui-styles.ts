@@ -53,6 +53,8 @@ const styles = `/* The Notebook: cells in the order they ran beside the live ses
 .nb-saved-what { overflow-wrap: anywhere; }
 .nb-body > .nb-note { padding-left: 12px; }
 .nb-problem { padding-left: 12px; color: var(--color-amber-text); font-size: 12.5px; }
+button.nb-help { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; margin: 6px 0 3px; padding: 4px 9px; border: 0; border-radius: 7px; box-shadow: none; background: var(--color-accent-soft); color: var(--color-accent-strong); font: 600 12px/1.4 var(--font-ui); }
+button.nb-help:hover { box-shadow: inset 0 0 0 1px var(--color-accent); }
 /* Running a cell again: a small bar over the corner of its code, shown with the pointer or the focus. */
 .nb-actions { position: absolute; top: 5px; right: 6px; display: flex; gap: 1px; padding: 2px; border: 1px solid var(--color-hairline); border-radius: 7px; background: var(--color-surface); box-shadow: 0 1px 3px rgb(0 0 0 / 8%); opacity: 0; transition: opacity .12s; }
 .nb-cell:hover .nb-actions, .nb-cell:focus-within .nb-actions { opacity: 1; }
@@ -379,6 +381,7 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .nbc-out.error { color: var(--color-failed-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
 .nbc-state { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--color-meta); font: 12px/1.6 var(--font-ui); }
 .nbc-state.running { color: var(--color-accent); font-weight: 600; }
+.nbc-state.failed { color: var(--color-failed-strong); }
 .nbc-cell.queued .nbc-input, .nbc-cell.not-run .nbc-input { color: var(--color-muted); }
 .nbc-plot { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 2px 0; }
 .nbc-plot-line { display: inline-flex; align-items: center; gap: 5px; min-height: 0; padding: 0; color: var(--color-meta); font: 12px var(--font-ui); font-weight: 600; }

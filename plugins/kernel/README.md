@@ -17,7 +17,22 @@ device that stays open for the session, as the console's does: a later cell can 
 over an earlier cell's plot (a line over its points) and reports the plot it changed,
 and each page is recorded before a new one starts, so a sourced script that draws two
 plots keeps both. Calls that only set graphics state (`par`, `palette`, `layout`) do not
-make a page new. A host constructed with `extensions.r` and `extensions.python` hands those
+make a page new.
+
+For R previews with an Xlib default and no display, the runner uses Cairo if
+available. This leaves the session's graphics options and the devices opened by
+the script alone. A preview error marks the cell as failed after evaluation.
+Earlier output and variables can still be present. Check them before rerunning
+code with side effects.
+
+In a shell with `draftAgent`, the person can ask about a failed cell, a cell that
+did not run or one with an unknown outcome. The draft identifies the original
+cell and includes excerpts of the code and diagnostics. The view keeps the start
+and end of long text and marks the gap. The limits in `notebookViewLimits` are
+`helpCodeChars` (2,400 characters of code) and `helpOutputChars` (2,000 each for
+the problem and output). The action sends no request to an Agent or the runner.
+
+A host constructed with `extensions.r` and `extensions.python` hands those
 files to each local R or Python session it starts (`RHO_KERNEL_EXTENSIONS`); the Figures
 plugin's describers are such files,
 and a plot it described names its `figure` (layers, marks, how many are bound) or why it
