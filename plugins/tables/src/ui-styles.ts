@@ -851,8 +851,10 @@ const styles = `/* Rho table view: crisp data density, aligned toolbar controls,
 }
 
 .rho-table-stage .ag-body-horizontal-scroll-viewport,
+.rho-table-stage .ag-body-vertical-scroll-viewport,
 .rho-table-stage .ag-body-viewport {
   scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-meta, #68736f) 70%, transparent) transparent;
 }
 
 .rho-table-none {

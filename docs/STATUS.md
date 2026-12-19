@@ -1,6 +1,6 @@
 # Current component status
 
-Updated: 2026-12-18.
+Updated: 2026-12-19. Notebook Console wraps past commands at the pane edge. A prompt marks each original line and stays out of copied text. Wide printed output keeps its columns. Notebook and Tables use thin scrollbars with transparent tracks. Seven focused component checks passed. The application replay covered R history and a Python cell.
 
 Figures can offer the host a note action for the selected marks and the elements that draw them. The Markdown reader can expose source lines on rendered blocks and the existing editor in source mode. The application check reopened the same note in both modes. The 22 focused Figures and Markdown tests passed.
 

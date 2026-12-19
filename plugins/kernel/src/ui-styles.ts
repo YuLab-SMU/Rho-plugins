@@ -168,6 +168,10 @@ button.nb-cell-link:hover { background: var(--color-hover); text-decoration: und
 
 /* As a view of a Studio page it measures itself: wide, the sessions sit beside the cells. */
 .nb-view { flex: 1; min-height: 0; overflow-y: auto; container-type: inline-size; }
+.nb-view, .nb-code pre, .nb-out, .nbc-out, .nbc-prompt-line .cm-scroller {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-meta) 70%, transparent) transparent;
+}
 .nb-page.in-view { padding: 12px 18px 0; }
 .nb-page.in-view .nb-rail { top: 12px; max-height: none; overflow: visible; }
 .nb-compose-note { margin: 0; padding: 8px 12px 0; color: var(--color-meta); font-size: 12px; }
@@ -356,15 +360,18 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .nbc-bar .nbc-clear { margin-left: auto; }
 .shell-header-slot .nbc-clear { order: 1; }
 .shell-header-slot .nb-form { order: 2; }
-.nbc-log { display: flex; flex-direction: column; padding: 8px 14px 0; }
-.nbc-quiet { margin: 2px 0 6px; color: var(--color-meta); font: 12px/1.5 var(--font-ui); }
+.nbc-log { display: flex; flex-direction: column; padding: 8px 14px 0; overflow-wrap: anywhere; }
+.nbc-quiet { margin: 2px 0 6px; color: var(--color-meta); font: 12px/1.5 var(--font-ui); text-wrap: pretty; }
 .nbc-quiet .text-button { min-height: 0; padding: 0; color: var(--color-accent-strong); font-size: 12px; font-weight: 600; }
 .nbc-cell { display: flex; flex-direction: column; padding: 3px 0; scroll-margin-top: 36px; }
 .nbc-who { margin: 6px 0 0; color: var(--color-meta); white-space: pre-wrap; }
 .nbc-who .text-button { min-height: 0; padding: 0; color: var(--color-accent-strong); font: inherit; font-weight: 600; }
-.nbc-code { display: flex; min-width: 0; }
 .nbc-prompt { flex: none; margin: 0; padding-right: 1ch; color: var(--color-accent-strong); font: inherit; white-space: pre; user-select: none; }
-.nbc-input { flex: 1; min-width: 0; margin: 0; overflow-x: auto; font: inherit; white-space: pre; }
+.nbc-input { --prompt-width: 2ch; margin: 0; padding-left: calc(var(--prompt-width) + 2ch); overflow: visible; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.nbc-cell.python .nbc-input { --prompt-width: 4ch; }
+/* Only soft wraps use the extra indent. Each source line starts back at its prompt. */
+.nbc-input .nbc-prompt { display: inline-block; width: var(--prompt-width); margin-left: calc(-1 * var(--prompt-width) - 2ch); pointer-events: none; }
+.nbc-input .nbc-prompt::before { content: attr(data-prompt); }
 .nbc-cell.python .nbc-prompt { color: var(--color-hue-clay-ink); }
 .nbc-out { margin: 0; overflow-x: auto; font: inherit; white-space: pre; }
 .nbc-out.stderr { color: var(--color-muted); white-space: pre-wrap; overflow-wrap: anywhere; }

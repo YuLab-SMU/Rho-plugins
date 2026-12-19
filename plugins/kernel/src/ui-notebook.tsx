@@ -516,24 +516,45 @@ export { FormSwitch, type NotebookForm } from './ui-notebook-form.js';
 import type { NotebookForm } from './ui-notebook-form.js';
 const prompts: Record<Language, [string, string]> = { r: ['>', '+'], python: ['>>>', '...'] };
 
-// The code of one cell as typed at the prompt: the first line after the prompt, the rest after
-// the continuation mark. Lines do not wrap, so the marks stay beside their lines.
+// Anchor each prompt to a source line. The browser can wrap it without moving the
+// next prompt up or inserting marks or extra newlines into copied code.
 function PromptCode({ code, language }: { code: string; language: Language }) {
   const text = code.replace(/\n+$/, ''), [first, rest] = prompts[language];
-  // Each statement starts at the prompt; only the lines that carry one on take the continuation mark.
-  const marks = useMemo(() => {
-    const out = text.split('\n').map(() => first);
-    for (const s of statements(text, language)) for (let line = s.from + 1; line <= s.to; line++) out[line - 1] = rest;
-    return out.join('\n');
-  }, [text, language]);
   const ref = useRef<HTMLElement>(null), { highlight } = useShell();
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const lines = text.split('\n');
+    const marks = lines.map(() => first);
+    for (const s of statements(text, language)) for (let line = s.from + 1; line <= s.to; line++) marks[line - 1] = rest;
+    const show = (fragment: DocumentFragment) => {
+      let line = 0;
+      const prompt = () => {
+        const mark = document.createElement('span');
+        mark.className = 'nbc-prompt';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.dataset.prompt = marks[line++] ?? first;
+        return mark;
+      };
+      fragment.prepend(prompt());
+      // Highlight the whole cell, including multi-line strings. A newline may
+      // sit inside a token or by itself between two tokens.
+      const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        const end = node.data.indexOf('\n');
+        if (end < 0) continue;
+        if (end + 1 < node.length) node.splitText(end + 1);
+        node.after(prompt());
+      }
+      ref.current?.replaceChildren(fragment);
+    };
+    const plain = document.createDocumentFragment();
+    // Avoid repeatedly splitting the remaining text of a long unhighlighted cell.
+    lines.forEach((part, i) => plain.append(i === lines.length - 1 ? part : part + '\n'));
+    show(plain);
     let live = true;
-    if (ref.current) ref.current.textContent = text;
-    highlight?.(text, language).then(fragment => { if (live && fragment && ref.current) ref.current.replaceChildren(fragment); }, () => {});
+    highlight?.(text, language).then(fragment => { if (live && fragment) show(fragment); }, () => {});
     return () => { live = false; };
-  }, [text, language, highlight]);
-  return <div className="nbc-code"><pre className="nbc-prompt" aria-hidden="true">{marks}</pre><pre className="nbc-input"><code ref={ref}>{text}</code></pre></div>;
+  }, [text, language, first, rest, highlight]);
+  return <pre className="nbc-input"><code ref={ref} /></pre>;
 }
 
 // A plot in the console: under its prompt, or a line that opens it here when the page shows
