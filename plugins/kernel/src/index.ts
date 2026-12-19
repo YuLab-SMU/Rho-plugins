@@ -13,7 +13,7 @@ import { atomicBytes, atomicJson, canonical, confined, digest, now, readJson, re
 import { ownGroup, signalGroup, type GroupSignal } from './process-group.js';
 import { checkCommand, copyCommand, listCommand, readCheck, readCopy, readList, remoteShimAttachCommand, remoteShimStartCommand, remoteShimStopCommand, sessionCommand, signalCommand, Ssh, type Copy, type Place, type PlaceCheck, type Transport } from './places.js';
 import { checkpointDirectory, copyCheckpoint } from './checkpoint-store.js';
-import { Serverctl } from './servers.js';
+import { Hoploom } from './servers.js';
 import { operationContracts } from './operations.js';
 import { operationPresentation, presentation, viewPresentations } from './presentation.js';
 import type { cellStates, languages, sessionStates } from './contract.js';
@@ -161,9 +161,9 @@ export const lineageLimits = { files: 32 };
 // remoteStartTimeoutMs is ended; checking a place, listing a folder there and sending a signal
 // end after their times. A listing names at most remoteEntries entries from at most
 // remoteListBytes; a file larger than remoteCopyBytes is not copied, and a copy ends after
-// remoteCopyTimeoutMs. The newest maxCopies copies are recorded. Reading serverctl's registry ends
-// after serverctlReadMs; a session through serverctl lasts at most serverctlSessionS, serverctl's
-// own limit for a command, after which serverctl ends it; a server's skill is read up to
+// remoteCopyTimeoutMs. The newest maxCopies copies are recorded. Reading Hoploom's registry ends
+// after serverctlReadMs; a session through Hoploom lasts at most serverctlSessionS, Hoploom's
+// own limit for a command, after which Hoploom ends it; a server's skill is read up to
 // serverSkillBytes.
 // After maxReceipts detailed replies, keep compact identities in the project's
 // kernel state. At maxRetiredRequests refuse new work rather than forget a retry.
@@ -691,14 +691,14 @@ export class KernelHost {
   private placesRead?: Promise<Places>;
   private placesWriting: Promise<void> = Promise.resolve();
   private ssh: Ssh;
-  private serverctl: Serverctl;
+  private hoploom: Hoploom;
   // extensions.r and extensions.python: files a local session loads to describe what its plots draw
   // (the figures plugin's). A session on a server has none: its plots stay pictures.
   // keepSessions keeps local sessions alive under supervisor.mjs across Rho restarts and reattaches.
-  constructor(private root: string, private options: { limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] }; remoteExtensions?: { r?: string[]; python?: string[] } } = {}) {
+  constructor(private root: string, private options: { limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; hoploom?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] }; remoteExtensions?: { r?: string[]; python?: string[] } } = {}) {
     this.ssh = new Ssh(options.ssh ?? 'ssh');
     const limits = this.limits;
-    this.serverctl = new Serverctl(options.serverctl ?? 'serverctl', { reuseS: 60, sessionS: limits.serverctlSessionS, readMs: limits.serverctlReadMs, skillBytes: limits.serverSkillBytes });
+    this.hoploom = new Hoploom(options.hoploom ?? options.serverctl, { reuseS: 60, sessionS: limits.serverctlSessionS, readMs: limits.serverctlReadMs, skillBytes: limits.serverSkillBytes });
   }
   private notifyProcess(event: KernelProcessEvent) {
     try {
@@ -729,7 +729,7 @@ export class KernelHost {
   private named(live: Live, program: string) {
     return !live.place && program.startsWith(live.root + path.sep) ? path.relative(live.root, program) : program;
   }
-  private transport(place: Place): Transport { return place.via === 'serverctl' ? this.serverctl : this.ssh; }
+  private transport(place: Place): Transport { return place.via === 'ssh' ? this.ssh : this.hoploom; }
   private get limits(): KernelLimits { return { ...kernelLimits, ...this.options.limits }; }
   private async folder() { return stateDirectory(this.root, '.rho/plugins/kernel'); }
   private async plots() { const folder = path.join(await this.folder(), 'plots'); await fs.mkdir(folder, { recursive: true, mode: 0o700 }); return folder; }
@@ -1692,7 +1692,7 @@ export class KernelHost {
     child.stdin!.on('error', () => {});
     if (source) child.stdin!.write(source);
     child.on('error', error => {
-      record.problem = (error as NodeJS.ErrnoException).code === 'ENOENT' ? `${place ? this.transport(place).program : program} was not found. Install ${place ? place.via === 'serverctl' ? 'serverctl' : 'OpenSSH' : language === 'r' ? 'R' : 'Python'}, or name the program where the application is started.` : error.message;
+      record.problem = (error as NodeJS.ErrnoException).code === 'ENOENT' ? `${place ? this.transport(place).program : program} was not found. Install ${place ? place.via === 'ssh' ? 'OpenSSH' : 'Hoploom' : language === 'r' ? 'R' : 'Python'}, or name the program where the application is started.` : error.message;
     });
     // All it printed has been read by now, and on a pipe of its own once that has closed too;
     // answers still waiting go first.
@@ -1959,8 +1959,8 @@ export class KernelHost {
     const lost = !!live.place && code === 255 && !live.stopping && record.version !== null;
     Object.assign(record, { state: 'ended', endedAt: now(), ending: live.stopping ? 'stopped' : record.version === null ? 'not-started' : lost ? 'disconnected' : 'exited', variables: [], variablesOmitted: 0 });
     if (record.version === null && !live.stopping) record.problem ??= `The session did not start${live.early.trim() ? ': ' + live.early.trim().slice(0, 600) : ` (exit ${code ?? 'by a signal'}).`}`;
-    // serverctl ends a command at its own time limit, a session's lifetime through it.
-    if (live.place?.via === 'serverctl' && code === 124 && !live.stopping) record.problem ??= `serverctl ended the session at its time limit (${Math.round(this.limits.serverctlSessionS / 3600)} h); its variables are gone.`;
+    // Hoploom ends a command at its own time limit, a session's lifetime through it.
+    if (live.place && live.place.via !== 'ssh' && code === 124 && !live.stopping) record.problem ??= `Hoploom ended the session at its time limit (${Math.round(this.limits.serverctlSessionS / 3600)} h); its variables are gone.`;
     if (lost) record.problem ??= `The connection to ${live.place!.label} was lost. The session's process there${live.remotePid ? ` (${live.remotePid})` : ''} was not seen to end; its variables are out of reach.`;
     if (!live.stopping && record.version !== null) record.problem ??= `The session's process ended (exit ${code ?? 'by a signal'}); its variables are gone.`;
     if (live.current) {
@@ -2495,7 +2495,7 @@ export class KernelHost {
   private placeState() {
     return this.placesRead ??= this.folder().then(async folder => {
       const state = await readJson<Partial<Places>>(path.join(folder, 'places.json'), {});
-      // Places named before serverctl was known are reached with ssh.
+      // Places named before Hoploom was known are reached with ssh.
       return { places: (state.places ?? []).map(p => ({ ...p, via: p.via ?? 'ssh' })), use: { r: state.use?.r ?? 'local', python: state.use?.python ?? 'local' }, copies: state.copies ?? [] };
     });
   }
@@ -2512,32 +2512,39 @@ export class KernelHost {
 
   // Naming a place, removing one, and choosing where each language's next session starts. A
   // place a live session runs in is not removed; changing where it is leaves that session there.
-  // A server serverctl manages is reached through it unless ssh is named: serverctl holds its
+  // A server Hoploom manages is reached through it unless ssh is named: Hoploom holds its
   // login and settings, which ssh alone does not have. A place on such a server stays with
-  // serverctl when it is changed on the same server, even while serverctl cannot be asked.
+  // Hoploom when it is changed on the same server, even while Hoploom cannot be asked.
   async setPlace(input: { place?: { placeId: string; label?: string; via?: Place['via']; destination: string; folder: string; setup?: string }; remove?: string; use?: Partial<Record<Language, string>> }, by: string) {
     await this.load();
-    const was = input.place && !input.place.via ? (await this.placeState()).places.find(x => x.placeId === input.place!.placeId) : undefined;
-    const kept = was?.via === 'serverctl' && was.destination.toLowerCase() === input.place!.destination.toLowerCase() ? was.destination : null;
-    const managed = kept ?? (input.place && input.place.via !== 'ssh' ? await this.serverctl.named(input.place.destination) : null);
-    requireThat(input.place?.via !== 'serverctl' || managed, 'not_found', `serverctl manages no server named ${input.place?.destination}. Read kernel.servers for the servers it manages.`);
+    const was = input.place && input.place.via !== 'ssh' ? (await this.placeState()).places.find(x => x.placeId === input.place!.placeId) : undefined;
+    const kept = was && was.via !== 'ssh' && was.destination.toLowerCase() === input.place!.destination.toLowerCase() ? was.destination : null;
+    const managed = kept ?? (input.place && input.place.via !== 'ssh' ? await this.hoploom.named(input.place.destination) : null);
+    requireThat(!input.place?.via || input.place.via === 'ssh' || managed, 'not_found', `Hoploom manages no server named ${input.place?.destination}. Read kernel.servers for the servers it manages.`);
     return this.exclusive(async () => {
       const state = await this.placeState();
       if (input.place) {
         const p = input.place, known = state.places.find(x => x.placeId === p.placeId), setup = (p.setup ?? '').replace(/\r\n?/g, '\n').trim();
-        const via = managed ? 'serverctl' : 'ssh', destination = managed ?? p.destination;
+        // Old places and their checkpoints keep the original transport identity.
+        const via = !managed ? 'ssh' : kept ? was!.via : p.via ?? (this.hoploom.legacy ? 'serverctl' : 'hoploom');
+        const destination = managed ?? p.destination;
         requireThat(known || state.places.length < this.limits.maxPlaces, 'limit', `At most ${this.limits.maxPlaces} places are named. Remove one first.`, { limit: 'maxPlaces', maximum: this.limits.maxPlaces });
         const bound = this.checkpoints.find(c => c.place?.placeId === p.placeId);
         requireThat(!bound || (bound.via === via && bound.place?.destination === destination && bound.place.folder === p.folder),
           'conflict', 'Discard the saved checkpoints at this place before changing its server or folder.');
         const same = known && known.via === via && known.destination === destination && known.folder === p.folder && known.setup === setup;
         const next: Place = { placeId: p.placeId, label: p.label?.trim() || p.placeId, via, destination, folder: p.folder, setup, by, at: now(), check: same ? known.check : null };
+        if (known && (known.destination !== destination || known.folder !== p.folder || known.via !== via)) {
+          // The local files stay, but they no longer describe this source.
+          state.copies = state.copies.filter(c => c.placeId !== p.placeId);
+        }
         state.places = known ? state.places.map(x => x === known ? next : x) : [...state.places, next];
       }
       if (input.remove) {
         requireThat(!this.checkpoints.some(c => c.place?.placeId === input.remove), 'conflict', 'Discard the saved checkpoints at this place before removing it.');
         requireThat(![...this.live.values()].some(l => l.place?.placeId === input.remove), 'conflict', 'A live session runs there. Stop it before removing the place.');
         state.places = state.places.filter(p => p.placeId !== input.remove);
+        state.copies = state.copies.filter(c => c.placeId !== input.remove);
         for (const language of Object.keys(state.use) as Language[]) if (state.use[language] === input.remove) state.use[language] = 'local';
       }
       for (const [language, placeId] of Object.entries(input.use ?? {}) as Array<[Language, string]>) {
@@ -2570,25 +2577,40 @@ export class KernelHost {
 
   // A copy of one file of a place in the project, at remote/<place>/<path>, with the size, time
   // and digest it had. A copy changed here since it was made is not replaced.
-  async copy(placeId: string, file: string, by: string) {
+  async copy(placeId: string, file: string, by: string, beforeWrite?: (path: string) => Promise<void>) {
     requireThat(within(file, false), 'scope', 'Name a file within the place\'s folder, without parent steps.');
     const place = await this.placeOf(placeId), to = `remote/${placeId}/${file}`, max = this.limits.remoteCopyBytes;
     const state = await this.placeState(), last = [...state.copies].reverse().find(c => c.to === to);
-    const present = await fs.readFile(await confined(this.root, to, true)).then(data => digest(data), () => null);
+    const localDigest = async () => {
+      const dest = await confined(this.root, to, true);
+      const stat = await fs.lstat(dest).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
+      if (!stat) return null;
+      requireThat(!stat.isDirectory(), 'not_found', `${to} is a directory. Choose a file to copy.`);
+      requireThat(stat.isFile() && stat.size <= max && stat.size === last?.bytes, 'conflict', `${to} already exists or changed locally. Move it before copying.`, { path: to });
+      return digest(await fs.readFile(dest));
+    };
+    const present = await localDigest();
     requireThat(present === null || present === last?.sha256, 'conflict', `${to} was changed here since it was copied. Move it or rename it to keep it, then copy again.`, { path: to });
     const run = await this.transport(place).run(place, copyCommand(place, file, max), { timeoutMs: this.limits.remoteCopyTimeoutMs, maxBytes: max + 4096 });
     const { data, modifiedAt } = readCopy(run, max);
-    await fs.mkdir(path.dirname(await confined(this.root, to, true)), { recursive: true });
-    await atomicBytes(await confined(this.root, to, true), data);
-    const copy: Copy = { placeId, path: file, to, bytes: data.length, modifiedAt, sha256: digest(data), copiedAt: now(), by };
-    state.copies = [...state.copies.filter(c => c.to !== to), copy].slice(-this.limits.maxCopies);
-    await this.savePlaces(state);
-    return { copy };
+    return this.exclusive(async () => {
+      const current = await this.placeOf(placeId);
+      requireThat(current.destination === place.destination && current.folder === place.folder && current.via === place.via,
+        'conflict', 'The server or folder changed during the copy. Refresh Files.');
+      await beforeWrite?.(to);
+      requireThat(await localDigest() === present, 'conflict', `${to} changed locally during the copy. Refresh Files.`, { path: to });
+      await fs.mkdir(path.dirname(await confined(this.root, to, true)), { recursive: true });
+      await atomicBytes(await confined(this.root, to, true), data);
+      const copy: Copy = { placeId, path: file, to, bytes: data.length, modifiedAt, sha256: digest(data), copiedAt: now(), by };
+      state.copies = [...state.copies.filter(c => c.to !== to), copy].slice(-this.limits.maxCopies);
+      await this.savePlaces(state);
+      return { copy };
+    });
   }
 
-  // The servers the person manages with serverctl and the skills bound to each; one skill's text.
-  servers() { return this.serverctl.servers(); }
-  serverSkill(server: string, name: string) { return this.serverctl.skill(server, name); }
+  // The servers the person manages with Hoploom and the skills bound to each; one skill's text.
+  servers() { return this.hoploom.servers(); }
+  serverSkill(server: string, name: string) { return this.hoploom.skill(server, name); }
 
   async plot(cellId: string, plot: number) {
     await this.load();

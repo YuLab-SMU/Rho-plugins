@@ -103,14 +103,14 @@ export const operationContracts = {
     outputSchema: obj({ copy: copySchema }),
     requires: [] as string[], effect: 'file' as const,
   },
-  // The servers serverctl manages and the skills bound to each, read from its registry now; no
+  // The servers Hoploom manages and the skills bound to each, read from its registry now; no
   // server is connected to.
   'kernel.servers': {
     inputSchema: obj({}, []),
     outputSchema: serversSchema,
     requires: [] as string[], effect: 'read' as const,
   },
-  // One skill bound to a server, as its file reads now. A server whose skills serverctl cannot
+  // One skill bound to a server, as its file reads now. A server whose skills Hoploom cannot
   // all resolve gives none: its guidance is not taken in part.
   'kernel.server.skill': {
     inputSchema: obj({ server, name: { type: 'string', minLength: 1, maxLength: 128 } }),

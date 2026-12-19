@@ -17,8 +17,9 @@ if os.name == 'nt':
     ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
     signal.signal(signal.SIGBREAK, signal.default_int_handler)
 real_out, real_err = sys.stdout, sys.stderr
-# Requests come on stdin; the person's code reads an empty input instead.
-requests, sys.stdin = sys.stdin, io.StringIO('')
+# Let json.loads decode the UTF-8 request bytes independently of the pipe's locale.
+# The person's code reads an empty input instead.
+requests, sys.stdin = sys.stdin.buffer, io.StringIO('')
 
 def emit(value):
     answers.write(json.dumps(value, ensure_ascii=False) + '\n')

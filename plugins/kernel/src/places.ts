@@ -5,7 +5,7 @@ import { requireThat } from '@rho-workspace/plugin-contracts';
 export { destinationPattern, folderPattern, placeIdPattern, serverPattern } from './contract.js';
 
 // Where a live session runs: this machine, or a folder on another machine, reached as the person
-// reaches it. A server the person manages with serverctl is reached through serverctl, which
+// reaches it. A server the person manages with Hoploom is reached through Hoploom, which
 // holds its login, its host keys and its shared connection (servers.ts). Another is reached with
 // ssh as the person's own ssh setup reaches it (their config, keys and agent), in batch mode, so
 // it never asks for a password or a new host key. When either cannot log in it says why, and
@@ -13,7 +13,7 @@ export { destinationPattern, folderPattern, placeIdPattern, serverPattern } from
 // interrupting a cell does not log in again. What the server's login shell prints on the way in
 // is not taken as an answer. How a server is used beyond that (its environments, where heavy work
 // goes) is not written here: it is the server's own skills', and a place's setup lines carry it.
-export interface Place { placeId: string; label: string; via: 'ssh' | 'serverctl'; destination: string; folder: string; setup: string; by: string; at: string; check: PlaceCheck | null }
+export interface Place { placeId: string; label: string; via: 'ssh' | 'hoploom' | 'serverctl'; destination: string; folder: string; setup: string; by: string; at: string; check: PlaceCheck | null }
 // What one connection observed: the system, the machine's name, the folder as the server
 // resolved it (null when it is not there), R and Python with the packages a session needs.
 export interface PlaceCheck {
@@ -44,7 +44,7 @@ export interface Transport {
 }
 
 // A program run here, with what it printed kept up to maxBytes. Past the time, it and what it
-// started (ssh under serverctl) are ended together.
+// started (ssh under Hoploom) are ended together.
 export function runProgram(program: string, args: string[], limits: RunLimits) {
   const child = spawn(program, args, { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
   return new Promise<RemoteRun>(resolve => {
@@ -86,7 +86,7 @@ export class Ssh implements Transport {
   async run(place: Pick<Place, 'destination'>, command: Remote, limits: RunLimits) { return runProgram(this.program, await this.args(place, command), limits); }
 }
 
-// What a failed connection said, as ssh or serverctl said it: its last lines.
+// What a failed connection said, as ssh or Hoploom said it: its last lines.
 export const said = (run: RemoteRun, what: string) => {
   if (run.timedOut) return `${what} took too long; the connection was ended.`;
   const lines = run.err.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('Warning: Permanently added'));

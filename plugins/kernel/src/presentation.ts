@@ -37,7 +37,7 @@ export const operationPresentation = {
   'kernel.place.check': { order: 64, displayName: 'Check a place', description: "Connects to a place and reports its system, its folder, and R and Python there.", readOnly: true, runsCode: false },
   'kernel.place.list': { order: 66, displayName: 'List files on a server', description: "Lists a folder within a place's folder on its server.", readOnly: true, runsCode: false },
   'kernel.place.copy': { order: 68, displayName: 'Copy a file from a server', description: "Copies one file from a place's folder into the project, under remote/<place>/, with its size, time and digest.", readOnly: false, runsCode: false },
-  'kernel.servers': { order: 70, displayName: 'Read your servers', description: "Reads the servers you manage with serverctl and the skills bound to each.", readOnly: true, runsCode: false },
+  'kernel.servers': { order: 70, displayName: 'Read your servers', description: "Reads the servers you manage with Hoploom and the skills bound to each.", readOnly: true, runsCode: false },
   'kernel.server.skill': { order: 72, displayName: "Read a server's skill", description: "Reads one skill bound to a server: how that server is used.", readOnly: true, runsCode: false },
 } satisfies Record<string, EntryPresentation>;
 // The views of the sessions a page can show. Each reads the project's sessions; none holds its own.

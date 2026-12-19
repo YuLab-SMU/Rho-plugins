@@ -91,6 +91,23 @@ test('on Windows a session given a POSIX C.UTF-8 locale prints text as it was wr
   }
 });
 
+test('Python reads UTF-8 project paths even with a legacy pipe encoding', async t => {
+  const root = await project(), host = new KernelHost(root);
+  const previous = process.env.PYTHONIOENCODING;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PYTHONIOENCODING;
+    else process.env.PYTHONIOENCODING = previous;
+    await host.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  process.env.PYTHONIOENCODING = 'cp1252';
+  const file = '港口.csv';
+  await fs.writeFile(path.join(root, file), 'rows,3');
+  const { cell } = await host.run({ language: 'python', code: `from pathlib import Path\nprint(Path("${file}").read_text())`, changeId: 'path', by: 'person', waitMs: 30000 });
+  assert.equal(cell.state, 'done');
+  assert.equal(text(cell).trim(), 'rows,3');
+});
+
 test('Python cells share one session and show the last value and matplotlib figures', async () => {
   const root = await project();
   const host = new KernelHost(root);
@@ -1359,4 +1376,41 @@ test('retired run identities survive restart and reject changed requests and his
     await host.close({ detach: false, save: false });
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test('Hoploom wins over the legacy executable, reports its version and keeps copies tied to their source', stand, async t => {
+  const previousHome = process.env.RHO_TEST_HOME;
+  const root = await project(), { home, serverctl } = await server();
+  const previous = process.env.PATH;
+  let host, override;
+  t.after(async () => {
+    process.env.PATH = previous;
+    if (previousHome) process.env.RHO_TEST_HOME = previousHome;
+    else delete process.env.RHO_TEST_HOME;
+    await host?.close();
+    await override?.close();
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  await fs.writeFile(path.join(home, 'serverctl.json'), JSON.stringify({ hosts: [{ alias: 'Lab' }], skills: [] }));
+  await fs.writeFile(path.join(home, 'hoploom'), fakeServerctl.replace("if (registry.broken)", "if (args[0] === '--version') { console.log('hoploom 0.12.1'); process.exit(0); } if (registry.broken)"), { mode: 0o755 });
+  process.env.PATH = home + path.delimiter + previous;
+  host = new KernelHost(root, { ssh: path.join(home, 'missing') });
+  assert.deepEqual((await host.servers()).tool, { program: 'hoploom', ok: true, problem: null, version: '0.12.1' });
+  const place = { placeId: 'lab', destination: 'Lab', folder: '~/proj' };
+  assert.equal((await host.setPlace({ place }, 'person')).places[0].via, 'hoploom');
+  await assert.rejects(host.setPlace({ place: { ...place, via: 'hoploom', destination: 'Unknown' } }, 'person'), { kind: 'not_found' });
+  const legacy = { ...place, placeId: 'old', via: 'serverctl' };
+  await host.setPlace({ place: legacy }, 'person');
+  const edited = await host.setPlace({ place: { ...legacy, via: 'hoploom', label: 'Old' } }, 'person');
+  assert.equal(edited.places[1].via, 'serverctl');
+  assert.ok((await host.list('old')).entries.some(e => e.name === 'counts.csv'));
+  const { copy } = await host.copy('lab', 'counts.csv', 'person');
+  assert.equal((await host.setPlace({ place: { ...place, label: 'New label' } }, 'person')).copies.length, 1);
+  await fs.copyFile(path.join(home, 'proj/counts.csv'), path.join(home, 'proj/out/counts.csv'));
+  assert.equal((await host.setPlace({ place: { ...place, folder: '~/proj/out' } }, 'person')).copies.length, 0);
+  await assert.rejects(host.copy('lab', 'counts.csv', 'person'), { kind: 'conflict' });
+  assert.match(await fs.readFile(path.join(root, copy.to), 'utf8'), /gene,n/);
+  override = new KernelHost(root, { serverctl, hoploom: path.join(home, 'missing-hoploom') });
+  assert.equal((await override.servers()).tool.ok, false, 'an explicit executable never silently switches transport');
 });

@@ -1,12 +1,12 @@
-import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from './ui-icons.js';
 import { at, languageName, languages, latestSessions, useAuthors, useKernel, versionOf, type Session } from './ui-notebook.js';
 import { call, useShell, withShell, type KernelShell, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
 
 // Where the live sessions run: this machine, or a folder on one of the person's servers, reached
-// through serverctl when serverctl manages it and with ssh otherwise. Each place says what a
+// through Hoploom when Hoploom manages it and with ssh otherwise. Each place says what a
 // connection to it last saw (its system, its folder, R and Python there), which sessions run there
-// now, and where each language's next session starts. A server serverctl manages shows the skills
+// now, and where each language's next session starts. A server Hoploom manages shows the skills
 // bound to it, which say how that server is used and can be read here, as the Agent reads them. A
 // place's files are listed as the server has them, and a file is copied into the project to be
 // looked at in its own viewer; a copy says when the file on the server has changed since.
@@ -18,6 +18,11 @@ type Check = NonNullable<Place['check']>;
 type Listing = KernelOutputs['kernel.place.list'];
 type Language = Session['language'];
 const failure = (error: unknown) => error instanceof Error ? error.message : 'The server could not be reached.';
+function FileName({ name }: { name: string }) {
+  const dot = name.lastIndexOf('.');
+  return dot <= 0 || name.length - dot > 8 ? <span>{name}</span>
+    : <span className="sv-name"><span>{name.slice(0, dot)}</span>{name.slice(dot)}</span>;
+}
 const size = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 const day = (iso: string) => { const d = new Date(iso); return d.toDateString() === new Date().toDateString() ? at(iso) : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }); };
 
@@ -25,18 +30,24 @@ const day = (iso: string) => { const d = new Date(iso); return d.toDateString() 
 export function usePlaces(client: UiClient, projectId: string, cursor: number) {
   const [places, setPlaces] = useState<Places | null>(null);
   const [problem, setProblem] = useState('');
-  const again = () => call(client, 'kernel.places', { projectId }).then(value => { setPlaces(value); setProblem(''); }, error => setProblem(failure(error)));
-  useEffect(() => { void again(); }, [client, projectId, cursor]);
-  return { places, problem, again, setPlaces };
+  useEffect(() => {
+    let active = true;
+    call(client, 'kernel.places', { projectId }).then(value => {
+      if (active) { setPlaces(value); setProblem(''); }
+    }, error => { if (active) setProblem(failure(error)); });
+    return () => { active = false; };
+  }, [client, projectId, cursor]);
+  return { places, problem, setPlaces };
 }
-// The servers serverctl manages and their skills, read when the view opens and when asked.
+// The servers Hoploom manages and their skills, read when the view opens and when asked.
 function useServers(client: UiClient, projectId: string) {
   const [servers, setServers] = useState<Servers | null>(null);
-  const again = () => call(client, 'kernel.servers', { projectId }).then(setServers, error => setServers({ tool: { program: 'serverctl', ok: false, problem: failure(error) }, servers: [], readAt: new Date().toISOString() }));
+  const again = () => call(client, 'kernel.servers', { projectId }).then(setServers, error => setServers({ tool: { program: 'hoploom', ok: false, problem: failure(error) }, servers: [], readAt: new Date().toISOString() }));
   useEffect(() => { void again(); }, [client, projectId]);
   return { servers, again };
 }
-// serverctl's problem, unless it is simply not installed here.
+const legacyCli = (servers: Servers | null) => /(?:^|[\\/])serverctl(?:\.exe)?$/i.test(servers?.tool.program ?? '');
+// Hoploom's problem, unless it is simply not installed here.
 const toolProblem = (servers: Servers | null) => servers && !servers.tool.ok && !/ was not found\.$/.test(servers.tool.problem ?? '') ? servers.tool.problem : null;
 
 // Where a session runs, as a phrase: "on Lab server", or nothing for this machine.
@@ -71,7 +82,7 @@ export function PlaceChip({ client, projectId, language, session, places, onChan
 
 // The page that shows it may give it the application's Markdown for a skill's text.
 export function ServersPane({ shell, ...props }: Parameters<typeof ServersBody>[0] & { shell?: KernelShell }) { return withShell(shell, <ServersBody {...props} />); }
-function ServersBody({ client, snapshot, onPath }: { client: UiClient; snapshot: UiSnapshot; onPath?: (path: string) => void }) {
+function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (placeId: string) => void; client: UiClient; snapshot: UiSnapshot; onPath?: (path: string) => void }) {
   const projectId = snapshot.project.id;
   const { places, problem, setPlaces } = usePlaces(client, projectId, snapshot.cursor);
   const { read } = useKernel(client, projectId, snapshot.cursor);
@@ -85,16 +96,20 @@ function ServersBody({ client, snapshot, onPath }: { client: UiClient; snapshot:
   const [reading, setReading] = useState<{ server: string; name: string } | null>(null);
   const { servers, again: readServers } = useServers(client, projectId);
   const request = useAsked();
-  useEffect(() => { if (request) setBrowsing({ placeId: request.placeId, path: request.path.replace(/\/?[^/]*$/, ''), focus: request.path.split('/').at(-1) }); }, [request?.at]);
+  useEffect(() => { if (!onBrowse && request) setBrowsing({ placeId: request.placeId, path: request.path.replace(/\/?[^/]*$/, ''), focus: request.path.split('/').at(-1) }); }, [request?.at, !!onBrowse]);
   const id = useId();
   if (!places) return <div className="nb-pane"><p className="nb-empty-line">{problem || 'Reading where the sessions run…'}</p></div>;
 
   const name = (by: string) => { const n = who(by).name; return n === 'You' ? 'you' : n.replace(/^An /, 'an '); };
   const sessionsOn = (placeId: string) => latest.filter((s): s is Session => !!s && (s.place?.placeId ?? 'local') === placeId);
-  const use = (language: Language, placeId: string) => call(client, 'kernel.place.set', { projectId, use: { [language]: placeId } }).then(setPlaces, error => setProblems(p => ({ ...p, [placeId]: failure(error) })));
+  const choose = (language: Language, placeId: string) => {
+    setProblems(p => ({ ...p, defaults: '' }));
+    void call(client, 'kernel.place.set', { projectId, use: { [language]: placeId } })
+      .then(setPlaces, error => setProblems(p => ({ ...p, defaults: failure(error) })));
+  };
   async function check(place: Place) {
     setChecking(c => [...c, place.placeId]); setProblems(p => ({ ...p, [place.placeId]: '' }));
-    try { const { check } = await call(client, 'kernel.place.check', { projectId, placeId: place.placeId }); setPlaces(now => now && { ...now, places: now.places.map(p => p.placeId === place.placeId ? { ...p, check } : p) }); }
+    try { const { check } = await call(client, 'kernel.place.check', { projectId, placeId: place.placeId }, AbortSignal.timeout(65000)); setPlaces(now => now && { ...now, places: now.places.map(p => p.placeId === place.placeId && p.at === place.at ? { ...p, check } : p) }); }
     catch (error) { setProblems(p => ({ ...p, [place.placeId]: failure(error) })); }
     finally { setChecking(c => c.filter(x => x !== place.placeId)); }
   }
@@ -103,59 +118,76 @@ function ServersBody({ client, snapshot, onPath }: { client: UiClient; snapshot:
     try { setPlaces(await call(client, 'kernel.place.set', { projectId, remove: place.placeId })); if (browsing?.placeId === place.placeId) setBrowsing(null); }
     catch (error) { setProblems(p => ({ ...p, [place.placeId]: failure(error) })); }
   }
-  const runsHere = (placeId: string) => <span className="sv-runs" role="group" aria-label="New sessions start here"><small>New sessions</small>{languages.map(l => <button key={l} type="button" aria-pressed={places.use[l] === placeId} title={places.use[l] === placeId ? `New ${languageName[l]} sessions start here` : `Start new ${languageName[l]} sessions here`} onClick={() => void use(l, placeId)}>{languageName[l]}</button>)}</span>;
-
+  const registry = servers?.tool;
+  const manager = legacyCli(servers) ? 'serverctl' : 'Hoploom';
   return <div className="nb-pane sv-pane" aria-labelledby={id}>
     <header className="sv-head">
-      <h2 id={id} className="nb-pane-state">Where code runs</h2>
-      {form !== 'new' && <button className="secondary" onClick={() => setForm('new')}><Icon name="plus" size={13} stroke={2} />Add a server</button>}
+      <h2 id={id} className="nb-pane-state">New sessions</h2>
+      {!form && <button className="secondary" onClick={() => setForm('new')}><Icon name="plus" size={13} stroke={2} />Add a server</button>}
     </header>
-    <p className="sv-lede">R and Python run on this machine or on one of your servers. Each language's next session starts where it is marked.</p>
+    <div className="sv-defaults">{languages.map(l => <label key={l}>
+      {languageName[l]}
+      <select aria-label={languageName[l] + ' for new sessions'} value={places.use[l]} onChange={event => choose(l, event.target.value)}>
+        <option value="local">This machine</option>
+        {places.places.map(p => <option key={p.placeId} value={p.placeId}>{p.label}</option>)}
+      </select>
+    </label>)}</div>
+    {problems.defaults && <p className="inline-error" role="alert">{problems.defaults}</p>}
+    {latest.some(s => s && s.state !== 'ended') && <p className="sv-lede">Changing these defaults leaves running sessions where they are.</p>}
+    {sessionsOn('local').some(s => s.state !== 'ended') && <div className="sv-place">
+      <div className="sv-place-head"><Icon name="monitor" size={16} /><strong>This machine</strong></div>
+      <Sessions sessions={sessionsOn('local')} />
+    </div>}
+    <div className="sv-registry">
+      <span title={registry?.program}>{manager}{registry?.version && ' ' + registry.version}</span>
+      <span>{!servers ? 'Reading hosts…' : registry?.ok ? `${servers.servers.length} saved ${servers.servers.length === 1 ? 'host' : 'hosts'}` : 'Unavailable'}</span>
+      <button className="text-button" aria-label="Refresh saved hosts" title="Refresh saved hosts" onClick={() => void readServers()}><Icon name="refresh" size={13} /></button>
+    </div>
     {form === 'new' && <PlaceForm client={client} projectId={projectId} places={places.places} servers={servers} onDone={(next, added) => { setForm(null); if (next) setPlaces(next); if (added) void check(added); }} />}
     <ul className="sv-places">
-      <li className="sv-place">
-        <div className="sv-place-head"><Icon name="monitor" size={16} /><strong>This machine</strong>{runsHere('local')}</div>
-        <Sessions sessions={sessionsOn('local')} />
-      </li>
       {places.places.map(place => {
         const busy = checking.includes(place.placeId), lost = sessionsOn(place.placeId).filter(s => s.ending === 'disconnected');
-        const managed = place.via === 'serverctl' ? servers?.servers.find(s => s.server === place.destination) : undefined;
+        const managed = place.via !== 'ssh' ? servers?.servers.find(s => s.server === place.destination) : undefined;
         return <li key={place.placeId} className={'sv-place' + (browsing?.placeId === place.placeId ? ' open' : '')}>
           {form !== 'new' && form?.placeId === place.placeId
             ? <PlaceForm client={client} projectId={projectId} places={places.places} servers={servers} editing={place} onDone={(next, changed) => { setForm(null); if (next) setPlaces(next); if (changed) void check(changed); }} />
             : <>
-              <div className="sv-place-head"><Icon name="server" size={16} /><strong>{place.label}</strong>{runsHere(place.placeId)}</div>
-              <p className="sv-where"><code>{place.destination}</code><span>{place.check?.folder ?? place.folder}</span>{place.via === 'serverctl' && <small>through serverctl</small>}</p>
-              {place.via === 'serverctl' && servers && (managed ? <SkillList server={managed.server} skills={managed.skills} reading={reading} onRead={setReading} />
-                : <p className="sv-skills-none">{toolProblem(servers) ?? `serverctl does not manage ${place.destination} now.`}</p>)}
+              <div className="sv-place-head"><Icon name="server" size={16} /><strong title={place.label}>{place.label}</strong>
+                <span className="sv-via">{place.via === 'ssh' ? 'SSH' : manager}</span>
+                <button type="button" className="secondary sv-browse" aria-pressed={onBrowse ? undefined : browsing?.placeId === place.placeId}
+                  onClick={() => onBrowse ? onBrowse(place.placeId) : setBrowsing(browsing?.placeId === place.placeId ? null : { placeId: place.placeId, path: '' })}>
+                  <Icon name="folder" size={14} />{onBrowse ? 'Open in Files' : 'Files'}
+                </button>
+              </div>
+              <p className="sv-where"><code>{place.destination}</code><span>{place.check?.folder ?? place.folder}</span></p>
               <CheckLine check={place.check} busy={busy} name={name} skills={!!managed?.skills.length} />
-              {place.setup && <details className="sv-setup"><summary>Before a session starts</summary><pre>{place.setup}</pre></details>}
+              {place.via !== 'ssh' && servers && (managed ? managed.skills.length > 0 && <SkillList server={managed.server} skills={managed.skills} reading={reading} onRead={setReading} />
+                : <p className="sv-skills-none">{toolProblem(servers) ?? `Hoploom cannot find ${place.destination}. Refresh saved hosts or edit the connection.`}</p>)}
+              {place.setup && <details className="sv-setup"><summary>Session setup</summary><pre>{place.setup}</pre></details>}
               <Sessions sessions={sessionsOn(place.placeId).filter(s => s.state !== 'ended')} />
               {lost.map(s => <p key={s.sessionId} className="sv-lost"><Icon name="offline" size={13} />The {languageName[s.language]} session lost its connection at {at(s.endedAt!)}. Its process there{s.pid ? ` (${s.pid})` : ''} was not seen to end, and the cell it was running may have gone on.</p>)}
               {problems[place.placeId] && <p className="inline-error" role="alert">{problems[place.placeId]}</p>}
               <footer className="sv-actions">
                 <button className="secondary" disabled={busy} onClick={() => void check(place)}><Icon name="signal" size={13} />{busy ? 'Checking…' : 'Check'}</button>
-                <button className="secondary" aria-pressed={browsing?.placeId === place.placeId} onClick={() => setBrowsing(browsing?.placeId === place.placeId ? null : { placeId: place.placeId, path: '' })}><Icon name="folder" size={13} />Files</button>
-                <span className="sv-by">Named by {name(place.by)} · {day(place.at)}</span>
-                <button className="text-button" onClick={() => setForm(place)}>Edit</button>
+                <button className="text-button sv-edit" title={`Last set by ${name(place.by)} · ${day(place.at)}`} onClick={() => setForm(place)}>Edit</button>
                 <button className="text-button" disabled={sessionsOn(place.placeId).some(s => s.state !== 'ended')} title={sessionsOn(place.placeId).some(s => s.state !== 'ended') ? 'A live session runs there' : undefined} onClick={() => void remove(place)}>Remove</button>
               </footer>
             </>}
         </li>;
       })}
     </ul>
-    {!places.places.length && form !== 'new' && <p className="nb-empty-line">No servers yet. Add one of your servers and the folder you work in there, or ask the Agent to set one up.</p>}
+    {!places.places.length && form !== 'new' && <p className="nb-empty-line">Add a server to browse its files and run R or Python in a remote folder.</p>}
     {reading && <SkillReader key={reading.server + '/' + reading.name} client={client} projectId={projectId} server={reading.server} name={reading.name} onClose={() => { setReading(null); void readServers(); }} />}
-    {browsing && places.places.some(p => p.placeId === browsing.placeId) && <Files key={browsing.placeId} client={client} projectId={projectId} place={places.places.find(p => p.placeId === browsing.placeId)!} start={browsing.path} focus={browsing.focus}
+    {browsing && places.places.some(p => p.placeId === browsing.placeId) && <ServerFiles key={browsing.placeId} client={client} projectId={projectId} place={places.places.find(p => p.placeId === browsing.placeId)!} start={browsing.path} focus={browsing.focus}
       copies={places.copies.filter(c => c.placeId === browsing.placeId)} onCopied={copy => setPlaces(now => now && { ...now, copies: [...now.copies.filter(c => c.to !== copy.to), copy] })} onPath={onPath} />}
   </div>;
 }
 
-// The skills bound to a server in serverctl: how that server is used, for the person and the Agent.
+// The skills bound to a server in Hoploom: how that server is used, for the person and the Agent.
 function SkillList({ server, skills, reading, onRead }: { server: string; skills: Skill[]; reading: { server: string; name: string } | null; onRead: (skill: { server: string; name: string } | null) => void }) {
-  if (!skills.length) return <p className="sv-skills-none">No skills are bound to {server} in serverctl.</p>;
+  if (!skills.length) return <p className="sv-skills-none">No skills are bound to {server} in Hoploom.</p>;
   return <div className="sv-skills" role="group" aria-label={`Skills for ${server}`}>
-    <small>How it is used</small>
+    <small>Skills</small>
     {skills.map(skill => {
       const open = reading?.server === server && reading.name === skill.name;
       return <button key={skill.name} type="button" className={skill.status === 'ready' ? '' : 'problem'} aria-pressed={open} title={skill.problem ?? skill.description} onClick={() => onRead(open ? null : { server, name: skill.name })}>
@@ -178,7 +210,7 @@ function SkillReader({ client, projectId, server, name, onClose }: { client: UiC
     {problem ? <p className="inline-error" role="alert">{problem}</p> : !skill ? <p className="nb-empty-line">Reading the skill…</p> : <>
       {skill.description && <p className="sv-reader-what">{skill.description}</p>}
       <div className="sv-reader-body">{markdown ? markdown(body) : <pre className="sv-reader-text">{body}</pre>}</div>
-      <p className="nb-note">Bound to {server} in serverctl · <code>{skill.path}</code>. The Agent is asked to read it before working there.</p>
+      <p className="nb-note">Bound to {server} in Hoploom · <code>{skill.path}</code>. The Agent is asked to read it before working there.</p>
     </>}
   </section>;
 }
@@ -187,11 +219,11 @@ function CheckLine({ check, busy, name, skills }: { check: Check | null; busy: b
   if (busy && !check) return <p className="sv-check">Connecting…</p>;
   if (!check) return <p className="sv-check">Not checked yet.</p>;
   const missing = [check.r && check.jsonlite === false && 'jsonlite for R', check.python && check.matplotlib === false && 'matplotlib for figures in Python'].filter(Boolean);
-  return <div className={'sv-check' + (check.ok ? '' : ' problem')}>
+  return <div className={'sv-check' + (check.ok ? ' passed' : ' problem')}>
     {check.ok ? <p>{[check.system, check.r?.replace(/^R version (\S+).*$/, 'R $1') ?? 'no R', check.python ?? 'no Python'].filter(Boolean).join(' · ')}{check.host && <span className="sv-host"> · {check.host}</span>}</p> : <p>{check.problem}</p>}
     {missing.length > 0 && <p className="sv-missing">Not installed there: {missing.join(', ')}.</p>}
     {check.ok && skills && (!check.r || missing.length > 0) && <p className="sv-missing">The server's skills may say how to set up {check.r ? 'what is missing' : 'R'} there; setup lines run before each session.</p>}
-    <small>{busy ? 'Checking again…' : `Checked by ${name(check.by)} at ${day(check.at)} · ${(check.ms / 1000).toFixed(1)} s`}</small>
+    <small>{busy ? 'Checking again…' : `Checked ${day(check.at)} · ${name(check.by)} · ${(check.ms / 1000).toFixed(1)} s`}</small>
   </div>;
 }
 
@@ -208,13 +240,18 @@ function Sessions({ sessions }: { sessions: Session[] }) {
 function PlaceForm({ client, projectId, places, servers, editing, onDone }: { client: UiClient; projectId: string; places: Place[]; servers: Servers | null; editing?: Place; onDone: (places: Places | null, changed?: Place) => void }) {
   const [label, setLabel] = useState(editing?.label ?? '');
   const [destination, setDestination] = useState(editing?.destination ?? '');
+  const [ssh, setSsh] = useState(editing?.via === 'ssh');
+  const [filter, setFilter] = useState('');
   const [folder, setFolder] = useState(editing?.folder ?? '~/');
   const [setup, setSetup] = useState(editing?.setup ?? '');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const [reading, setReading] = useState<{ server: string; name: string } | null>(null);
   const id = useId();
-  const managed = servers?.servers.find(s => s.server.toLowerCase() === destination.trim().toLowerCase());
+  const managed = !ssh && servers?.servers.find(s => s.server.toLowerCase() === destination.trim().toLowerCase());
+  const matches = servers?.servers.filter(s => [s.server, ...s.tags].join(' ').toLowerCase().includes(filter.trim().toLowerCase())) ?? [];
+  const saved = !!editing && editing.via !== 'ssh' && editing.destination === destination;
+  const ready = ssh ? !!destination.trim() : !!managed || saved;
   // The place's id comes from its name, and stays when it is renamed.
   const placeId = editing?.placeId ?? (() => {
     const base = (label.trim() || destination.split(/[@:/]/).filter(Boolean).at(-1) || 'server').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+|-+$/g, '').slice(0, 28) || 'server';
@@ -223,96 +260,145 @@ function PlaceForm({ client, projectId, places, servers, editing, onDone }: { cl
     return candidate;
   })();
   async function save() {
+    if (!ready || busy) return;
     setBusy(true); setProblem('');
     try {
-      const next = await call(client, 'kernel.place.set', { projectId, place: { placeId, label: label.trim() || destination.trim(), destination: destination.trim(), folder: folder.trim(), setup } });
+      const next = await call(client, 'kernel.place.set', { projectId, place: { placeId, via: ssh ? 'ssh' : legacyCli(servers) ? 'serverctl' : 'hoploom', label: label.trim() || destination.trim(), destination: destination.trim(), folder: folder.trim(), setup } });
       onDone(next, next.places.find(p => p.placeId === placeId));
     } catch (error) { setProblem(failure(error)); }
     finally { setBusy(false); }
   }
   return <form className="sv-form" onSubmit={event => { event.preventDefault(); void save(); }}>
     <h3>{editing ? `Edit ${editing.label}` : 'Add a server'}</h3>
-    {servers?.tool.ok && servers.servers.length > 0 && <div className="sv-managed" role="group" aria-label="Your servers in serverctl">
-      <small>Your servers in serverctl</small>
-      {servers.servers.map(s => <button key={s.server} type="button" aria-pressed={managed?.server === s.server} onClick={() => { setDestination(s.server); setReading(null); }}>
-        <strong>{s.server}</strong><span>{[s.system, s.skills.length ? `${s.skills.length} ${s.skills.length === 1 ? 'skill' : 'skills'}` : ''].filter(Boolean).join(' · ')}</span></button>)}
-    </div>}
-    {toolProblem(servers) && <p className="sv-skills-none">{toolProblem(servers)}</p>}
-    <label htmlFor={id + 'd'}>Server<small>{managed ? 'Reached through serverctl, which holds its login.' : 'One of your servers above, or an ssh name: a Host in your ssh config, user@host or ssh://user@host:port. ssh logs in with your own keys and agent; it never asks for a password here.'}</small></label>
-    <input id={id + 'd'} value={destination} onChange={e => setDestination(e.target.value)} placeholder="lab-server or me@lab.example.org" autoComplete="off" spellCheck={false} required />
-    {managed && <SkillList server={managed.server} skills={managed.skills} reading={reading} onRead={setReading} />}
+    <div className="sv-modes" role="group" aria-label="Connection">
+      {[false, true].map(direct => <button key={String(direct)} type="button" aria-pressed={ssh === direct}
+        onClick={() => { if (direct !== ssh) { setSsh(direct); setDestination(''); setReading(null); setFilter(''); setProblem(''); } }}>
+        {direct ? 'SSH' : 'Hoploom'}</button>)}
+    </div>
+    {ssh ? <>
+      <label htmlFor={id + 'd'}>SSH destination<small>Uses your SSH config, keys and agent.</small></label>
+      <input id={id + 'd'} value={destination} onChange={e => setDestination(e.target.value)} placeholder="lab-server or me@lab.example.org" autoComplete="off" spellCheck={false} required />
+    </> : <>
+      <label htmlFor={id + 'd'}>Saved host{destination && <small>Selected · {destination}</small>}</label>
+      <input id={id + 'd'} type="search" value={filter} onChange={e => { setFilter(e.target.value); setDestination(''); setReading(null); }} placeholder="Find a host or tag" autoComplete="off" spellCheck={false} />
+      {!servers ? <p className="nb-empty-line">Reading hosts…</p> : !servers.tool.ok
+        ? <p className="inline-error" role="alert">{toolProblem(servers) ?? 'Hoploom was not found. Install it or choose SSH.'}</p>
+        : !matches.length ? <p className="nb-empty-line">{filter ? 'No matching hosts.' : 'No hosts saved in Hoploom.'}</p>
+        : <div className="sv-managed" role="group" aria-label="Saved hosts">
+          {matches.map(s => <button key={s.server} type="button" aria-pressed={destination === s.server} onClick={() => { setDestination(s.server); setReading(null); }}>
+            <strong>{s.server}</strong><span>{[s.system, ...s.tags].filter(Boolean).join(' · ')}</span>{destination === s.server && <Icon name="check" size={14} />}</button>)}
+        </div>}
+    </>}
+    {managed && managed.skills.length > 0 && <SkillList server={managed.server} skills={managed.skills} reading={reading} onRead={setReading} />}
     {reading && <SkillReader key={reading.server + '/' + reading.name} client={client} projectId={projectId} server={reading.server} name={reading.name} onClose={() => setReading(null)} />}
-    <label htmlFor={id + 'f'}>Folder there<small>Where sessions run and paths start. ~ is your home there.</small></label>
+    <label htmlFor={id + 'f'}>Remote folder<small>Files and new sessions start here. ~ is your home folder.</small></label>
     <input id={id + 'f'} value={folder} onChange={e => setFolder(e.target.value)} placeholder="~/projects/rnaseq" autoComplete="off" spellCheck={false} required />
-    <label htmlFor={id + 'n'}>Name<small>How Rho names it.</small></label>
+    <label htmlFor={id + 'n'}>Display name</label>
     <input id={id + 'n'} value={label} onChange={e => setLabel(e.target.value)} placeholder={destination || 'Lab server'} maxLength={80} />
-    <label htmlFor={id + 's'}>Before a session starts<small>Shell lines run in the folder first, as in your terminal there{managed?.skills.length ? '; the server\'s skills say what it needs' : ''}.</small></label>
+    <label htmlFor={id + 's'}>Session setup<small>Optional shell commands run before each check and new session.</small></label>
     <textarea id={id + 's'} value={setup} onChange={e => setSetup(e.target.value)} rows={2} placeholder={'module load R/4.3\nconda activate rnaseq'} spellCheck={false} />
     {problem && <p className="inline-error" role="alert">{problem}</p>}
     <div className="sv-form-foot">
       <button type="button" className="text-button" onClick={() => onDone(null)}>Cancel</button>
-      <button type="submit" className="primary" disabled={busy || !destination.trim() || !folder.trim()}>{busy ? 'Saving…' : editing ? 'Save and check' : 'Add and check'}</button>
+      <button type="submit" className="primary" disabled={busy || !ready || !folder.trim()}>{busy ? 'Saving…' : editing ? 'Save and check' : 'Add and check'}</button>
     </div>
   </form>;
 }
 
-// A folder of a place as the server lists it now. A file opens from its copy in the project; one
-// not copied yet, or changed on the server since, is copied first.
-function Files({ client, projectId, place, start, focus, copies, onCopied, onPath }: {
-  client: UiClient; projectId: string; place: Place; start: string; focus?: string; copies: Places['copies']; onCopied: (copy: Places['copies'][number]) => void; onPath?: (path: string) => void;
+// Shared by the host's Files view and standalone Servers. Listing never runs setup or copies data.
+// Treat a new source as a new browser even when it has the same place id.
+export function ServerFiles(props: {
+  client: UiClient; projectId: string; place: Place; start: string; focus?: string; copies: Places['copies'];
+  onCopied: (copy: Places['copies'][number]) => void; onPath?: (path: string) => void;
+  onFolder?: (path: string) => void; pathAction?: (path: string) => ReactNode;
+  canCopy?: boolean; dirty?: ReadonlySet<string>; activePath?: string | null;
 }) {
+  const { place, projectId, start } = props;
+  return <Folder key={JSON.stringify([projectId, place.placeId, place.destination, place.folder, place.via, start])} {...props} />;
+}
+
+function Folder({ client, projectId, place, start, focus, copies, onCopied, onPath, onFolder, pathAction, canCopy = true, dirty, activePath }: Parameters<typeof ServerFiles>[0]) {
   const [path, setPath] = useState(start);
   const [listing, setListing] = useState<Listing | null>(null);
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState(true);
   const [problem, setProblem] = useState('');
+  const [query, setQuery] = useState('');
   const [copying, setCopying] = useState('');
-  const [copyProblem, setCopyProblem] = useState<{ path: string; text: string } | null>(null);
   const [round, setRound] = useState(0);
-  useEffect(() => setPath(start), [start]);
+  const [copyProblem, setCopyProblem] = useState('');
+  const focused = useRef<HTMLButtonElement>(null);
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     let live = true;
     setReading(true); setProblem('');
-    call(client, 'kernel.place.list', { projectId, placeId: place.placeId, path }).then(value => { if (live) setListing(value); }, error => { if (live) { setProblem(failure(error)); setListing(null); } }).finally(() => { if (live) setReading(false); });
+    call(client, 'kernel.place.list', { projectId, placeId: place.placeId, path }, AbortSignal.timeout(35000))
+      .then(value => { if (live) setListing(value); }, error => { if (live) setProblem(failure(error)); })
+      .finally(() => { if (live) setReading(false); });
     return () => { live = false; };
   }, [client, projectId, place.placeId, path, round]);
-  useEffect(() => { if (focus && listing) document.querySelector(`[data-remote="${CSS.escape(focus)}"]`)?.scrollIntoView({ block: 'nearest' }); }, [focus, listing]);
+  useEffect(() => { focused.current?.scrollIntoView({ block: 'nearest' }); }, [focus, listing]);
+  const go = (folder: string) => {
+    setQuery(''); setCopyProblem('');
+    if (folder === path) { setRound(n => n + 1); return; }
+    setListing(null); setPath(folder); onFolder?.(folder);
+  };
   const parts = path ? path.split('/') : [];
-  const full = (entry: string) => (path ? path + '/' : '') + entry;
-  async function open(file: string, fresh: boolean) {
-    const copy = copies.find(c => c.path === file);
-    if (copy && !fresh) { onPath?.(copy.to); return; }
-    setCopying(file); setCopyProblem(null);
-    try { const { copy } = await call(client, 'kernel.place.copy', { projectId, placeId: place.placeId, path: file }); onCopied(copy); onPath?.(copy.to); }
-    catch (error) { setCopyProblem({ path: file, text: failure(error) }); }
-    finally { setCopying(''); }
+  async function copyFile(file: string) {
+    setCopying(file); setCopyProblem('');
+    try {
+      const { copy } = await call(client, 'kernel.place.copy', { projectId, placeId: place.placeId, path: file }, AbortSignal.timeout(605000));
+      if (mounted.current) { onCopied(copy); onPath?.(copy.to); }
+    } catch (error) { if (mounted.current) setCopyProblem(failure(error)); }
+    finally { if (mounted.current) setCopying(''); }
   }
+  const words = query.trim().toLocaleLowerCase();
+  const entries = listing?.entries.filter(e => e.name.toLocaleLowerCase().includes(words)) ?? [];
+  const known = new Map(copies.filter(c => c.placeId === place.placeId).map(c => [c.path, c]));
+  const root = place.check?.folder ?? place.folder;
   return <section className="sv-files" aria-label={`Files on ${place.label}`}>
     <header>
-      <h3>Files on {place.label}</h3>
-      <button className="text-button" disabled={reading} title="List the folder again" onClick={() => setRound(r => r + 1)}><Icon name="refresh" size={13} />{reading ? 'Listing…' : 'Refresh'}</button>
+      <label className="sv-search"><Icon name="search" size={14} />
+        <input type="search" placeholder="Filter this folder" aria-label="Filter remote folder" spellCheck={false} value={query} onChange={e => setQuery(e.target.value)} />
+      </label>
+      <button className="text-button" disabled={reading} aria-label="Refresh remote folder" title="Refresh remote folder" onClick={() => setRound(n => n + 1)}><Icon name="refresh" size={15} /></button>
     </header>
-    <nav className="sv-crumbs" aria-label="Folder">
-      <button onClick={() => setPath('')}>{listing && !path ? listing.folder : place.folder}</button>
-      {parts.map((part, i) => <span key={i}>/<button onClick={() => setPath(parts.slice(0, i + 1).join('/'))}>{part}</button></span>)}
+    <nav className="sv-crumbs" aria-label="Remote folder">
+      <button title={root} disabled={!!copying} onClick={() => go('')}><Icon name="server" size={13} />{root.split('/').filter(Boolean).at(-1) || '/'}</button>
+      {parts.map((part, i) => <span key={i}>/<button disabled={!!copying} onClick={() => go(parts.slice(0, i + 1).join('/'))}>{part}</button></span>)}
+      {pathAction?.(listing?.folder ?? [root, path].filter(Boolean).join('/'))}
     </nav>
-    {problem && <p className="inline-error" role="alert">{problem}</p>}
-    {listing && !problem && (!listing.entries.length ? <p className="nb-empty-line">This folder is empty.</p>
-      : <ul className="sv-entries">{listing.entries.map(entry => {
-        const file = full(entry.name), copy = copies.find(c => c.path === file);
+    {reading && <p className="sv-message" role="status">Reading {place.label}…</p>}
+    {problem && <p className="inline-error" role="alert">{problem} <button className="text-button" onClick={() => setRound(n => n + 1)}>Try again</button></p>}
+    {copyProblem && <p className="inline-error" role="alert">{copyProblem}</p>}
+    {listing && !problem && <ul className="sv-entries" aria-label={`Contents of ${listing.folder}`}>
+      {!entries.length && <li className="sv-message">{words ? 'No matching names.' : 'This folder is empty.'}</li>}
+      {entries.map(entry => {
+        const file = path ? path + '/' + entry.name : entry.name;
+        const copy = known.get(file), folder = entry.kind === 'folder' || entry.kind === 'link';
         const changed = copy && (copy.bytes !== entry.bytes || copy.modifiedAt !== entry.modifiedAt);
-        return <li key={entry.name} data-remote={entry.name} className={entry.name === focus && path === start ? 'focus' : ''}>
-          {entry.kind === 'folder' || entry.kind === 'link'
-            ? <button className="sv-entry" onClick={() => setPath(file)}><Icon name={entry.kind === 'link' ? 'link' : 'folder'} size={14} /><span>{entry.name}</span></button>
-            : <button className="sv-entry" disabled={entry.kind !== 'file' || copying === file} title={copy ? `Open the copy in ${copy.to}` : 'Copy it into the project and open it'} onClick={() => void open(file, false)}><Icon name="file" size={14} /><span>{entry.name}</span></button>}
-          <small>{entry.kind === 'file' ? size(entry.bytes) : ''}</small>
-          <small>{entry.modifiedAt ? day(entry.modifiedAt) : ''}</small>
-          {entry.kind === 'file' && <span className="sv-copy">
-            {copying === file ? 'Copying…' : copy ? <>{changed ? <button className="text-button" title={`Copied ${day(copy.copiedAt)}; the file on ${place.label} has changed since`} onClick={() => void open(file, true)}>Changed · copy again</button> : <span title={copy.to}>Copied</span>}</> : null}
-          </span>}
-          {copyProblem?.path === file && <p className="inline-error" role="alert">{copyProblem.text}</p>}
+        const selected = (focus === entry.name && path === start) || (copy && activePath === copy.to);
+        const blocked = copy && dirty?.has(copy.to);
+        const description = folder ? 'Open folder' : copy ? 'Open local copy' : 'Copy to project and open';
+        return <li key={file} className={selected ? 'focus' : ''}>
+          <button ref={focus === entry.name ? focused : undefined} className="sv-entry" data-kind={entry.kind} title={`${description} · ${file}`}
+            disabled={!!copying || (!folder && (entry.kind !== 'file' || (!copy && !canCopy)))}
+            onClick={() => folder ? go(file) : copy ? onPath?.(copy.to) : void copyFile(file)}>
+            <Icon name={folder ? (entry.kind === 'link' ? 'link' : 'folder') : /\.(csv|tsv|parquet|xlsx?)$/i.test(file) ? 'table' : /\.(r|py|js|sh)$/i.test(file) ? 'code' : 'file'} size={15} />
+            <FileName name={entry.name} />
+          </button>
+          {copying === file ? <small role="status">Copying…</small> : copy
+            ? <button className={'sv-copy' + (changed ? ' changed' : '')} disabled={!canCopy || !!copying || blocked}
+              title={blocked ? 'Save or discard your unsaved changes first' : `Update local copy · ${copy.to} · copied ${day(copy.copiedAt)}`}
+              aria-label={`Update local copy of ${entry.name}`} onClick={() => void copyFile(file)}>
+              {blocked ? 'Unsaved' : changed ? 'Changed' : 'Copied'}<Icon name="refresh" size={12} /></button>
+            : <small className="sv-size">{entry.kind === 'file' ? size(entry.bytes) : ''}</small>}
+          <small className="sv-date">{entry.modifiedAt ? day(entry.modifiedAt) : ''}</small>
+          {pathAction?.(file)}
         </li>;
-      })}</ul>)}
-    {listing && (listing.omitted > 0 || listing.cut) && <p className="nb-note">{listing.omitted > 0 ? `${listing.omitted} more entries are not listed.` : 'The listing was cut at its size limit.'}</p>}
-    <p className="nb-note">Opening a file copies it into the project under <code>remote/{place.placeId}/</code>; the file on the server is not changed.</p>
+      })}
+      {(listing.omitted > 0 || listing.cut) && <li className="sv-message">{listing.omitted > 0 ? `${listing.omitted} more entries are not listed.` : 'The listing reached its size limit.'}</li>}
+    </ul>}
+    <p className="sv-message sv-foot">{canCopy ? <>Files open as local copies in <code>remote/{place.placeId}/</code>. Edits stay local.</> : 'You can browse this folder and open existing copies.'}</p>
   </section>;
 }

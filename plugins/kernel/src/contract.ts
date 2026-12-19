@@ -31,11 +31,11 @@ export const placeIdPattern = '^(?!local$)[a-z][a-z0-9-]{0,31}$';
 export const destinationPattern = '^[A-Za-z0-9_.%+@:\\[\\]/][A-Za-z0-9_.%+@:\\[\\]/-]{0,254}$';
 // The folder on the server: an absolute path, or one in the account's home (~/...).
 export const folderPattern = '^(~|~/[^\\n\\u0000]*|/[^\\n\\u0000]*)$';
-// A server's name in serverctl, spelled as serverctl allows its aliases.
+// A server's name in Hoploom, spelled as Hoploom allows its aliases.
 export const serverPattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$';
 // How a place's server is reached: with ssh, as the person's ssh setup reaches it, or through
-// serverctl, which holds the login of a server the person manages with it.
-export const vias = ['ssh', 'serverctl'] as const;
+// Hoploom, which holds the login of a server the person manages with it.
+export const vias = ['ssh', 'hoploom', 'serverctl'] as const;
 
 // Where sessions run: this machine ("local") or a named place, a folder on a server reached as the
 // person reaches it.
@@ -49,16 +49,16 @@ export const placeCheckSchema = obj({
   r: maybe({ type: 'string' }), jsonlite: maybe({ type: 'boolean' }), python: maybe({ type: 'string' }), matplotlib: maybe({ type: 'boolean' }), problem: maybe({ type: 'string' }),
 });
 // setup: shell lines run in the folder before a session starts there (module load, conda activate).
-// via serverctl: destination is the server's name there. A place named without via is reached
-// through serverctl when serverctl manages a server of that name, and with ssh otherwise.
+// via Hoploom: destination is the server's name there. A place named without via is reached
+// through Hoploom when Hoploom manages a server of that name, and with ssh otherwise.
 export const placeSchema = obj({ placeId, label: text, via: { enum: [...vias] }, destination, folder, setup: { type: 'string', maxLength: 4096 }, by: text, at: time, check: maybe(placeCheckSchema) });
 export const placeInput = obj({ placeId, label: { type: 'string', maxLength: 80 }, via: { enum: [...vias] }, destination, folder, setup: { type: 'string', maxLength: 4096 } }, ['placeId', 'destination', 'folder']);
 // A file copied from a place into the project, with the size, time and digest it had there.
 export const copySchema = obj({ placeId, path: text, to: text, bytes: { type: 'integer', minimum: 0 }, modifiedAt: maybe(time), sha256: { type: 'string', pattern: '^[a-f0-9]{64}$' }, copiedAt: time, by: text });
 export const placesSchema = obj({ places: { type: 'array', items: placeSchema }, use: obj({ r: placeRef, python: placeRef }), copies: { type: 'array', items: copySchema } });
-// The servers the person manages with serverctl, as its registry has them, and the skills bound
+// The servers the person manages with Hoploom, as its registry has them, and the skills bound
 // to each: what working on that server takes, written for whoever works there. status is
-// serverctl's (ready, missing, invalid, name_mismatch); problem says why one is not ready.
+// Hoploom's (ready, missing, invalid, name_mismatch); problem says why one is not ready.
 // A server Skill can change under its server owner, so Rho observes it as mutable and exposes
 // the server alias as owner. The list and read routes stay explicit instead of looking like an
 // application or project Skill.
@@ -68,7 +68,7 @@ const serverSkillIdentity = {
 };
 export const serverSkillSchema = obj({ ...serverSkillIdentity, name: text, description: { type: 'string' }, path: text, status: text, problem: maybe({ type: 'string' }) });
 export const serversSchema = obj({
-  tool: obj({ program: text, ok: { type: 'boolean' }, problem: maybe({ type: 'string' }) }),
+  tool: obj({ program: text, version: text, ok: { type: 'boolean' }, problem: maybe({ type: 'string' }) }, ['program', 'ok', 'problem']),
   servers: { type: 'array', items: obj({ server, system: maybe({ type: 'string' }), tags: { type: 'array', items: { type: 'string' } }, skills: { type: 'array', items: serverSkillSchema } }) },
   readAt: time,
 });
@@ -85,7 +85,7 @@ export const restoredFromSchema = obj({
 
 export const checkpointSchema = obj({
   forkedFrom: obj({ notebook: maybe(notebookId), checkpointId }, ['notebook']),
-  via: { enum: ['ssh', 'serverctl'] },
+  via: { enum: [...vias] },
   checkpointId, sessionId, language, notebook: notebookId, place: maybe(sessionPlaceSchema),
   createdAt: time, by: text, purpose: maybe({ type: 'string' }), changeId: maybe(changeId),
   autoRestore: { type: 'boolean' }, afterCellId: maybe(cellId), afterCellNumber: { type: 'integer', minimum: 0 },
