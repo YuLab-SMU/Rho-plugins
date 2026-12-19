@@ -22,13 +22,16 @@ answers <- if (nzchar(pipe_name)) file(pipe_name, open = "wb") else
   tryCatch(suppressWarnings(file("/dev/fd/3", open = "w", raw = TRUE)),
     error = function(e) pipe("trap '' INT; exec cat >&3", open = "w"))
 emit <- function(x) { writeLines(jsonlite::toJSON(x, auto_unbox = TRUE, null = "null", digits = NA, force = TRUE), answers); flush(answers) }
+# srun forwards complete lines. Terminating the mark flushes a partial print
+# without adding a visible newline to the person's console.
+mark_end <- if (Sys.getenv("RHO_SLURM_STEP") == "1") "\n" else "\036"
 marks <- 0L
 .rho_in_say <- FALSE
 # An answer about the running cell, after a mark that follows everything printed before it.
 say <- function(x) {
   .rho_in_say <<- TRUE; on.exit(.rho_in_say <<- FALSE, add = TRUE)
   marks <<- marks + 1L
-  cat("\036RHO:", marks, "\036", sep = ""); flush(stdout())
+  cat("\036RHO:", marks, mark_end, sep = ""); flush(stdout())
   x$seq <- marks; emit(x)
 }
 input <- file("stdin"); open(input, "r")

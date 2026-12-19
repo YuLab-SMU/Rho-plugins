@@ -15,6 +15,9 @@ type Servers = KernelOutputs['kernel.servers'];
 type Skill = Servers['servers'][number]['skills'][number];
 type Place = Places['places'][number];
 type Check = NonNullable<Place['check']>;
+export function slurmSummary(r: NonNullable<Place['slurm']>) {
+  return [r.partition, r.cpus + (r.cpus === 1 ? ' CPU' : ' CPUs'), r.memoryMiB % 1024 ? r.memoryMiB + ' MiB' : r.memoryMiB / 1024 + ' GiB', r.minutes + ' min'].join(' · ');
+}
 type Listing = KernelOutputs['kernel.place.list'];
 type Language = Session['language'];
 const failure = (error: unknown) => error instanceof Error ? error.message : 'The server could not be reached.';
@@ -67,13 +70,16 @@ export function PlaceChip({ client, projectId, language, session, places, onChan
   if (!places || !places.places.length) return null;
   const live = session && session.state !== 'ended' ? session : undefined, chosen = places.use[language];
   const label = (id: string) => id === 'local' ? 'This machine' : places.places.find(p => p.placeId === id)?.label ?? id;
-  const shown = live ? (live.place ? live.place.label : 'This machine') : label(chosen);
+  const target = places.places.find(p => p.placeId === (live ? live.place?.placeId : chosen));
+  const route = live?.place?.slurm ? live.host ?? 'Slurm' : target?.slurm ? (live ? 'Blocked' : 'Slurm') : '';
+  const shown = (live ? (live.place ? live.place.label : 'This machine') : label(chosen)) + (route ? ' · ' + route : '');
   const choose = (id: string) => call(client, 'kernel.place.set', { projectId, use: { [language]: id } }).then(onChanged, error => setProblem(failure(error)));
   return <details className="sv-chip">
     <summary title={`Where ${languageName[language]} runs`}><Icon name={(live ? live.place : chosen !== 'local') ? 'server' : 'monitor'} size={11} stroke={2} />{shown}<Icon name="updown" size={10} stroke={2.2} /></summary>
     <div className="sv-chip-menu" role="group" aria-label={`Where ${languageName[language]} runs`}>
       {['local', ...places.places.map(p => p.placeId)].map(id => <button key={id} type="button" aria-pressed={chosen === id} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); void choose(id); }}>
         <Icon name={id === 'local' ? 'monitor' : 'server'} size={14} /><span>{label(id)}</span>{chosen === id && <Icon name="check" size={13} />}</button>)}
+      {target?.slurm && <p>New sessions · {slurmSummary(target.slurm)}</p>}
       {live && (live.place?.placeId ?? 'local') !== chosen && <p>The live {languageName[language]} session stays {live.place ? 'on ' + live.place.label : 'on this machine'} until it is stopped; the next one starts on {label(chosen)}.</p>}
       {problem && <p className="inline-error">{problem}</p>}
     </div>
@@ -160,6 +166,8 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
                 </button>
               </div>
               <p className="sv-where"><code>{place.destination}</code><span>{place.check?.folder ?? place.folder}</span></p>
+              {place.slurm ? <p className="sv-slurm"><strong>Slurm</strong> {slurmSummary(place.slurm)}</p> :
+                place.check?.hasSlurm && <p className="nb-no-job">Slurm detected. Edit this server to choose compute resources.</p>}
               <CheckLine check={place.check} busy={busy} name={name} skills={!!managed?.skills.length} />
               {place.via !== 'ssh' && servers && (managed ? managed.skills.length > 0 && <SkillList server={managed.server} skills={managed.skills} reading={reading} onRead={setReading} />
                 : <p className="sv-skills-none">{toolProblem(servers) ?? `Hoploom cannot find ${place.destination}. Refresh saved hosts or edit the connection.`}</p>)}
@@ -220,7 +228,7 @@ function CheckLine({ check, busy, name, skills }: { check: Check | null; busy: b
   if (!check) return <p className="sv-check">Not checked yet.</p>;
   const missing = [check.r && check.jsonlite === false && 'jsonlite for R', check.python && check.matplotlib === false && 'matplotlib for figures in Python'].filter(Boolean);
   return <div className={'sv-check' + (check.ok ? ' passed' : ' problem')}>
-    {check.ok ? <p>{[check.system, check.r?.replace(/^R version (\S+).*$/, 'R $1') ?? 'no R', check.python ?? 'no Python'].filter(Boolean).join(' · ')}{check.host && <span className="sv-host"> · {check.host}</span>}</p> : <p>{check.problem}</p>}
+    {check.ok ? <p>{[check.system, check.r?.replace(/^R version (\S+).*$/, 'R $1') ?? 'no R', check.python ?? 'no Python'].filter(Boolean).join(' · ')}{check.host && <span className="sv-host"> · {check.hasSlurm && 'login '}{check.host}</span>}</p> : <p>{check.problem}</p>}
     {missing.length > 0 && <p className="sv-missing">Not installed there: {missing.join(', ')}.</p>}
     {check.ok && skills && (!check.r || missing.length > 0) && <p className="sv-missing">The server's skills may say how to set up {check.r ? 'what is missing' : 'R'} there; setup lines run before each session.</p>}
     <small>{busy ? 'Checking again…' : `Checked ${day(check.at)} · ${name(check.by)} · ${(check.ms / 1000).toFixed(1)} s`}</small>
@@ -244,6 +252,11 @@ function PlaceForm({ client, projectId, places, servers, editing, onDone }: { cl
   const [filter, setFilter] = useState('');
   const [folder, setFolder] = useState(editing?.folder ?? '~/');
   const [setup, setSetup] = useState(editing?.setup ?? '');
+  const [scheduled, setScheduled] = useState(!!(editing?.slurm || editing?.check?.hasSlurm));
+  const [partition, setPartition] = useState(editing?.slurm?.partition ?? '');
+  const [cpus, setCpus] = useState(String(editing?.slurm?.cpus ?? 1));
+  const [memory, setMemory] = useState(String(editing?.slurm?.memoryMiB ?? 2048));
+  const [minutes, setMinutes] = useState(String(editing?.slurm?.minutes ?? 30));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const [reading, setReading] = useState<{ server: string; name: string } | null>(null);
@@ -263,7 +276,8 @@ function PlaceForm({ client, projectId, places, servers, editing, onDone }: { cl
     if (!ready || busy) return;
     setBusy(true); setProblem('');
     try {
-      const next = await call(client, 'kernel.place.set', { projectId, place: { placeId, via: ssh ? 'ssh' : legacyCli(servers) ? 'serverctl' : 'hoploom', label: label.trim() || destination.trim(), destination: destination.trim(), folder: folder.trim(), setup } });
+      const next = await call(client, 'kernel.place.set', { projectId, place: { placeId, via: ssh ? 'ssh' : legacyCli(servers) ? 'serverctl' : 'hoploom', label: label.trim() || destination.trim(), destination: destination.trim(), folder: folder.trim(), setup,
+        ...(scheduled ? { slurm: { partition: partition.trim(), cpus: Number(cpus), memoryMiB: Number(memory), minutes: Number(minutes) } } : editing?.slurm ? { slurm: null } : {}) } });
       onDone(next, next.places.find(p => p.placeId === placeId));
     } catch (error) { setProblem(failure(error)); }
     finally { setBusy(false); }
@@ -295,7 +309,21 @@ function PlaceForm({ client, projectId, places, servers, editing, onDone }: { cl
     <input id={id + 'f'} value={folder} onChange={e => setFolder(e.target.value)} placeholder="~/projects/rnaseq" autoComplete="off" spellCheck={false} required />
     <label htmlFor={id + 'n'}>Display name</label>
     <input id={id + 'n'} value={label} onChange={e => setLabel(e.target.value)} placeholder={destination || 'Lab server'} maxLength={80} />
-    <label htmlFor={id + 's'}>Session setup<small>Optional shell commands run before each check and new session.</small></label>
+    <label htmlFor={id + 'route'}>New R and Python sessions</label>
+    <select id={id + 'route'} value={scheduled ? 'slurm' : 'direct'} onChange={e => setScheduled(e.target.value === 'slurm')}>
+      <option value="direct" disabled={editing?.check?.hasSlurm && editing.destination === destination}>Direct connection</option>
+      <option value="slurm">Slurm compute node</option>
+    </select>
+    {scheduled && <>
+      <label htmlFor={id + 'partition'}>Partition<small>Each session requests one node. If Slurm cannot allocate it, the session stays stopped.</small></label>
+      <input id={id + 'partition'} value={partition} onChange={e => setPartition(e.target.value)} required maxLength={63} pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]*" />
+      <div className="sv-limits">
+        <label>CPUs<input type="number" required min={1} max={1024} value={cpus} onChange={e => setCpus(e.target.value)} /></label>
+        <label>RAM (MiB)<input type="number" required min={1} max={16777216} value={memory} onChange={e => setMemory(e.target.value)} /></label>
+        <label>Time (min)<input type="number" required min={1} max={525600} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
+      </div>
+    </>}
+    <label htmlFor={id + 's'}>Session setup<small>{scheduled ? 'Runs on the allocated node. Check only inspects the login host.' : 'Optional shell commands run before each check and new session.'}</small></label>
     <textarea id={id + 's'} value={setup} onChange={e => setSetup(e.target.value)} rows={2} placeholder={'module load R/4.3\nconda activate rnaseq'} spellCheck={false} />
     {problem && <p className="inline-error" role="alert">{problem}</p>}
     <div className="sv-form-foot">

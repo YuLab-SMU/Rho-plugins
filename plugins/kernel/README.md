@@ -174,7 +174,7 @@ the Notebook lists the end first.
 
 A session can run on a server. A place names the server, a folder there (absolute
 or `~/…`) and setup lines run in that folder before a session starts (`module load R`,
-`conda activate env`). Setup lines that make the folder (`mkdir -p`) run in the home folder
+`conda activate env`). For a direct connection, setup lines that make the folder (`mkdir -p`) run in the home folder
 while it is not there yet; a check runs them too and reports the folder they leave. For a saved
 [Hoploom](https://github.com/xiayh0107/hoploom) host, use `via: hoploom` and its alias.
 Rho calls `hoploom exec` with the host's saved settings. With no explicit program it
@@ -239,9 +239,28 @@ multiple hard links and setuid or setgid files. Uncoordinated external writers
 can still race the final check. The replacement does not promise to retain
 extended attributes or custom ACLs.
 
+For Slurm, set `place.slurm` with a partition name, `cpus`, `memoryMiB` and
+`minutes`. Each new R or Python session requests a single task on one node
+through `srun`. The login host runs the relay. The job excludes that host.
+The compute step checks its job ID, name, owner, state, partition and node
+against `scontrol` before setup or restore. Python 3, a shared home cache and
+an existing shared working directory are required. The job must name the
+worker by its short hostname. A start waits up to 30 seconds for resources
+within `remoteStartTimeoutMs` (90 seconds by default). An unsuccessful start
+leaves queued cells unrun. Slurm enforces the requested time even while idle.
+
+When both `srun` and `scontrol` are present, Check probes login tools without
+running setup. A new direct launch is refused. After Slurm is enabled, a
+pre-existing direct session retains its values but refuses new cells. The
+person can stop or restart it. Reattachment retains the job and compute PID.
+Interrupt targets the original named job with SIGINT. Stop closes the input
+first so an idle runner can exit normally.
+
 The Sessions view names the host the runner reported. A host can offer
-`kernel.session.resources` for a connected remote session. The probe uses
-Python 3 on the same Linux host and checks the process owner and identity
+`kernel.session.resources` for a connected remote session. For scheduled jobs
+the relay checks the scheduler record against the job ID, user, session name
+and compute node. It omits process samples because the PID belongs to the
+worker. For direct sessions the probe uses Python 3 on the same Linux host and checks the process owner and identity
 against the running supervisor's lease and parent PID, or a direct runner's
 session marker. It starts no kernel, runs no setup or cell and requests no
 allocation. An alias that connects to a different machine cannot verify the

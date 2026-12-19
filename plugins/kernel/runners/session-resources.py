@@ -69,7 +69,7 @@ def fields(line):
     return dict(pair.split('=', 1) for pair in (line or '').split() if '=' in pair)
 
 
-def scheduler(host, job, pid):
+def scheduler(host, job, pid, session=None):
     short = host.split('.')[0]
     if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]*', short):
         return {'slurm': 'unknown'}
@@ -100,6 +100,8 @@ def scheduler(host, job, pid):
     detail = fields(command('scontrol', '-o', 'show', 'job', job))
     if detail.get('JobId') != job or not detail.get('UserId', '').endswith('(%d)' % os.getuid()):
         return result
+    if session and (detail.get('JobName') != 'rho-' + session or detail.get('NodeList') != short):
+        raise ValueError()
     result['slurm'] = 'job'
     for src, key in [('JobState', 'jobState'), ('Partition', 'partition'), ('NodeList', 'nodes'),
                      ('ReqTRES', 'requested'), ('AllocTRES', 'allocated'), ('RunTime', 'elapsed'),
@@ -131,9 +133,17 @@ def scheduler(host, job, pid):
 
 if __name__ == '__main__':
     try:
-        session, pid, host, mode = sys.argv[1:]
-        usage, job = inspect_process(session, int(pid), host, mode)
-        usage.update(scheduler(host, job, int(pid)))
+        session, pid, host, mode = sys.argv[1:5]
+        if mode == 'slurm':
+            # This PID lives on a different machine. Never sample an unrelated
+            # process with the same number on the login host.
+            job = sys.argv[5]
+            if not re.fullmatch(r's-[a-f0-9]{16}', session) or not re.fullmatch(r'[0-9]{1,12}', job):
+                raise ValueError()
+            usage = scheduler(host, job, None, session)
+        else:
+            usage, job = inspect_process(session, int(pid), host, mode)
+            usage.update(scheduler(host, job, int(pid)))
         print('RHO_RESOURCES ' + json.dumps(usage))
     except (OSError, KeyError, IndexError, ValueError, TypeError):
         sys.exit(3)

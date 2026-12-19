@@ -42,13 +42,13 @@ export function SessionResources({ client, projectId, sessionId }: { client: UiC
     </header>
     {problem && <p className="nb-resource-error" role="alert">{problem}</p>}
     {sample && <>
-      <div className="nb-resource-usage" aria-label="Runner process usage">
+      {sample.rssBytes !== undefined && <div className="nb-resource-usage" aria-label="Runner process usage">
         <span title="Process CPU over a short sample. One fully used core is 100%."><small>CPU</small>{sample.cpuPercent}%</span>
         <span title="Resident memory of the runner process"><small>RSS</small>{mib(sample.rssBytes / 1048576)}</span>
         <span title="CPU time used by the runner since launch"><small>CPU time</small>{sample.cpuSeconds} s</span>
-      </div>
+      </div>}
       <dl className="nb-proc-facts">
-        <div><dt>Runner</dt><dd>{sample.threads} {sample.threads === 1 ? 'thread' : 'threads'} <small>· {sample.via === 'ssh' ? 'SSH' : 'Hoploom'}</small></dd></div>
+        {sample.threads !== undefined && <div><dt>Runner</dt><dd>{sample.threads} {sample.threads === 1 ? 'thread' : 'threads'} <small>· {sample.via === 'ssh' ? 'SSH' : 'Hoploom'}</small></dd></div>}
         <div><dt>Slurm</dt><dd>
           {sample.slurm === 'unknown' ? 'Scheduler status unavailable'
             : sample.slurm === 'not-detected' ? <strong className="nb-no-job">No Slurm allocation detected</strong>

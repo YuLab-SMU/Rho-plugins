@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { endedHow, languageName, languages, latestCheckpoints, latestSessions, useAuthors, useKernel, type Cell, type NotebookNames, type Session } from './ui-notebook.js';
 import { showNotebook, useShownNotebook } from './ui-notebook-target.js';
 import { notebookName } from './ui-notebook-pick.js';
-import { PlaceChip, usePlaces } from './ui-servers.js';
+import { slurmSummary, PlaceChip, usePlaces } from './ui-servers.js';
 import { SessionResources } from './ui-session-resources.js';
 import { bytesText } from './ui-variables.js';
 import { call, clock, durationText, environmentOf, type UiClient, type UiSnapshot } from './ui-base.js';
@@ -45,9 +45,10 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
   }
   async function stop(session: Session, restart = false) {
     const name = languageName[session.language] + ' session' + of(session.notebook ?? null);
+    const request = places?.places.find(p => p.placeId === session.place?.placeId)?.slurm;
     const saves = !restart && session.state === 'idle' && (session.variables.length + session.variablesOmitted) > 0;
     const prompt = restart
-      ? `Restart the ${name} clean? Its current values are cleared, and a fresh ${languageName[session.language]} session starts.`
+      ? `Restart the ${name} clean? Its current values are cleared, and a fresh ${languageName[session.language]} session starts${request ? ' on Slurm (' + slurmSummary(request) + ')' : ''}.`
       : saves
         ? `Stop the ${name}? Serializable values within the checkpoint limit will be saved and restored next time.`
         : `Stop the ${name}${session.place ? ' on ' + session.place.label : ''}? The values defined in it are gone; the next ${languageName[session.language]} cell there starts a new session.`;
@@ -104,6 +105,8 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
   };
   const card = (language: Language, book: string | null) => {
     const session = latest.get(book)?.[language], active = live(session);
+    const target = places?.places.find(p => p.placeId === (active ? active.place?.placeId : places.use[language]));
+    const blocked = active?.place && !active.place.slurm && (target?.slurm || target?.check?.hasSlurm);
     const ckpt = checkpoints.get(book)?.[language];
     const mine = active ? cells.filter(c => c.sessionId === active.sessionId) : [];
     const running = mine.find(c => c.state === 'running'), waiting = mine.filter(c => c.state === 'queued').length;
@@ -120,7 +123,7 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
         <span className="nb-proc-actions">
           {running && <button className="secondary" disabled={asking === 'interrupt:' + running.cellId} onClick={() => void interrupt(running)}>Interrupt</button>}
           {canSave && <button className="text-button" disabled={!!asking} title="Save a checkpoint of this session's serializable values" onClick={() => void saveCheckpoint(active!)}>{asking === 'save:' + active!.sessionId ? 'Saving…' : 'Save'}</button>}
-          {active && <button className="text-button" disabled={!!asking} title={`End the ${languageName[language]} session and start a clean one`} onClick={() => void stop(active, true)}>{asking === 'restart:' + active.sessionId ? 'Restarting…' : 'Restart'}</button>}
+          {active && <button className="text-button" disabled={!!asking} title={`End the ${languageName[language]} session and start a clean one`} onClick={() => void stop(active, true)}>{asking === 'restart:' + active.sessionId ? 'Restarting…' : blocked && target?.slurm ? 'Restart on Slurm' : 'Restart'}</button>}
           {onFork && (canSave || (!active && ckpt)) && <button className="text-button" disabled={!!asking} title="Copy saved values into a new notebook at the same place. Cell history stays here." onClick={() => void fork(language, book, active ? undefined : ckpt?.checkpointId)}>{asking === 'fork:' + language + ':' + book ? 'Forking…' : 'Fork'}</button>}
           {active && <button className="text-button nb-proc-stop" disabled={!!asking} title={canSave ? `Stop the ${languageName[language]} session and keep a checkpoint of its values` : `End the ${languageName[language]} session`} onClick={() => void stop(active)}>{asking === 'stop:' + active.sessionId ? 'Stopping…' : 'Stop'}</button>}
           {!active && ckpt && <>
@@ -131,10 +134,14 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
           {!active && !ckpt && startButton(language, book, 'Start')}
         </span>
       </header>
+      {!active && session?.ending === 'not-started' && session.problem && <p className="nb-login-block" role="alert">{session.problem}</p>}
+      {blocked && <p className="nb-login-block" role="status">Login host · New cells blocked. {target?.slurm ? canSave ? 'Stop to save eligible values, or restart clean on Slurm.' : 'Restart on Slurm to run code on a compute node.' : 'Choose a partition in Servers → Edit, then restart.'}</p>}
+      {target?.slurm && (!active || blocked) && <p className="sv-slurm"><strong>Next session</strong> {slurmSummary(target.slurm)}</p>}
       {active ? <>
         <dl className="nb-proc-facts">
           <div><dt>Runs</dt><dd>{active.place ? <>on {active.place.label} <small>in {active.place.folder}</small></> : <>on this machine{active.host ? <small> {active.host}</small> : null}</>}{where}</dd></div>
-          {active.place && <div><dt>Run host</dt><dd><strong>{active.host || 'Not reported yet'}</strong> <small>via {active.place.destination}</small></dd></div>}
+          {active.place && <div><dt>Run host</dt><dd><strong>{active.host || 'Not reported yet'}</strong> <small>via {active.loginHost ?? active.place.destination}</small></dd></div>}
+          {active.place?.slurm && <div><dt>Slurm</dt><dd>{active.jobId ? 'Job ' + active.jobId : 'Requesting allocation…'}<br /><small>{slurmSummary(active.place.slurm)}</small></dd></div>}
           {active.program && <div><dt>Program</dt><dd><code>{active.program}</code>{environmentOf(active) && <small> · the project's {environmentOf(active)}</small>}</dd></div>}
           <div><dt>Process</dt><dd>{active.pid ? <code>{active.pid}</code> : 'not reported yet'}</dd></div>
           <div><dt>Started</dt><dd>by {by(active.startedBy)} at {clock(Date.parse(active.startedAt))} <small>· {durationText(Math.max(now, Date.now()) - Date.parse(active.startedAt))} ago</small></dd></div>

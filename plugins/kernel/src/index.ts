@@ -67,7 +67,7 @@ export interface SessionRecord {
   variables: Variable[]; variablesOmitted: number; variablesAt: string | null; cells: number;
   // Where it ran, as the place was named when it started (null: this machine), and the machine's
   // own name as the session reported it. Sessions recorded before have neither.
-  place?: SessionPlace | null; host?: string | null;
+  place?: SessionPlace | null; host?: string | null; jobId?: string; loginHost?: string;
   // The program the session ran, as the session reported it (a Python's sys.executable, so a
   // virtual environment's own python), relative to the project when it is in it. Sessions
   // recorded before have none.
@@ -79,7 +79,7 @@ export interface SessionRecord {
   checkpointId?: string | null;
   restoredFrom?: RestoredFrom | null;
 }
-export interface SessionPlace { placeId: string; label: string; destination: string; folder: string }
+export interface SessionPlace { slurm?: Place['slurm']; placeId: string; label: string; destination: string; folder: string }
 export type { Copy, Place, PlaceCheck, RemoteEntry } from './places.js';
 export type { Server, Servers, ServerSkill } from './servers.js';
 export interface Places { places: Place[]; use: Record<Language, string>; copies: Copy[] }
@@ -1261,7 +1261,7 @@ export class KernelHost {
           this.supervisorSeqs[live.record.sessionId] = live.remoteShim.seq;
         }
         if (ev.stream === 'attached') {
-          if (Number.isInteger(ev.pid) && ev.pid > 1) {
+          if (!live.record.place?.slurm && Number.isInteger(ev.pid) && ev.pid > 1) {
             live.remotePid = ev.pid;
             live.record.pid = ev.pid;
           }
@@ -1276,7 +1276,7 @@ export class KernelHost {
           feedAnswers(String(ev.data ?? ''));
         } else if (ev.stream === 'error') {
           live.record.problem = ev.data?.code === 'ENOENT'
-            ? `${programName} was not found on ${live.place?.label ?? 'the server'}.`
+            ? `${live.record.place?.slurm ? 'srun' : programName} was not found on ${live.place?.label ?? 'the server'}.`
             : String(ev.data?.message ?? 'Remote session error.');
         } else if (ev.stream === 'exit') {
           finishExit(ev.data?.code ?? null);
@@ -1431,7 +1431,7 @@ export class KernelHost {
       }
       live.child = res.child;
       rs.detached = false;
-      if (res.pid) { live.remotePid = res.pid; live.record.pid = res.pid; }
+      if (res.pid && !live.record.place?.slurm) { live.remotePid = res.pid; live.record.pid = res.pid; }
       live.record.problem = null;
       this.wireRemoteShimChild(live, res.child, live.record.language === 'r' ? 'Rscript' : 'python3', res.initialLines, true);
       await live.order;
@@ -1482,7 +1482,7 @@ export class KernelHost {
       answers: '', early: '', order: Promise.resolve(), queue: [], current, stopping: false,
       printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks: null, forkGone: null,
     };
-    if (res.pid) record.pid = res.pid;
+    if (res.pid && !record.place?.slurm) record.pid = res.pid;
     record.problem = null;
     this.live.set(slot(record.language, record.notebook), live);
     this.wireRemoteShimChild(live, res.child, record.language === 'r' ? 'Rscript' : 'python3', res.initialLines, true);
@@ -1500,6 +1500,11 @@ export class KernelHost {
     const named = interpreter ? await this.program(interpreter) : null;
     if (running && !running.stopping) {
       requireThat(!placeId || placeId === (running.place?.placeId ?? 'local'), 'conflict', `The ${which} runs ${where(running)}. Run the cell there, or stop that session first; its values stay until then.`, { place: running.place?.placeId ?? 'local' });
+      if (running.place && !running.record.place?.slurm) {
+        const current = await this.placeOf(running.place.placeId);
+        requireThat(!current.slurm && !current.check?.hasSlurm, 'conflict',
+          'This session is on the login host without a Slurm allocation. No code ran. Stop it in Sessions, then start a Slurm session.');
+      }
       if (running.remoteShim?.detached) {
         const reconnected = await this.reattachRemoteLive(running);
         if (reconnected) return running;
@@ -1524,6 +1529,7 @@ export class KernelHost {
     const chosen = placeId ?? (await this.placeState()).use[language] ?? 'local';
     const place = chosen === 'local' ? null : (await this.placeState()).places.find(p => p.placeId === chosen) ?? null;
     requireThat(chosen === 'local' || place, 'not_found', `No place is named ${chosen}. Read kernel.places for the places there are.`);
+    requireThat(!place?.check?.hasSlurm || place.slurm, 'condition', 'Slurm detected. Choose a compute partition in Servers → Edit before starting a session.');
     const existingCkpt = this.checkpointOf(language, notebook, chosen);
     if (!existingCkpt && !placeId && restore !== false) {
       const branch = this.checkpoints.find(c => c.forkedFrom && c.autoRestore && c.language === language && c.notebook === notebook);
@@ -1538,7 +1544,7 @@ export class KernelHost {
       pendingRestore = existingCkpt;
     }
     const record: SessionRecord = { sessionId: id('s-'), language, state: 'starting', version: null, pid: null, startedAt: now(), startedBy: by, endedAt: null, ending: null, stop: null, problem: null, variables: [], variablesOmitted: 0, variablesAt: null, cells: 0,
-      place: place ? { placeId: place.placeId, label: place.label, destination: place.destination, folder: place.folder } : null, host: null, ...(notebook ? { notebook } : {}) };
+      place: place ? { placeId: place.placeId, label: place.label, destination: place.destination, folder: place.folder, ...(place.slurm ? { slurm: place.slurm } : {}) } : null, host: null, ...(notebook ? { notebook } : {}) };
     this.sessions!.push(record);
     const old = this.sessions!.filter(s => s.state === 'ended');
     if (old.length > this.limits.maxEndedSessions) {
@@ -1609,7 +1615,7 @@ export class KernelHost {
 
     // On a server with keepSessions enabled, launch under the zero-Node POSIX Python 3 stdlib shim
     // so SSH disconnects / laptop sleep never kill the remote R/Python process or lose its memory.
-    if (place && this.options.keepSessions) {
+    if (place && (this.options.keepSessions || place.slurm)) {
       const source = await this.remoteRunner(language);
       const shimSource = await fs.readFile(remoteShimRunner);
       const runner = `.cache/rho/kernel/runner-${digest(source).slice(0, 16)}${language === 'r' ? '.R' : '.py'}`;
@@ -1641,7 +1647,7 @@ export class KernelHost {
       } satisfies RemoteLeaseFile);
       live.timer = setTimeout(() => {
         if (record.state === 'starting') {
-          record.problem = `The session did not start within ${Math.round(this.limits.remoteStartTimeoutMs / 1000)} s.`;
+          record.problem = `${place.slurm ? 'The Slurm session' : 'The session'} did not start within ${Math.round(this.limits.remoteStartTimeoutMs / 1000)} s.`;
           this.stopSupervisor(live);
           this.signal(live, 'SIGKILL');
         }
@@ -1755,7 +1761,7 @@ export class KernelHost {
         return;
       }
       put(live.printed.slice(0, at));
-      const end = live.printed.indexOf('\x1e', at + markStart.length);
+      const end = live.printed.indexOf(live.record.place?.slurm ? '\n' : '\x1e', at + markStart.length);
       if (end < 0) { live.printed = live.printed.slice(at); return; }
       const mark = Number(live.printed.slice(at + markStart.length, end));
       live.printed = live.printed.slice(end + 1);
@@ -1781,9 +1787,11 @@ export class KernelHost {
     if (!live.place) { if (live.record.pid && !(exited && process.platform === 'win32')) void signalGroup(live.record.pid, name, { ctrlC: live.record.language === 'python' }); return; }
     if (exited) return;
     if (live.remoteShim && !live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed) {
-      live.child.stdin.write(JSON.stringify({ op: 'signal', signal: name }) + '\n');
+      live.child.stdin.write(JSON.stringify({ op: 'signal', signal: name, jobId: live.record.jobId }) + '\n');
       return;
     }
+    // A compute PID has no meaning on the login node. Only its supervisor owns srun.
+    if (live.record.place?.slurm) return;
     if (live.remotePid) void this.transport(live.place).run(live.place, signalCommand(live.remotePid, name), { timeoutMs: this.limits.remoteSignalTimeoutMs, maxBytes: 4096 });
     if (!live.remotePid || name === 'SIGKILL') { if (live.child?.pid) void signalGroup(live.child.pid, 'SIGKILL'); }
   }
@@ -1828,8 +1836,21 @@ export class KernelHost {
 
   private async answer(live: Live, msg: any) {
     const record = live.record, cell = live.current;
+    if (record.place?.slurm && msg.kind === 'allocation' && !record.jobId && record.state === 'starting' &&
+        typeof msg.jobId === 'string' && /^\d{1,12}$/.test(msg.jobId) && typeof msg.host === 'string' &&
+        typeof msg.loginHost === 'string' && msg.loginHost && msg.host && msg.host.split('.')[0] !== msg.loginHost) {
+      record.jobId = msg.jobId; record.host = msg.host; record.loginHost = msg.loginHost;
+      this.changed();
+      return;
+    }
     if (msg.kind === 'ready') {
       clearTimeout(live.timer);
+      if (record.place?.slurm && (!live.remoteShim || !record.jobId || record.host !== msg.host || !Number.isInteger(msg.pid) || msg.pid <= 1)) {
+        record.problem = 'Slurm did not verify the compute session. No cell was sent.';
+        this.stopSupervisor(live);
+        this.endRunnerInput(live);
+        return;
+      }
       Object.assign(record, {
         version: String(msg.version ?? ''),
         program: typeof msg.executable === 'string' && msg.executable ? this.named(live, msg.executable.slice(0, 1024)) : record.program ?? null,
@@ -1967,7 +1988,7 @@ export class KernelHost {
     // was not seen to end, and what the running cell did there was not observed.
     const lost = !!live.place && code === 255 && !live.stopping && record.version !== null;
     Object.assign(record, { state: 'ended', endedAt: now(), ending: live.stopping ? 'stopped' : record.version === null ? 'not-started' : lost ? 'disconnected' : 'exited', variables: [], variablesOmitted: 0 });
-    if (record.version === null && !live.stopping) record.problem ??= `The session did not start${live.early.trim() ? ': ' + live.early.trim().slice(0, 600) : ` (exit ${code ?? 'by a signal'}).`}`;
+    if (record.version === null && !live.stopping) record.problem ??= `${record.place?.slurm ? 'Slurm could not start the session' : 'The session did not start'}${live.early.trim() ? ': ' + live.early.trim().slice(0, 600) : ` (exit ${code ?? 'by a signal'}).`}`;
     // Hoploom ends a command at its own time limit, a session's lifetime through it.
     if (live.place && live.place.via !== 'ssh' && code === 124 && !live.stopping) record.problem ??= `Hoploom ended the session at its time limit (${Math.round(this.limits.serverctlSessionS / 3600)} h); its variables are gone.`;
     if (lost) record.problem ??= `The connection to ${live.place!.label} was lost. The session's process there${live.remotePid ? ` (${live.remotePid})` : ''} was not seen to end; its variables are out of reach.`;
@@ -2527,7 +2548,7 @@ export class KernelHost {
     const pending = this.resourceReads.get(sessionId);
     if (pending) return pending;
     const { remoteResourceTimeoutMs, remoteResourceBytes } = this.limits;
-    const request = sampleResources(this.transport(live.place), live.place, sessionId, pid, host, live.remoteShim ? 'supervised' : 'direct', remoteResourceTimeoutMs, remoteResourceBytes)
+    const request = sampleResources(this.transport(live.place), live.place, sessionId, pid, host, live.remoteShim ? 'supervised' : 'direct', remoteResourceTimeoutMs, remoteResourceBytes, live.record.jobId)
       .then(sample => {
         requireThat(this.live.get(slot(live.record.language, live.record.notebook)) === live && live.record.pid === pid && !live.remoteShim?.detached && !live.stopping,
           'condition', 'The session changed during the resource check.');
@@ -2544,7 +2565,7 @@ export class KernelHost {
   // A server Hoploom manages is reached through it unless ssh is named: Hoploom holds its
   // login and settings, which ssh alone does not have. A place on such a server stays with
   // Hoploom when it is changed on the same server, even while Hoploom cannot be asked.
-  async setPlace(input: { place?: { placeId: string; label?: string; via?: Place['via']; destination: string; folder: string; setup?: string }; remove?: string; use?: Partial<Record<Language, string>> }, by: string) {
+  async setPlace(input: { place?: { placeId: string; label?: string; via?: Place['via']; destination: string; folder: string; setup?: string; slurm?: Place['slurm'] | null }; remove?: string; use?: Partial<Record<Language, string>> }, by: string) {
     await this.load();
     const was = input.place && input.place.via !== 'ssh' ? (await this.placeState()).places.find(x => x.placeId === input.place!.placeId) : undefined;
     const kept = was && was.via !== 'ssh' && was.destination.toLowerCase() === input.place!.destination.toLowerCase() ? was.destination : null;
@@ -2562,7 +2583,15 @@ export class KernelHost {
         requireThat(!bound || (bound.via === via && bound.place?.destination === destination && bound.place.folder === p.folder),
           'conflict', 'Discard the saved checkpoints at this place before changing its server or folder.');
         const same = known && known.via === via && known.destination === destination && known.folder === p.folder && known.setup === setup;
-        const next: Place = { placeId: p.placeId, label: p.label?.trim() || p.placeId, via, destination, folder: p.folder, setup, by, at: now(), check: same ? known.check : null };
+        const slurm = p.slurm === undefined ? known?.slurm : p.slurm;
+        if (slurm) {
+          const valid = (n: number, max: number) => Number.isInteger(n) && n > 0 && n <= max;
+          requireThat(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(slurm.partition) && valid(slurm.cpus, 1024) &&
+            valid(slurm.memoryMiB, 16777216) && valid(slurm.minutes, 525600), 'invalid', 'Choose a valid Slurm partition, CPU count, memory and time limit.');
+          requireThat(known?.slurm || ![...this.live.values()].some(l => l.place?.placeId === p.placeId &&
+            (l.record.state !== 'idle' || l.queue.length)), 'conflict', 'Wait for the direct session to finish its current cells before enabling Slurm.');
+        }
+        const next: Place = { ...(slurm ? { slurm } : {}), placeId: p.placeId, label: p.label?.trim() || p.placeId, via, destination, folder: p.folder, setup, by, at: now(), check: same ? known.check : null };
         if (known && (known.destination !== destination || known.folder !== p.folder || known.via !== via)) {
           // The local files stay, but they no longer describe this source.
           state.copies = state.copies.filter(c => c.placeId !== p.placeId);

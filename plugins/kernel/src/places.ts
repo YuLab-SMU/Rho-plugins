@@ -10,13 +10,14 @@ export { destinationPattern, folderPattern, placeIdPattern, serverPattern } from
 // ssh as the person's own ssh setup reaches it (their config, keys and agent), in batch mode, so
 // it never asks for a password or a new host key. When either cannot log in it says why, and
 // that is what is shown. Connections to one server are shared, so listing its files or
-// interrupting a cell does not log in again. What the server's login shell prints on the way in
-// is not taken as an answer. How a server is used beyond that (its environments, where heavy work
-// goes) is not written here: it is the server's own skills', and a place's setup lines carry it.
-export interface Place { placeId: string; label: string; via: 'ssh' | 'hoploom' | 'serverctl'; destination: string; folder: string; setup: string; by: string; at: string; check: PlaceCheck | null }
+// interrupting a cell does not log in again. Login banners are not answers. For Slurm places
+// the login host relays the session and the compute node runs the environment setup.
+export interface SlurmRequest { partition: string; cpus: number; memoryMiB: number; minutes: number }
+export interface Place { slurm?: SlurmRequest; placeId: string; label: string; via: 'ssh' | 'hoploom' | 'serverctl'; destination: string; folder: string; setup: string; by: string; at: string; check: PlaceCheck | null }
 // What one connection observed: the system, the machine's name, the folder as the server
 // resolved it (null when it is not there), R and Python with the packages a session needs.
 export interface PlaceCheck {
+  hasSlurm?: boolean;
   at: string; by: string; ok: boolean; ms: number; system: string | null; host: string | null; folder: string | null;
   r: string | null; jsonlite: boolean | null; python: string | null; matplotlib: boolean | null; problem: string | null;
 }
@@ -105,8 +106,14 @@ const utf8 = `case "$(locale charmap 2>/dev/null)" in UTF-8|utf8) ;; *) if [ -z 
 // code prints on standard error: ssh carries two streams back, and the answers need their own.
 // The folder is the one there after the setup lines, which may make it; a check looks for it the
 // same way.
+// A missed server check must not turn a Slurm login into an execution host.
+const slurmTools = 'command -v srun >/dev/null 2>&1 && command -v scontrol >/dev/null 2>&1';
+const guardDirect = `if ${slurmTools}; then echo "Slurm detected. Choose a compute partition in Servers → Edit before starting a session." >&2; exit 94; fi`;
+
 export function sessionCommand(place: Place, program: string, runner: string, bytes: number, sessionId: string) {
-  return login(`f="$HOME"/${quote(runner)}; mkdir -p "$(dirname "$f")" && head -c ${bytes} > "$f.$$" && mv -f "$f.$$" "$f" || exit 96
+  requireThat(!place.slurm, 'condition', 'Slurm sessions require the remote supervisor.');
+  return login(`${guardDirect}
+f="$HOME"/${quote(runner)}; mkdir -p "$(dirname "$f")" && head -c ${bytes} > "$f.$$" && mv -f "$f.$$" "$f" || exit 96
 cd -- ${folderIn(place.folder)} 2>/dev/null
 ${place.setup}
 cd -- ${folderIn(place.folder)} || exit 97
@@ -118,7 +125,7 @@ exec ${program} "$f" "$PWD" 3>&1 1>&2`);
 // Persistent zero-Node remote session launcher: uploads both runner and pure-stdlib Python 3 shim
 // using exact raw os.read(0, ...) (zero stdio over-read), starts the resident shim detached in its
 // own session so SSH disconnects / laptop sleep never kill the remote R/Python process, and
-// immediately attaches to stream framed JSON events. Falls back to direct `exec` when python3 is absent.
+// immediately attaches to stream framed JSON events. Only unscheduled places allow direct fallback.
 export function remoteShimStartCommand(
   place: Place,
   program: string,
@@ -147,21 +154,10 @@ export function remoteShimStartCommand(
     'take(sys.argv[3], int(sys.argv[4]))',
   ].join('\n');
   const sdir = `$HOME/.cache/rho/remote-sessions/${sessionId}`;
-  return login(`f="$HOME"/${quote(runner)}
-s="$HOME"/${quote(shim)}
-if command -v python3 >/dev/null 2>&1; then
-  python3 -c ${quote(pyExact)} "$f" ${runnerBytes} "$s" ${shimBytes} || exit 96
-  cd -- ${folderIn(place.folder)} 2>/dev/null
-  ${place.setup}
-  cd -- ${folderIn(place.folder)} || exit 97
-  ${utf8}
-  sdir="${sdir}"
-  mkdir -p "$sdir" && chmod 700 "$sdir"
-  nohup python3 "$s" serve "$sdir" "$f" ${quote(program)} ${Math.max(60, Math.floor(idleDetachSec))} </dev/null >/dev/null 2>&1 &
-  i=0; while [ ! -f "$sdir/lease.json" ] && [ "$i" -lt 120 ]; do sleep 0.05; i=$((i+1)); done
-  [ -f "$sdir/lease.json" ] || exit 95
-  exec python3 "$s" attach "$sdir" 0
-else
+  // Run the user's environment setup on the allocated node, never in the login-side relay.
+  const setup = place.slurm ? 'export RHO_SLURM_SETUP=' + quote(place.setup) : place.setup;
+  const request = place.slurm ? ' ' + quote(JSON.stringify(place.slurm)) : '';
+  const fallback = place.slurm ? 'echo "Slurm requires Python 3 on the login host." >&2; exit 94' : `
   mkdir -p "$(dirname "$f")" && head -c ${runnerBytes} > "$f.$$" && mv -f "$f.$$" "$f" || exit 96
   dd bs=1 count=${shimBytes} of=/dev/null 2>/dev/null
   cd -- ${folderIn(place.folder)} 2>/dev/null
@@ -169,7 +165,24 @@ else
   cd -- ${folderIn(place.folder)} || exit 97
   ${utf8}
   export RHO_KERNEL_SESSION_ID=${quote(sessionId)}
-  exec ${program} "$f" "$PWD" 3>&1 1>&2
+  exec ${program} "$f" "$PWD" 3>&1 1>&2`;
+  return login(`${place.slurm ? '' : guardDirect}
+f="$HOME"/${quote(runner)}
+s="$HOME"/${quote(shim)}
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c ${quote(pyExact)} "$f" ${runnerBytes} "$s" ${shimBytes} || exit 96
+  cd -- ${folderIn(place.folder)} 2>/dev/null
+  ${setup}
+  cd -- ${folderIn(place.folder)} || exit 97
+  ${utf8}
+  sdir="${sdir}"
+  mkdir -p "$sdir" && chmod 700 "$sdir"
+  nohup python3 "$s" serve "$sdir" "$f" ${quote(program)} ${Math.max(60, Math.floor(idleDetachSec))}${request} </dev/null >/dev/null 2>&1 &
+  i=0; while [ ! -f "$sdir/lease.json" ] && [ "$i" -lt 120 ]; do sleep 0.05; i=$((i+1)); done
+  [ -f "$sdir/lease.json" ] || exit 95
+  exec python3 "$s" attach "$sdir" 0
+else
+  ${fallback}
 fi`);
 }
 
@@ -196,11 +209,12 @@ export function checkCommand(place: Place) {
   const r = quote('cat(R.version.string, requireNamespace("jsonlite", quietly = TRUE), sep = "\\t")');
   const python = quote('import sys, importlib.util as u; print("Python " + sys.version.split()[0], u.find_spec("matplotlib") is not None, sep="\\t")');
   return login(String.raw`cd -- ${folderIn(place.folder)} 2>/dev/null
-${place.setup}
+${place.slurm || !place.setup ? '' : `if ! ( ${slurmTools} ); then\n${place.setup}\nfi`}
 if cd -- ${folderIn(place.folder)} 2>/dev/null; then f=$(pwd -P); else f=; fi
 ${utf8}
 printf '\036RHO\036\n'
 printf 'system\t%s\n' "$(uname -sm 2>/dev/null)"
+if ${slurmTools}; then printf 'slurm\t1\n'; fi
 printf 'host\t%s\n' "$(uname -n 2>/dev/null)"
 printf 'folder\t%s\n' "$f"
 if command -v Rscript >/dev/null 2>&1; then printf 'r\t%s\n' "$(Rscript -e ${r} 2>/dev/null)"; fi
@@ -212,7 +226,7 @@ export function readCheck(run: RemoteRun): Omit<PlaceCheck, 'at' | 'by' | 'ms'> 
   const facts = new Map(body.toString('utf8').split('\n').map(line => [line.slice(0, line.indexOf('\t')), line.slice(line.indexOf('\t') + 1)] as const));
   const [r, jsonlite] = (facts.get('r') ?? '').split('\t'), [python, matplotlib] = (facts.get('python') ?? '').split('\t');
   const folder = facts.get('folder') || null;
-  return { ok: !!folder, system: facts.get('system') || null, host: facts.get('host') || null, folder, r: r || null, jsonlite: r ? jsonlite === 'TRUE' : null,
+  return { ...(facts.get('slurm') === '1' ? { hasSlurm: true } : {}), ok: !!folder, system: facts.get('system') || null, host: facts.get('host') || null, folder, r: r || null, jsonlite: r ? jsonlite === 'TRUE' : null,
     python: python || null, matplotlib: python ? matplotlib === 'True' : null, problem: folder ? null : 'The folder is not on the server, or this account cannot open it.' };
 }
 

@@ -45,14 +45,20 @@ export const placeRef = { type: 'string', pattern: '^[a-z][a-z0-9-]{0,31}$' };
 const destination = { type: 'string', pattern: destinationPattern }, folder = { type: 'string', pattern: folderPattern, maxLength: 1024 };
 // What one connection to the place observed, and when; null where it was not seen.
 export const placeCheckSchema = obj({
-  at: time, by: text, ok: { type: 'boolean' }, ms: { type: 'integer', minimum: 0 }, system: maybe({ type: 'string' }), host: maybe({ type: 'string' }), folder: maybe({ type: 'string' }),
+  hasSlurm: { type: 'boolean' }, at: time, by: text, ok: { type: 'boolean' }, ms: { type: 'integer', minimum: 0 }, system: maybe({ type: 'string' }), host: maybe({ type: 'string' }), folder: maybe({ type: 'string' }),
   r: maybe({ type: 'string' }), jsonlite: maybe({ type: 'boolean' }), python: maybe({ type: 'string' }), matplotlib: maybe({ type: 'boolean' }), problem: maybe({ type: 'string' }),
+}, ['at', 'by', 'ok', 'ms', 'system', 'host', 'folder', 'r', 'jsonlite', 'python', 'matplotlib', 'problem']);
+const slurm = obj({
+  partition: { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$' },
+  cpus: { type: 'integer', minimum: 1, maximum: 1024 },
+  memoryMiB: { type: 'integer', minimum: 1, maximum: 16777216 },
+  minutes: { type: 'integer', minimum: 1, maximum: 525600 },
 });
 // setup: shell lines run in the folder before a session starts there (module load, conda activate).
 // via Hoploom: destination is the server's name there. A place named without via is reached
 // through Hoploom when Hoploom manages a server of that name, and with ssh otherwise.
-export const placeSchema = obj({ placeId, label: text, via: { enum: [...vias] }, destination, folder, setup: { type: 'string', maxLength: 4096 }, by: text, at: time, check: maybe(placeCheckSchema) });
-export const placeInput = obj({ placeId, label: { type: 'string', maxLength: 80 }, via: { enum: [...vias] }, destination, folder, setup: { type: 'string', maxLength: 4096 } }, ['placeId', 'destination', 'folder']);
+export const placeSchema = obj({ placeId, label: text, via: { enum: [...vias] }, destination, folder, setup: { type: 'string', maxLength: 4096 }, by: text, at: time, check: maybe(placeCheckSchema), slurm }, ['placeId', 'label', 'via', 'destination', 'folder', 'setup', 'by', 'at', 'check']);
+export const placeInput = obj({ placeId, label: { type: 'string', maxLength: 80 }, via: { enum: [...vias] }, destination, folder, setup: { type: 'string', maxLength: 4096 }, slurm: maybe(slurm) }, ['placeId', 'destination', 'folder']);
 // A file copied from a place into the project, with the size, time and digest it had there.
 export const copySchema = obj({ placeId, path: text, to: text, bytes: { type: 'integer', minimum: 0 }, modifiedAt: maybe(time), sha256: { type: 'string', pattern: '^[a-f0-9]{64}$' }, copiedAt: time, by: text });
 export const placesSchema = obj({ places: { type: 'array', items: placeSchema }, use: obj({ r: placeRef, python: placeRef }), copies: { type: 'array', items: copySchema } });
@@ -75,7 +81,7 @@ export const serversSchema = obj({
 export const serverSkillTextSchema = obj({ ...serverSkillIdentity, server, name: text, description: { type: 'string' }, path: text, text: { type: 'string' }, bytes: { type: 'integer', minimum: 0 }, readAt: time });
 export const remoteEntrySchema = obj({ name: text, kind: { enum: ['folder', 'file', 'link', 'other'] }, bytes: { type: 'number', minimum: 0 }, modifiedAt: maybe(time) });
 // The session's place as it was named when the session started, with the folder it ran in.
-const sessionPlaceSchema = obj({ placeId, label: text, destination, folder: text });
+const sessionPlaceSchema = obj({ placeId, label: text, destination, folder: text, slurm }, ['placeId', 'label', 'destination', 'folder']);
 
 export const restoredFromSchema = obj({
   checkpointId, sessionId, afterCellId: maybe(cellId), afterCellNumber: { type: 'integer', minimum: 0 },
@@ -104,7 +110,7 @@ const measure = { type: 'number', minimum: 0 };
 export const resourcesSchema = obj({
   sessionId, host: text, pid: { type: 'integer', minimum: 2 }, at: time, via: { enum: ['ssh', 'hoploom'] },
   cpuPercent: measure, cpuSeconds: measure, rssBytes: measure, threads: measure, slurm: { enum: [...slurmStates] }, ...resourceFields,
-}, ['sessionId', 'host', 'pid', 'at', 'via', 'cpuPercent', 'cpuSeconds', 'rssBytes', 'threads', 'slurm']);
+}, ['sessionId', 'host', 'pid', 'at', 'via', 'slurm']);
 
 export const sessionSchema = obj({
   sessionId, language, state: { enum: [...sessionStates] }, version: maybe({ type: 'string' }), pid: maybe({ type: 'integer' }),
@@ -116,7 +122,7 @@ export const sessionSchema = obj({
   variables: { type: 'array', items: variableSchema }, variablesOmitted: { type: 'integer', minimum: 0 }, variablesAt: maybe(time),
   cells: { type: 'integer', minimum: 0 },
   // Where it ran (null: this machine) and the machine's own name. Sessions recorded before have neither.
-  place: maybe(sessionPlaceSchema), host: maybe({ type: 'string' }),
+  place: maybe(sessionPlaceSchema), host: maybe({ type: 'string' }), jobId: text, loginHost: text,
   // The program it ran, as the session reported it: relative to the project when it is in it
   // (.venv/bin/python). Sessions recorded before have none.
   program: maybe({ type: 'string' }),

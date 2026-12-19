@@ -471,6 +471,12 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .sv-form label { display: flex; flex-direction: column; margin-top: 4px; color: var(--color-ink); font-size: 12px; font-weight: 600; }
 .sv-form label small { color: var(--color-meta); font-size: 11px; font-weight: 400; }
 .sv-form input, .sv-form textarea { min-width: 0; padding: 5px 8px; font: 12.5px var(--font-mono); }
+.sv-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); gap: 6px; }
+.sv-limits label { gap: 4px; min-width: 0; }
+.sv-form select { min-width: 0; width: 100%; }
+.sv-slurm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.sv-slurm strong { color: var(--color-accent); }
+.nb-login-block { margin: 0; color: var(--color-amber-text); font-size: 12px; line-height: 1.5; }
 .sv-form-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
 .sv-files { display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }

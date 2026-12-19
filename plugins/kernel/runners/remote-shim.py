@@ -13,6 +13,7 @@ import errno
 import hmac
 import json
 import os
+import re
 import secrets
 import select
 import shutil
@@ -64,7 +65,47 @@ def read_lease(session_dir: str):
         return None
 
 
-def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec: int) -> int:
+def slurm_command(session_id, request, program, runner_path, workdir):
+    login = socket.gethostname().split(".")[0]
+    return [
+        "srun", "--nodes=1", "--ntasks=1", "--immediate=30", "--exclude=" + login,
+        "--job-name=rho-" + session_id, "--partition=" + request["partition"],
+        "--cpus-per-task=%d" % request["cpus"], "--mem=%dM" % request["memoryMiB"],
+        "--time=%d" % request["minutes"], "python3", "-I", os.path.abspath(__file__),
+        "compute", session_id, login, request["partition"], program, runner_path, workdir,
+    ]
+
+
+def compute(session, login, partition, program, runner, workdir):
+    # One task on one node. Verify the scheduler record before running even the
+    # place's setup or checkpoint restore. A login shell alone cannot supply it.
+    host = socket.gethostname()
+    node = host.split(".")[0]
+    job = os.environ.get("SLURM_JOB_ID", "")
+    if node == login or not re.fullmatch(r"[0-9]{1,12}", job) or not os.environ.get("SLURM_STEP_ID", "").isdigit():
+        sys.exit("Slurm did not provide a compute step outside the login host.")
+    try:
+        line = subprocess.check_output(["scontrol", "-o", "show", "job", job], timeout=5, universal_newlines=True)
+    except (OSError, subprocess.SubprocessError):
+        sys.exit("Could not verify the Slurm job on the compute node.")
+    detail = dict(x.split("=", 1) for x in line.split() if "=" in x)
+    if (detail.get("JobId") != job or detail.get("JobName") != "rho-" + session or
+            detail.get("JobState") != "RUNNING" or detail.get("NodeList") != node or
+            detail.get("Partition") != partition or not detail.get("UserId", "").endswith("(%d)" % os.getuid())):
+        sys.exit("Slurm job, owner, partition or compute node did not match this session.")
+    print(json.dumps(dict(kind="allocation", jobId=job, host=host, loginHost=login)), flush=True)
+    # srun carries two streams. Reserve stdout for answers, ordinary output and
+    # login banners go to stderr. Keep setup off the public Slurm command line.
+    os.dup2(1, 3)
+    os.dup2(2, 1)
+    os.environ["RHO_KERNEL_SESSION_ID"] = session
+    os.environ["RHO_SLURM_STEP"] = "1"
+    setup = os.environ.pop("RHO_SLURM_SETUP", "")
+    script = 'cd -- "$3" || exit 97\n' + setup + '\ncd -- "$3" || exit 97\nexec "$1" "$2" "$PWD"'
+    os.execlp("bash", "bash", "-lc", script, "rho", program, runner, workdir)
+
+
+def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec: int, slurm=None) -> int:
     ensure_private_dir(session_dir)
     session_id = os.path.basename(session_dir.rstrip("/"))
     sock_path = socket_path_for(session_id)
@@ -104,6 +145,10 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
             os.close(ans_w)
         else:
             os.set_inheritable(3, True)
+        if slurm:
+            # stderr already points to the ordinary output pipe.
+            os.dup2(3, 1)
+            os.close(3)
 
     lock = threading.Lock()
     # The stdout and answer readers run on different threads. sendall can
@@ -206,9 +251,17 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
                 ch.stdin.close()
         except OSError:
             pass
-        signal_child("SIGTERM")
+        if not slurm:
+            signal_child("SIGTERM")
 
         def force_kill() -> None:
+            # Let EOF reach an idle interpreter. Killing srun first turns an
+            # otherwise successful analysis into a failed accounting record.
+            if slurm:
+                time.sleep(2.0)
+                if child_exited[0] is not None:
+                    return
+                signal_child("SIGTERM")
             time.sleep(3.0)
             signal_child("SIGKILL")
             cleanup_and_exit()
@@ -223,7 +276,7 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
 
     try:
         child = subprocess.Popen(
-            [program, runner_path, workdir],
+            slurm_command(session_id, slurm, program, runner_path, workdir) if slurm else [program, runner_path, workdir],
             cwd=workdir,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -362,7 +415,19 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
                             except OSError:
                                 pass
                     elif op == "signal":
-                        signal_child(str(msg.get("signal", "SIGINT")))
+                        sig = str(msg.get("signal", "SIGINT"))
+                        if slurm and sig == "SIGINT":
+                            # One Ctrl-C to srun prints status. Signal the named
+                            # job's step instead, only on an explicit Interrupt.
+                            job = msg.get("jobId")
+                            if isinstance(job, str) and re.fullmatch(r"[0-9]{1,12}", job):
+                                try:
+                                    subprocess.run(["scancel", "--signal=INT", "--name=rho-" + session_id, job],
+                                                   timeout=3, check=True, stdin=subprocess.DEVNULL)
+                                except (OSError, subprocess.SubprocessError):
+                                    push_event("stdout", "Slurm could not deliver the interrupt.\n")
+                        else:
+                            signal_child(sig)
                     elif op == "ack":
                         ack_seq = msg.get("seq", 0)
                         if isinstance(ack_seq, int) and ack_seq > 0:
@@ -510,7 +575,10 @@ def main() -> int:
         if len(sys.argv) < 5:
             return 2
         idle_sec = int(sys.argv[5]) if len(sys.argv) > 5 else DEFAULT_IDLE_DETACH_SEC
-        return cmd_serve(sys.argv[2], sys.argv[3], sys.argv[4], idle_sec)
+        return cmd_serve(sys.argv[2], sys.argv[3], sys.argv[4], idle_sec,
+                         json.loads(sys.argv[6]) if len(sys.argv) > 6 else None)
+    if mode == "compute":
+        return compute(*sys.argv[2:])
     if mode == "attach":
         from_seq = int(sys.argv[3]) if len(sys.argv) > 3 else 0
         return cmd_attach(sys.argv[2], from_seq)
