@@ -464,6 +464,11 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .sv-files { display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
 .sv-files > header { display: flex; align-items: center; gap: 4px; padding: 6px 8px; }
 .sv-files header .text-button { flex: none; display: flex; color: var(--color-meta); min-height: 28px; padding: 5px; }
+.sv-files header .text-button[aria-busy=true] { color: var(--color-accent-strong); }
+@media (prefers-reduced-motion: no-preference) {
+  .sv-files header .text-button[aria-busy=true] svg { animation: sv-refresh 1.2s linear infinite; }
+  @keyframes sv-refresh { to { transform: rotate(360deg); } }
+}
 .sv-search { display: flex; flex: 1; flex-direction: row; min-width: 0; align-items: center; gap: 7px; height: 28px; padding: 0 8px; border-radius: 7px; background: var(--color-well); color: var(--color-meta); }
 .sv-search input { min-width: 0; flex: 1; padding: 0; border: 0; box-shadow: none; outline: none; background: transparent; font-size: 12.5px; }
 .sv-search:focus-within { box-shadow: 0 0 0 1px var(--color-accent); }

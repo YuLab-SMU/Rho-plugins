@@ -224,6 +224,13 @@ multiple hard links and setuid or setgid files. Uncoordinated external writers
 can still race the final check. The replacement does not promise to retain
 extended attributes or custom ACLs.
 
+Folder listings skip the extra Bash login profile. Sessions still load it.
+The browser keeps up to eight recent listings per client in memory, evicting
+the oldest when full. A return visit can show names and metadata for up to
+five minutes after a read while checking the same location again. Failed
+reads clear the preview and offer a retry. Opening and saving a file always
+use the server independently of this preview.
+
 A place's files are listed and copied within its folder only: a path with `..`, or one
 that leads out through a link, is refused, and a link is not copied. A listing names
 entries with kind, size and modification time (whole seconds); listing uses GNU `find`

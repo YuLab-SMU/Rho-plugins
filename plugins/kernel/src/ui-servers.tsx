@@ -305,6 +305,34 @@ function PlaceForm({ client, projectId, places, servers, editing, onDone }: { cl
   </form>;
 }
 
+// Keep only directory metadata in this browser. Revalidate on every visit,
+// sharing an outstanding read across remounts. Saves and explicit refreshes
+// always start a newer read, even if an older one hasn't finished.
+type RecentFolder = { listing?: Listing; pending?: Promise<Listing> };
+const recentFolders = new WeakMap<UiClient, Map<string, RecentFolder>>();
+const folderHistoryLimit = 8, folderPreviewMs = 5 * 60_000;
+function preview(client: UiClient, key: string) {
+  const listing = recentFolders.get(client)?.get(key)?.listing;
+  return listing && Math.abs(Date.now() - Date.parse(listing.readAt)) < folderPreviewMs ? listing : null;
+}
+function readFolder(client: UiClient, key: string, input: { projectId: string; placeId: string; path: string }, refresh: boolean) {
+  const history = recentFolders.get(client) ?? new Map<string, RecentFolder>();
+  recentFolders.set(client, history);
+  const previous = history.get(key);
+  if (!refresh && previous?.pending) return previous.pending;
+  const pending = call(client, 'kernel.place.list', input, AbortSignal.timeout(35000));
+  const entry = { listing: previous?.listing, pending };
+  history.delete(key);
+  history.set(key, entry);
+  if (history.size > folderHistoryLimit) history.delete(history.keys().next().value!);
+  pending.then(listing => {
+    if (history.get(key) === entry) history.set(key, { listing });
+  }, () => {
+    if (history.get(key) === entry) history.delete(key);
+  });
+  return pending;
+}
+
 // Shared by the host's Files view and standalone Servers. Listing never runs setup or copies data.
 // Treat a new source as a new browser even when it has the same place id.
 export function ServerFiles(props: {
@@ -316,12 +344,13 @@ export function ServerFiles(props: {
   canCopy?: boolean; dirty?: ReadonlySet<string>; activePath?: string | null;
 }) {
   const { place, projectId, start } = props;
-  return <Folder key={JSON.stringify([projectId, place.placeId, place.destination, place.folder, place.via, start])} {...props} />;
+  const source = JSON.stringify([projectId, place.placeId, place.destination, place.folder, place.via, place.at]);
+  return <Folder key={source + start} source={source} {...props} />;
 }
 
-function Folder({ client, projectId, place, start, focus, copies, onCopied, onPath, onOpen, documents, onFolder, pathAction, canCopy = true, dirty, activePath }: Parameters<typeof ServerFiles>[0]) {
+function Folder({ client, projectId, place, start, focus, copies, onCopied, onPath, onOpen, documents, onFolder, pathAction, canCopy = true, dirty, activePath, source }: Parameters<typeof ServerFiles>[0] & { source: string }) {
   const [path, setPath] = useState(start);
-  const [listing, setListing] = useState<Listing | null>(null);
+  const [listing, setListing] = useState(() => preview(client, source + start));
   const [reading, setReading] = useState(true);
   const [problem, setProblem] = useState('');
   const [query, setQuery] = useState('');
@@ -336,11 +365,11 @@ function Folder({ client, projectId, place, start, focus, copies, onCopied, onPa
   useEffect(() => {
     let live = true;
     setReading(true); setProblem('');
-    call(client, 'kernel.place.list', { projectId, placeId: place.placeId, path }, AbortSignal.timeout(35000))
-      .then(value => { if (live) setListing(value); }, error => { if (live) setProblem(failure(error)); })
+    readFolder(client, source + path, { projectId, placeId: place.placeId, path }, round > 0)
+      .then(value => { if (live) setListing(value); }, error => { if (live) { setListing(null); setProblem(failure(error)); } })
       .finally(() => { if (live) setReading(false); });
     return () => { live = false; };
-  }, [client, projectId, place.placeId, path, round]);
+  }, [client, projectId, place.placeId, source, path, round]);
   // Only a changed saved digest in this folder requires a fresh listing. Typing,
   // undo and requests elsewhere in the project must not poll the server.
   const versions = useRef(new Map<string, string | null>());
@@ -355,7 +384,7 @@ function Folder({ client, projectId, place, start, focus, copies, onCopied, onPa
   const go = (folder: string) => {
     setQuery(''); setCopyProblem('');
     if (folder === path) { setRound(n => n + 1); return; }
-    setListing(null); setPath(folder); onFolder?.(folder);
+    setListing(preview(client, source + folder)); setRound(0); setPath(folder); onFolder?.(folder);
   };
   const parts = path ? path.split('/') : [];
   async function openFile(file: string) {
@@ -381,14 +410,14 @@ function Folder({ client, projectId, place, start, focus, copies, onCopied, onPa
       <label className="sv-search"><Icon name="search" size={14} />
         <input type="search" placeholder="Filter this folder" aria-label="Filter remote folder" spellCheck={false} value={query} onChange={e => setQuery(e.target.value)} />
       </label>
-      <button className="text-button" disabled={reading} aria-label="Refresh remote folder" title="Refresh remote folder" onClick={() => setRound(n => n + 1)}><Icon name="refresh" size={15} /></button>
+      <button className="text-button" disabled={reading} aria-busy={reading} aria-label="Refresh remote folder" title={reading ? 'Refreshing…' : 'Refresh remote folder'} onClick={() => setRound(n => n + 1)}><Icon name="refresh" size={15} /></button>
     </header>
     <nav className="sv-crumbs" aria-label="Remote folder">
       <button title={root} disabled={busy} onClick={() => go('')}><Icon name="server" size={13} />{root.split('/').filter(Boolean).at(-1) || '/'}</button>
       {parts.map((part, i) => <span key={i}>/<button disabled={busy} onClick={() => go(parts.slice(0, i + 1).join('/'))}>{part}</button></span>)}
       {pathAction?.(listing?.folder ?? [root, path].filter(Boolean).join('/'))}
     </nav>
-    {reading && <p className="sv-message" role="status">Reading {place.label}…</p>}
+    {reading && !listing && <p className="sv-message" role="status">Reading {place.label}…</p>}
     {problem && <p className="inline-error" role="alert">{problem} <button className="text-button" onClick={() => setRound(n => n + 1)}>Try again</button></p>}
     {copyProblem && <p className="inline-error" role="alert">{copyProblem}</p>}
     {listing && !problem && <ul className="sv-entries" aria-label={`Contents of ${listing.folder}`}>

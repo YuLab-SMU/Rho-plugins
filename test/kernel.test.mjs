@@ -942,6 +942,8 @@ test('a server managed with serverctl is reached through it, and the skills boun
   await new Promise(r => setTimeout(r, 800));
   await host.interrupt(slow.cell.cellId, 'agent:a');
   assert.equal((await settled(host, slow.cell.cellId, 8000)).state, 'interrupted', 'interrupt goes through serverctl too');
+  // A login-only initializer may be expensive or fail. Browsing must not run it.
+  await fs.writeFile(path.join(home, '.bash_profile'), 'exit 37\n');
   assert.deepEqual((await host.list('lab', '')).entries.map(e => e.name).sort(), ['counts.csv', 'elsewhere', 'out']);
   const calls = (await fs.readFile(path.join(home, 'serverctl.log'), 'utf8')).trim().split('\n').map(line => line.split('\t')[1]);
   assert.ok(calls.filter(c => c.startsWith('exec ')).every(c => c.startsWith('exec Lab --timeout ') && c.includes(' --reuse 60 -- ')), 'each command goes through serverctl exec on a shared connection');

@@ -217,14 +217,17 @@ export function readCheck(run: RemoteRun): Omit<PlaceCheck, 'at' | 'by' | 'ms'> 
 // A folder within the place's folder: its entries, folders first. A path that leads out of the
 // place's folder, through a link among others, is refused: links do not widen what is read.
 export function listCommand(place: Place, sub: string) {
-  return login(String.raw`cd -- ${folderIn(place.folder)} || exit 97
+  // Listing needs no session setup. Loading the login profile here can take
+  // seconds on a cluster and can even change the starting directory.
+  return ['bash', '--noprofile', '--norc', '-c', String.raw`unset CDPATH
+cd -- ${folderIn(place.folder)} || exit 97
 base=$(pwd -P)
 cd -- ${quote(sub || '.')} || exit 98
 here=$(pwd -P)
 case "$here" in "$base"|"$base"/*) ;; *) exit 95;; esac
 printf '\036RHO\036%s\n' "$here"
 if find . -maxdepth 0 -printf '' >/dev/null 2>&1; then find . -mindepth 1 -maxdepth 1 -printf '%y\t%s\t%T@\t%P\0'
-else for f in * .[!.]* ..?*; do if [ -e "$f" ] || [ -h "$f" ]; then stat -f '%HT%t%z%t%m%t%N' -- "$f"; printf '\0'; fi; done; fi`);
+else for f in * .[!.]* ..?*; do if [ -e "$f" ] || [ -h "$f" ]; then stat -f '%HT%t%z%t%m%t%N' -- "$f"; printf '\0'; fi; done; fi`];
 }
 const kinds: Record<string, RemoteEntry['kind']> = { d: 'folder', f: 'file', l: 'link', Directory: 'folder', 'Regular File': 'file', 'Symbolic Link': 'link' };
 export function readList(run: RemoteRun, maxEntries: number) {
