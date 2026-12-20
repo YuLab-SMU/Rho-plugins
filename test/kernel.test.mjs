@@ -416,6 +416,37 @@ test('requests that arrive together queue one cell per identity and lose none', 
   await host.close();
 });
 
+test('an interrupt after dispatch waits for Python to enter that cell and leaves the next cell alone', async t => {
+  const root = await project(), host = new KernelHost(root, { rscript });
+  t.after(async () => { await host.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const run = (changeId, code) => host.run({ language: 'python', changeId, code, by: 'agent:a', waitMs: 10000 });
+  const first = await run('init', 'kept = 41');
+  assert.equal(first.cell.state, 'done');
+  // Hold the message after dispatch, exactly where a slow supervisor or a
+  // busy interpreter can leave the runner waiting for the next input line.
+  const write = host.writeRunner.bind(host);
+  let release;
+  const sent = new Promise(resolve => {
+    host.writeRunner = (live, data, id) => {
+      host.writeRunner = write;
+      release = () => write(live, data, id);
+      resolve(id);
+    };
+  });
+  const slow = run('slow', 'import time\ntime.sleep(2)');
+  const id = await sent;
+  await host.interrupt(id, 'browser:local');
+  await host.interrupt(id, 'browser:local');
+  release();
+  const stopped = await slow;
+  assert.equal(stopped.cell.cellId, id);
+  assert.equal(stopped.cell.state, 'interrupted');
+  assert.equal(stopped.cell.interrupt.by, 'browser:local');
+  const next = await run('next', 'kept + 1');
+  assert.equal(next.session.sessionId, first.session.sessionId);
+  assert.equal(text(next.cell), '42\n');
+});
+
 test('interrupt stops the running cell and keeps the session; stop ends it and what waited is not run', async t => {
   const root = await project();
   const host = new KernelHost(root, { rscript });

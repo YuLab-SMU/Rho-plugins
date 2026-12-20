@@ -255,6 +255,8 @@ export interface KernelProcessEvent {
 
 interface Live {
   pendingDispatch?: CellRecord;
+  startNotice?: boolean;
+  awaitingStart?: CellRecord;
   // The program a local session was started with when the project named one (null: the default),
   // and the project folder it runs in.
   started: string | null; root: string;
@@ -1932,7 +1934,10 @@ export class KernelHost {
       return;
     }
     // A session on a server draws in its own temporary folder and sends each plot with its answer.
-    this.writeRunner(live, JSON.stringify({ op: 'run', id: cell.cellId, number: cell.number, code: cell.code, plots, inline: !!live.place, maxFigureBytes: this.limits.maxFigureBytes, maxPlots: this.limits.maxPlots, maxVariables: this.limits.maxVariables,
+    // An interrupt before Python enters its handler can be consumed by
+    // readline or setup, leaving the original cell waiting without a reply.
+    live.awaitingStart = live.startNotice ? cell : undefined;
+    this.writeRunner(live, JSON.stringify({ op: 'run', notifyStart: live.startNotice, id: cell.cellId, number: cell.number, code: cell.code, plots, inline: !!live.place, maxFigureBytes: this.limits.maxFigureBytes, maxPlots: this.limits.maxPlots, maxVariables: this.limits.maxVariables,
       ...(live.forks ? { fork: { dir: live.forks, maxBytes: Math.floor(os.totalmem() * this.limits.inspectForkShare) } } : {}) }) + '\n', cell.cellId);
     this.options.onChange?.();
   }
@@ -1971,6 +1976,7 @@ export class KernelHost {
     }
     if (msg.kind === 'ready') {
       clearTimeout(live.timer);
+      live.startNotice = record.language === 'python' && msg.startNotice === true;
       if (record.place?.slurm && (!live.remoteShim || !record.jobId || record.host !== msg.host || !Number.isInteger(msg.pid) || msg.pid <= 1)) {
         record.problem = 'Slurm did not verify the compute session. No cell was sent.';
         this.stopSupervisor(live);
@@ -2020,6 +2026,12 @@ export class KernelHost {
     }
     if (['inspected', 'completed', 'checkpointed', 'restored'].includes(msg.kind)) { const looking = live.looking; if (looking && looking.id === msg.id) looking.done(msg); return; }
     if (!cell || msg.id !== cell.cellId) return;
+    if (msg.kind === 'interruptible') {
+      if (live.awaitingStart !== cell) return;
+      live.awaitingStart = undefined;
+      if (cell.interrupt && !live.stopping && !live.detaching && !live.processExited) this.signal(live, 'SIGINT');
+      return;
+    }
     if (['stdout', 'stderr', 'warning', 'error'].includes(msg.kind)) { this.append(cell, msg.kind, String(msg.text ?? '')); this.soon(); return; }
     if (msg.kind === 'plot') {
       const plots = await this.plots(), file = path.resolve(String(msg.file ?? ''));
@@ -2161,7 +2173,8 @@ export class KernelHost {
     if (live && cell.state === 'running' && live.current === cell && !cell.interrupt) {
       cell.interrupt = { by, at: now() };
       // During the dispatch write the interpreter is still idle. pump() will cancel the send.
-      if (live.pendingDispatch !== cell) this.signal(live, 'SIGINT');
+      // Once sent, keep an early request on this cell until its own notice.
+      if (live.pendingDispatch !== cell && live.awaitingStart !== cell) this.signal(live, 'SIGINT');
       this.changed();
     } else if (live && cell.state === 'queued') {
       live.queue.splice(live.queue.indexOf(cell), 1);

@@ -502,6 +502,8 @@ def run(msg):
     _rho_runtime_io.clear()
     _rho_cell_active = True
     try:
+        if msg.get('notifyStart'):
+            emit({'id': cell, 'kind': 'interruptible'})
         tree = ast.parse(msg['code'], name, 'exec')
         last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
         exec(compile(tree, name, 'exec'), namespace)
@@ -1106,7 +1108,7 @@ def restore_checkpoint(msg):
     except Exception as error:
         reply({'ok': False, 'problem': f'{type(error).__name__}: {error}'})
 
-emit({'kind': 'ready', 'version': 'Python ' + sys.version.split()[0], 'executable': sys.executable, 'pid': os.getpid(), 'host': platform.node(), 'folder': os.getcwd(), 'variables': variables(200)})
+emit({'kind': 'ready', 'startNotice': True, 'version': 'Python ' + sys.version.split()[0], 'executable': sys.executable, 'pid': os.getpid(), 'host': platform.node(), 'folder': os.getcwd(), 'variables': variables(200)})
 while True:
     try:
         line = requests.readline()
