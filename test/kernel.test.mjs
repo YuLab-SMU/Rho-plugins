@@ -416,9 +416,10 @@ test('requests that arrive together queue one cell per identity and lose none', 
   await host.close();
 });
 
-test('interrupt stops the running cell and keeps the session; stop ends it and what waited is not run', async () => {
+test('interrupt stops the running cell and keeps the session; stop ends it and what waited is not run', async t => {
   const root = await project();
   const host = new KernelHost(root, { rscript });
+  t.after(async () => { await host.close(); await fs.rm(root, { recursive: true, force: true }); });
   await assert.rejects(host.interrupt('k-0000000000000000', 'browser:local'), e => e.kind === 'not_found');
   await host.run({ language: 'python', code: 'kept = 41', changeId: 'a', by: 'agent:a', waitMs: 30000 });
   const long = await host.run({ language: 'python', code: 'import time\nwhile True: time.sleep(0.05)', changeId: 'b', by: 'agent:a' });
@@ -434,8 +435,14 @@ test('interrupt stops the running cell and keeps the session; stop ends it and w
   const after = await host.run({ language: 'python', code: 'kept + 1', changeId: 'c', by: 'agent:a', waitMs: 30000 });
   assert.equal(text(after.cell), '42\n', 'the session and its values survive an interrupt');
 
-  const r = await host.run({ language: 'r', code: 'Sys.sleep(30)', changeId: 'r-long', by: 'agent:a' });
-  await new Promise(r => setTimeout(r, 1500));
+  const r = await host.run({ language: 'r', code: 'writeLines("started", "r-started")\nSys.sleep(30)', changeId: 'r-long', by: 'agent:a' });
+  // An interrupt during interpreter startup correctly cancels a queued cell.
+  // Wait for evidence that R itself has entered this cell.
+  const until = Date.now() + 20000;
+  while (!await fs.access(path.join(root, 'r-started')).then(() => true, () => false)) {
+    assert.ok(Date.now() < until, 'R did not enter the cell');
+    await new Promise(r => setTimeout(r, 25));
+  }
   await host.interrupt(r.cell.cellId, 'browser:local');
   assert.equal((await settled(host, r.cell.cellId)).state, 'interrupted');
   assert.equal((await host.run({ language: 'r', code: '1 + 1', changeId: 'r-after', by: 'agent:a', waitMs: 30000 })).cell.state, 'done');
@@ -454,7 +461,6 @@ test('interrupt stops the running cell and keeps the session; stop ends it and w
   assert.equal((await host.stop(session.sessionId, 'browser:local')).session.state, 'ended', 'stopping an ended session again changes nothing');
   assert.equal((await host.read()).sessions.find(s => s.sessionId === fresh.cell.sessionId).state, 'idle', 'and leaves the new one running');
   assert.equal(text(fresh.cell), 'False\n');
-  await host.close();
 });
 
 test('a session starts without a cell, a live one is kept, and one that is stopping is waited for', async () => {
@@ -1069,6 +1075,7 @@ test('with keepSessions, local supervised sessions survive host close and reatta
 
   const second = new KernelHost(root, { rscript, keepSessions: true });
   try {
+    await second.reattach();
     const donePy = await settled(second, pyFlight.cell.cellId, 15000);
     assert.equal(donePy.state, 'done', 'a cell running while the host closed finishes and delivers its buffered events');
     assert.match(text(donePy), /finished-detached 77/);
@@ -1298,6 +1305,7 @@ test('with keepSessions, queued cells never execute on passive kernel.read after
 
   // Reattaching and reading completes the running cell on the same Python PID without running the queued cell.
   second = new KernelHost(root, { rscript, keepSessions: true });
+  await second.reattach();
   const snap = await second.read();
   assert.equal(snap.sessions.find(s => s.sessionId === init.session.sessionId)?.pid, init.session.pid);
   const doneSlow = await settled(second, slow.cell.cellId, 10000);
@@ -1436,4 +1444,66 @@ test('Hoploom wins over the legacy executable, reports its version and keeps cop
   assert.match(await fs.readFile(path.join(root, copy.to), 'utf8'), /gene,n/);
   override = new KernelHost(root, { serverctl, hoploom: path.join(home, 'missing-hoploom') });
   assert.equal((await override.servers()).tool.ok, false, 'an explicit executable never silently switches transport');
+});
+
+test('checkpoint retries cannot replace a newer save or discard it, including after restart', async t => {
+  const root = await project();
+  const by = 'agent:a', language = 'python', old = { language, purpose: 'stage 1', changeId: 'A' };
+  let host = new KernelHost(root);
+  t.after(async () => { await host.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const run = v => host.run({ language, code: 'v = ' + v, changeId: 'v-' + v, waitMs: 15000, by });
+  await run(1);
+  const a = (await host.checkpoint(old, by)).checkpoint;
+  assert.deepEqual((await host.checkpoint(old, by)).checkpoint, a);
+  await run(2);
+  const b = (await host.checkpoint({ language, changeId: 'B' }, by)).checkpoint;
+  await run(3);
+  const retired = e => e.kind === 'not_found' && e.details.checkpointId === a.checkpointId;
+  await assert.rejects(host.checkpoint(old, by), retired);
+  await assert.rejects(host.checkpoint({ ...old, purpose: 'changed' }, by), e => e.kind === 'conflict');
+  assert.deepEqual((await host.read()).checkpoints, [b]);
+  await host.close();
+  host = new KernelHost(root);
+  await assert.rejects(host.checkpoint(old, by), retired);
+  assert.deepEqual((await host.read()).checkpoints, [b]);
+  const restored = await host.run({ language, code: 'print(v)', changeId: 'restored', waitMs: 15000, by });
+  assert.equal(text(restored.cell).trim(), '2');
+  const discard = { language, discard: true, changeId: 'clear' };
+  await host.checkpoint(discard, 'browser:local');
+  const c = (await host.checkpoint(old, 'agent:other')).checkpoint;
+  await host.checkpoint(discard, 'browser:local');
+  assert.deepEqual((await host.read()).checkpoints, [c]);
+  await assert.rejects(host.checkpoint({ ...discard, discard: false }, 'browser:local'), e => e.kind === 'conflict');
+});
+
+test('checkpoint history refuses new identities at its configured limit and keeps older retries', async t => {
+  const root = await project();
+  const host = new KernelHost(root, { limits: { maxCheckpointRequests: 1 } });
+  t.after(async () => { await host.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const input = { language: 'python', changeId: 'only' }, by = 'browser:local';
+  await host.run({ ...input, by, code: 'v = 1', waitMs: 15000 });
+  const saved = await host.checkpoint(input, by);
+  await assert.rejects(host.checkpoint({ ...input, changeId: 'more' }, by),
+    e => e.kind === 'limit' && e.details.limit === 'maxCheckpointRequests');
+  assert.deepEqual(await host.checkpoint(input, by), saved);
+});
+
+test('a legacy checkpoint keeps its caller identity when a later save replaces it', async t => {
+  const root = await project(), by = 'agent:a';
+  let host = new KernelHost(root);
+  t.after(async () => { await host.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const run = n => host.run({ language: 'python', by, changeId: 'v-' + n, code: 'v = ' + n, waitMs: 15000 });
+  await run(1);
+  const request = { language: 'python', changeId: 'legacy' };
+  const first = (await host.checkpoint(request, by)).checkpoint;
+  await host.close();
+  const file = path.join(root, '.rho/plugins/kernel/state.json');
+  const before = JSON.parse(await fs.readFile(file, 'utf8'));
+  delete before.checkpointReceipts;
+  await fs.writeFile(file, JSON.stringify(before));
+  host = new KernelHost(root);
+  await run(2);
+  const latest = (await host.checkpoint({ language: 'python', changeId: 'latest' }, by)).checkpoint;
+  await assert.rejects(host.checkpoint(request, by), e => e.kind === 'not_found' && e.details.checkpointId === first.checkpointId);
+  assert.deepEqual((await host.read()).checkpoints, [latest]);
 });

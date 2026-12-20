@@ -5,7 +5,7 @@ project folder and keeps what they print, and gives the person a terminal there.
 
 `ConsoleRunner` runs a typed command with the person's shell in the project folder
 (or a folder inside it), in its own process group. A command keeps its `changeId`:
-repeating the same identity returns the same record and never starts it twice.
+repeating the same request returns the original command identity and outcome.
 Stop sends `SIGTERM` to the group and `SIGKILL` after a grace period.
 On Windows the shell is cmd.exe unless one is named, on a console of its own without a
 window; Stop raises Ctrl+Break on that console and ends the process tree after the grace
@@ -20,6 +20,16 @@ Limits (`consoleLimits`, each configurable): at most 200 records (the oldest
 finished ones go first), 4 commands at once, the first 1 MiB and the last 64 KiB of
 each command's output (the bytes in between are counted, not kept), and 64 KiB per
 output read. Past a limit a command is refused with the named limit.
+
+Concurrent submissions share one admission queue. The runner records the caller
+and request before starting the shell. Commands can still execute in parallel.
+After the visible record expires, `maxReceipts` keeps up to 2,048 receipts by
+default (at least `maxRecords`). The runner keeps compact identities and outcomes
+for up to `maxRetiredRequests` older commands (65,536 per project by default).
+A retry can recover the command ID and exit status after output expires. Reusing
+the identity for different input conflicts. At the combined limit a new request
+returns `limit` until the budget is raised. Receipts already dropped by an older
+version cannot be reconstructed.
 
 `events` gives each command as a timeline event, newest first: who ran it, while it ran, in
 which folder and how it ended (`done`, `failed` for a non-zero exit, a signal or a command that

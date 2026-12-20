@@ -332,8 +332,12 @@ With `keepSessions: true`, a local session runs under a resident wrapper
 (`runners/supervisor.mjs`, authenticated by a random token on a mode-`0600` Unix socket
 or Windows pipe recorded in `.rho/plugins/kernel/leases/`): `close()` detaches from it
 so its R or Python process, memory and any running cell survive a restart of Rho and
-reattach on the next `KernelHost`, while `close({ detach: false, save: true })` or a
-removed lease file ends it cleanly (or after `idleDetachMs`, 24 hours, while detached).
+reattach through `KernelHost.reattach()` at service startup. A call to
+`close({ detach: false, save: true })` or a
+removed lease file ends the session. A detached session expires after `idleDetachMs`
+(24 hours by default). Cold reads of history, events and plots never attach the
+interpreter. Inspect and completion need a connected session to query live values.
+
 Stopping an idle local session (`stop` with default `save: true`), or calling
 `checkpoint` (`kernel.checkpoint`, idempotent per caller and `changeId`), writes a
 notebook-scoped checkpoint under `.rho/plugins/kernel/checkpoints/`: R saves
@@ -384,6 +388,23 @@ An application may supply `remoteExtensions` to ship selected figure describers
 in the runner. The server needs the plotting packages. Inline plot records are
 returned with the PNG up to `maxFigureBytes`. An oversized record leaves the
 picture and an explanation. Server files remain in their own place.
+
+The kernel records the caller and request before queueing a cell for dispatch.
+It commits a running receipt before sending code and saves the result and replay
+position before acknowledging it to the supervisor or returning completion to
+`run()`. Reconnect uses the original cell. A queued cell left by an exit is
+`not-run`. If a new supervisor reports that it never received the recorded
+dispatch, recovery marks it `unknown` and sends no code. Older supervisors
+cannot resolve that gap. These checks cover service exit with intact project
+storage and a surviving supervisor.
+
+A checkpoint request with a `changeId` keeps its caller, request digest and
+outcome even when the snapshot is replaced. Retrying an expired save returns
+`not_found` with the original checkpoint ID. Repeating a discard leaves later
+saves alone. Changed input conflicts. The configurable `maxCheckpointRequests`
+bounds this history at 65,536 identities per project by default. At capacity a
+new identity returns `limit` and existing retries still work. Upgrades can
+recover identities only for snapshots still recorded by the previous version.
 
 The kernel keeps detailed run receipts up to `maxReceipts` (4,096 by default, at
 least `maxCells`) and compact identities for up to `maxRetiredRequests` (65,536)

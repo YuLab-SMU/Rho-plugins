@@ -622,3 +622,41 @@ test('console request identity receipts survive maxRecords eviction without re-r
   assert.equal((await readConsoleCommandsCold(root)).length, 2);
   assert.deepEqual(await readTerminalCommandsCold(root), []);
 });
+
+test('Console keeps identity through receipt eviction, restart and a full history', async t => {
+  const root = await project(), by = 'browser:local';
+  const options = { shell: sh, limits: { maxRecords: 2, maxReceipts: 2, maxRetiredRequests: 1 } };
+  let runner = new ConsoleRunner(root, options);
+  t.after(async () => { await runner.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const first = { by, command: 'printf x >> hits.txt; printf out; exit 7', changeId: 'first' };
+  const a = await runner.run(first);
+  await ended(runner, a.commandId);
+  for (const changeId of ['second', 'third']) {
+    const next = await runner.run({ by, changeId, command: 'true' });
+    await ended(runner, next.commandId);
+  }
+  await runner.close();
+  runner = new ConsoleRunner(root, options);
+  const retry = await runner.run(first);
+  assert.equal(retry.commandId, a.commandId);
+  assert.equal(retry.state, 'exited');
+  assert.equal(retry.exit.code, 7);
+  assert.equal(retry.kept, 0);
+  assert.equal(retry.cut, true);
+  await assert.rejects(runner.run({ ...first, cwd: 'other' }), e => e.kind === 'conflict');
+  await assert.rejects(runner.run({ ...first, command: 'false' }), e => e.kind === 'conflict');
+  await assert.rejects(runner.run({ ...first, by: 'someone-else' }),
+    e => e.kind === 'limit' && e.details.limit === 'maxRetiredRequests');
+  assert.deepEqual((await runner.list()).commands.map(c => c.changeId), ['third', 'second']);
+  assert.equal(await fs.readFile(path.join(root, 'hits.txt'), 'utf8'), 'x');
+});
+
+test('simultaneous Console retries on first load start a single command', async t => {
+  const root = await project(), runner = new ConsoleRunner(root, { shell: sh });
+  t.after(async () => { await runner.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const input = { command: 'printf x >> hits.txt', by: 'browser:local', changeId: 'same' };
+  const [a, b] = await Promise.all([runner.run(input), runner.run(input)]);
+  assert.equal(a.commandId, b.commandId);
+  await ended(runner, a.commandId);
+  assert.equal(await fs.readFile(path.join(root, 'hits.txt'), 'utf8'), 'x');
+});

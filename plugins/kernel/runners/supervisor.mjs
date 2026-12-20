@@ -32,6 +32,7 @@ if (windowsR) {
 
 const seqEvents = [];
 let seqCounter = 0;
+let lastRunId = null;
 let bufferedBytes = 0;
 let activeClient = null;
 let childExited = null;
@@ -177,13 +178,15 @@ const server = net.createServer(socket => {
         activeClient = socket;
         if (!terminating && fs.existsSync(leaseFile)) writeLease(null);
         const fromSeq = Number.isInteger(msg.fromSeq) ? msg.fromSeq : 0;
-        socket.write(JSON.stringify({ seq: 0, stream: 'attached', pid: child?.pid ?? null }) + '\n');
+        socket.write(JSON.stringify({ seq: 0, stream: 'attached', lastRunId, pid: child?.pid ?? null }) + '\n');
         for (const item of seqEvents) {
           if (item.entry.seq > fromSeq) socket.write(JSON.stringify(item.entry) + '\n');
         }
         continue;
       }
       if (msg.op === 'write' && typeof msg.data === 'string' && child && !childExited) {
+        if (activeClient !== socket) continue;
+        if (typeof msg.runId === 'string') lastRunId = msg.runId;
         child.stdin.write(msg.data);
       } else if (msg.op === 'ack' && Number.isInteger(msg.seq)) {
         while (seqEvents.length && seqEvents[0].entry.seq <= msg.seq && seqEvents[0].entry.stream !== 'exit') {

@@ -1,0 +1,92 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { KernelHost } from '@rho-workspace/plugin-kernel';
+import { ConsoleRunner } from '@rho-workspace/plugin-console';
+
+// This test file has its own process. Intercept only a selected replace in the owned project.
+async function interceptWrite(t, relative, matches) {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'rho-save-')));
+  const target = path.join(root, '.rho/plugins', relative);
+  let fail = true, hits = 0;
+  const rename = fs.rename;
+  fs.rename = async (from, to) => {
+    if (fail && to === target && await matches(JSON.parse(await fs.readFile(from, 'utf8')))) {
+      hits++;
+      throw Object.assign(new Error('injected full disk'), { code: 'ENOSPC' });
+    }
+    return rename(from, to);
+  };
+  syncBuiltinESMExports();
+  t.after(async () => {
+    fs.rename = rename;
+    syncBuiltinESMExports();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  return { root, recover() { fail = false; assert.ok(hits); } };
+}
+
+for (const state of ['queued', 'running', 'done']) test('failed ' + state + ' write preserves one Python request', async t => {
+  const { root, recover } = await interceptWrite(t, 'kernel/state.json',
+    s => s.receipts.some(r => r.changeId === 'once' && r.state === state));
+  const host = new KernelHost(root);
+  const request = { by: 'agent:a', language: 'python', code: "with open('hits', 'a') as f: f.write('x')\nprint('kept')", changeId: 'once', waitMs: 5000 };
+  try {
+    await host.run({ ...request, changeId: 'warm', code: 'v = 1' });
+    if (state === 'running') assert.equal((await host.run(request)).cell.state, 'not-run');
+    else await assert.rejects(host.run(request), /injected full disk/);
+    recover();
+    const retry = await host.run(request);
+    assert.equal(retry.cell.state, state === 'done' ? 'done' : 'not-run');
+    if (state === 'done') {
+      assert.equal(retry.cell.outputs[0].text.trim(), 'kept');
+      assert.equal(await fs.readFile(path.join(root, 'hits'), 'utf8'), 'x');
+    } else await assert.rejects(fs.stat(path.join(root, 'hits')), { code: 'ENOENT' });
+    const next = await host.run({ ...request, changeId: 'next', code: 'print(v)' });
+    assert.equal(next.cell.outputs[0].text.trim(), '1');
+  } finally { await host.close(); }
+});
+
+test('Console does not start a command if its request could not be committed', async t => {
+  const { root, recover } = await interceptWrite(t, 'console/receipts.json', r => r.some(c => c.changeId === 'once'));
+  const runner = new ConsoleRunner(root);
+  const request = { by: 'browser:local', changeId: 'once', command: 'echo x > hits' };
+  try {
+    await assert.rejects(runner.run(request), /injected full disk/);
+    recover();
+    assert.equal((await runner.run(request)).state, 'not-started');
+    await assert.rejects(fs.stat(path.join(root, 'hits')), { code: 'ENOENT' });
+  } finally { await runner.close(); }
+});
+
+test('cancelling during the dispatch write leaves the idle interpreter alone', { timeout: 20000 }, async t => {
+  const writing = Promise.withResolvers(), resume = Promise.withResolvers();
+  const { root } = await interceptWrite(t, 'kernel/state.json', async s => {
+    if (s.receipts.some(r => r.changeId === 'second' && r.state === 'running')) {
+      writing.resolve();
+      await resume.promise;
+    }
+    return false;
+  });
+  const host = new KernelHost(root), by = 'agent:a', language = 'python';
+  const request = { by, language, code: 'v = 0', changeId: 'second' };
+  try {
+    const first = await host.run({ by, language, changeId: 'first',
+      code: "import time, os\nv = 42\nwhile not os.path.exists('go'): time.sleep(0.01)" });
+    const second = await host.run(request);
+    assert.equal(second.cell.state, 'queued');
+    await fs.writeFile(path.join(root, 'go'), '');
+    await writing.promise;
+    const signal = t.mock.method(host, 'signal');
+    await host.interrupt(second.cell.cellId, by);
+    resume.resolve();
+    assert.equal(signal.mock.callCount(), 0, 'the runner has not received this cell');
+    assert.equal((await host.run({ ...request, waitMs: 5000 })).cell.state, 'not-run');
+    const next = await host.run({ by, language, changeId: 'third', code: 'print(v)', waitMs: 5000 });
+    assert.equal(next.session.sessionId, first.session.sessionId);
+    assert.equal(next.cell.outputs[0].text.trim(), '42');
+  } finally { resume.resolve(); await host.close(); }
+});

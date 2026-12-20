@@ -172,7 +172,7 @@ export const lineageLimits = { files: 32 };
 // serverSkillBytes.
 // After maxReceipts detailed replies, keep compact identities in the project's
 // kernel state. At maxRetiredRequests refuse new work rather than forget a retry.
-export const kernelLimits = { maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
+export const kernelLimits = { maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxCheckpointRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
   // Completing a line: a line of at most completeLineChars is asked of the session, which gives
   // at most completeItems names and counts the rest; one that has not answered within
   // completeTimeoutMs is interrupted and the answer is timeout.
@@ -254,6 +254,7 @@ export interface KernelProcessEvent {
 }
 
 interface Live {
+  pendingDispatch?: CellRecord;
   // The program a local session was started with when the project named one (null: the default),
   // and the project folder it runs in.
   started: string | null; root: string;
@@ -411,7 +412,24 @@ type RetiredRun = Pick<KernelRunReceipt, 'requestDigest' | 'cellId' | 'sessionId
   'queuedAt' | 'startedAt' | 'endedAt' | 'state' | 'number' | 'bytes'> & { placeId?: string };
 const requestKey = (by: string, changeId: string) => digest(canonical([by, changeId]));
 
+interface CheckpointInput {
+  language: Language; notebook?: string; place?: string; purpose?: string; changeId?: string;
+  discard?: boolean; forkTo?: string; fromCheckpointId?: string;
+}
+interface CheckpointReceipt {
+  requestDigest: string;
+  checkpointId: string | null;
+  // Older snapshots recorded only their resolved place.
+  legacyPlace?: string;
+}
+const checkpointDigest = (input: CheckpointInput, legacyPlace?: string) => digest(canonical({
+  language: input.language, notebook: input.notebook ?? null, place: input.place ?? legacyPlace ?? null,
+  purpose: input.purpose?.trim().slice(0, 200) || null, discard: !!input.discard,
+  forkTo: input.forkTo ?? null, fromCheckpointId: input.fromCheckpointId ?? null,
+}));
+
 interface PersistedKernelState {
+  checkpointReceipts?: Record<string, CheckpointReceipt>;
   retiredRuns?: Record<string, RetiredRun>;
   sessions: SessionRecord[];
   cells: CellRecord[];
@@ -567,6 +585,19 @@ export async function readKernelSnapshotCold(projectRoot: string, limit = 200, c
   };
 }
 
+// Each cell as a timeline event: who ran it, from when it started (or was queued) to when it
+// ended, in which session and place, named by its purpose or its first line of code.
+export function kernelEvents({ sessions, cells, omitted }: Pick<Awaited<ReturnType<typeof readKernelSnapshotCold>>, 'sessions' | 'cells' | 'omitted'>) {
+  const places = new Map(sessions.map(s => [s.sessionId, s.place?.label ?? null]));
+  const outcome: Record<CellRecord['state'], TimelineEvent['outcome']> = { queued: 'running', running: 'running', done: 'done', error: 'failed', interrupted: 'stopped', 'not-run': 'stopped', unknown: 'unknown' };
+  const events = [...cells].reverse().map((c): TimelineEvent => {
+    const place = places.get(c.sessionId);
+    return { id: c.cellId, by: c.by, action: 'run', label: timelineLabel(c.purpose ?? c.code, 'A cell'), where: (c.language === 'r' ? 'R' : 'Python') + (place ? ' on ' + place : ''),
+      startedAt: c.startedAt ?? c.queuedAt, endedAt: c.endedAt, outcome: outcome[c.state] };
+  });
+  return { events, omitted };
+}
+
 // Cold read-only view of configured remote compute places without allocating a KernelHost.
 export async function readKernelPlacesCold(projectRoot: string): Promise<Places> {
   const folder = path.join(projectRoot, '.rho/plugins/kernel');
@@ -684,6 +715,7 @@ export class KernelHost {
   private receipts: KernelRunReceipt[] = [];
   private retiredRuns = new Map<string, RetiredRun>();
   private checkpoints: CheckpointRecord[] = [];
+  private checkpointReceipts = new Map<string, CheckpointReceipt>();
   private supervisorSeqs: Record<string, number> = {};
   private live = new Map<string, Live>();
   private waiters = new Map<string, Array<() => void>>();
@@ -762,9 +794,9 @@ export class KernelHost {
     return checkpointDirectory(this.root, await this.folder(), scopeKey(c.language, c.notebook), c.checkpointId,
       place ? { place, transport: this.transport(place) } : null, action, this.limits.remoteListTimeoutMs);
   }
-  private writeRunner(live: Live, data: string) {
-    if (live.supervised) { if (!live.supervised.socket.destroyed) live.supervised.socket.write(JSON.stringify({ op: 'write', data }) + '\n'); }
-    else if (live.remoteShim) { if (!live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed) live.child.stdin.write(JSON.stringify({ op: 'write', data }) + '\n'); }
+  private writeRunner(live: Live, data: string, runId?: string) {
+    if (live.supervised) { if (!live.supervised.socket.destroyed) live.supervised.socket.write(JSON.stringify({ op: 'write', data, runId }) + '\n'); }
+    else if (live.remoteShim) { if (!live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed) live.child.stdin.write(JSON.stringify({ op: 'write', data, runId }) + '\n'); }
     else live.child?.stdin?.write(data);
   }
   private endRunnerInput(live: Live) {
@@ -787,11 +819,27 @@ export class KernelHost {
       void fs.rm(live.remoteShim.leaseFile, { force: true }).catch(() => {});
     }
   }
-  private ackSupervisor(live: Live) {
-    if (live.supervised && !live.supervised.socket.destroyed && live.supervised.seq > 0) {
-      live.supervised.socket.write(JSON.stringify({ op: 'ack', seq: live.supervised.seq }) + '\n');
-    } else if (live.remoteShim && !live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed && live.remoteShim.seq > 0) {
-      live.child.stdin.write(JSON.stringify({ op: 'ack', seq: live.remoteShim.seq }) + '\n');
+  // A frame can still be buffered behind an output mark, a partial line or a plot.
+  // Persist a cursor only once its effects are reflected in the corresponding state.
+  private rememberFrame(live: Live, seq: number) {
+    if (live.held.length || live.awaiting || live.answers || live.printed) return;
+    live.order = live.order.then(() => {
+      if (!live.processExited) this.supervisorSeqs[live.record.sessionId] = seq;
+    });
+  }
+
+  private async commitAnswer(live: Live) {
+    const seq = live.supervised?.seq ?? live.remoteShim?.seq ?? 0;
+    if (seq && !live.processExited) this.supervisorSeqs[live.record.sessionId] = seq;
+    // On a failed write the supervisor retains its replay. run() waits for a
+    // successful commit (or reports the storage error), even for a timed-out wait.
+    try { await this.save(); } catch { return; }
+    if (live.detaching) return;
+    this.options.onChange?.();
+    if (live.supervised && !live.supervised.socket.destroyed && seq > 0) {
+      live.supervised.socket.write(JSON.stringify({ op: 'ack', seq }) + '\n');
+    } else if (live.remoteShim && !live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed && seq > 0) {
+      live.child.stdin.write(JSON.stringify({ op: 'ack', seq }) + '\n');
     }
   }
   private upsertReceipt(cell: CellRecord, requestDigest?: string) {
@@ -852,6 +900,17 @@ export class KernelHost {
     inheritCellPlaces(state);
     this.programs = state.programs ?? {};
     this.checkpoints = state.checkpoints ?? [];
+    this.checkpointReceipts = new Map(Object.entries(state.checkpointReceipts ?? {}));
+    // Import still-visible identities on upgrade before an automatic save can replace them.
+    for (const c of this.checkpoints) if (c.changeId) {
+      const key = requestKey(c.by, c.changeId);
+      if (this.checkpointReceipts.has(key)) continue;
+      const legacyPlace = c.place?.placeId ?? 'local';
+      const requestDigest = checkpointDigest({ language: c.language, purpose: c.purpose ?? undefined,
+        notebook: c.forkedFrom ? c.forkedFrom.notebook ?? undefined : c.notebook,
+        forkTo: c.forkedFrom ? c.notebook : undefined, fromCheckpointId: c.forkedFrom?.checkpointId }, legacyPlace);
+      this.checkpointReceipts.set(key, { requestDigest, checkpointId: c.checkpointId, legacyPlace });
+    }
     this.supervisorSeqs = state.supervisorSeqs ?? {};
     this.sessions = state.sessions; this.cells = state.cells;
     this.receipts = Array.isArray(state.receipts) ? state.receipts : [];
@@ -918,16 +977,17 @@ export class KernelHost {
   }
   private save() {
     clearTimeout(this.saveTimer); this.saveTimer = undefined;
-    this.writing = this.writing.then(async () => atomicJson(path.join(await this.folder(), 'state.json'), {
-      retiredRuns: Object.fromEntries(this.retiredRuns),
+    // Keep each caller's failure visible but permit a later write to retain the evidence.
+    this.writing = this.writing.catch(() => {}).then(async () => atomicJson(path.join(await this.folder(), 'state.json'), {
+      retiredRuns: Object.fromEntries(this.retiredRuns), checkpointReceipts: Object.fromEntries(this.checkpointReceipts),
       sessions: this.sessions ?? [], cells: this.cells, receipts: this.receipts, programs: this.programs,
       checkpoints: this.checkpoints, supervisorSeqs: this.supervisorSeqs,
     }));
     return this.writing;
   }
   // Output arrives in many small pieces; it is written at most twice a second.
-  private soon() { this.options.onChange?.(); this.saveTimer ??= setTimeout(() => void this.save(), 500); }
-  private changed() { void this.save().then(() => this.options.onChange?.()); }
+  private soon() { this.options.onChange?.(); this.saveTimer ??= setTimeout(() => this.changed(), 500); }
+  private changed() { void this.save().then(() => this.options.onChange?.(), () => {}); }
 
   // A detached transport must not authorize replacing a potentially running workspace.
   connectedRemoteSessionIds() {
@@ -959,8 +1019,18 @@ export class KernelHost {
   }
 
   // Full retained cell history (up to maxCells), without read()'s default 200-cell display window.
+  private async observedCells() {
+    if (!this.loading) return (await readKernelHistory(this.root)).cells;
+    await this.loading;
+    return this.cells;
+  }
+
   async retainedCells() {
-    await this.load();
+    if (!this.loading) {
+      const { cells, omitted } = await readKernelHistory(this.root);
+      return { cells, omitted };
+    }
+    await this.loading;
     return {
       cells: structuredClone(this.cells),
       omitted: Math.max(0, this.receipts.length - this.cells.length),
@@ -968,7 +1038,8 @@ export class KernelHost {
   }
 
   async read(limit = 200, cellId?: string) {
-    const sessions = await this.load();
+    if (!this.loading) return readKernelSnapshotCold(this.root, limit, cellId);
+    const sessions = await this.loading;
     const cells = cellId ? this.cells.filter(c => c.cellId === cellId) : this.cells.slice(-limit);
     return {
       sessions: structuredClone([...sessions].reverse()),
@@ -978,18 +1049,7 @@ export class KernelHost {
     };
   }
 
-  // Each cell as a timeline event: who ran it, from when it started (or was queued) to when it
-  // ended, in which session and place, named by its purpose or its first line of code.
-  async events(limit = 200) {
-    const sessions = await this.load(), places = new Map(sessions.map(s => [s.sessionId, s.place?.label ?? null]));
-    const outcome: Record<CellRecord['state'], TimelineEvent['outcome']> = { queued: 'running', running: 'running', done: 'done', error: 'failed', interrupted: 'stopped', 'not-run': 'stopped', unknown: 'unknown' };
-    const events = this.cells.slice(-limit).reverse().map((c): TimelineEvent => {
-      const place = places.get(c.sessionId);
-      return { id: c.cellId, by: c.by, action: 'run', label: timelineLabel(c.purpose ?? c.code, 'A cell'), where: (c.language === 'r' ? 'R' : 'Python') + (place ? ' on ' + place : ''),
-        startedAt: c.startedAt ?? c.queuedAt, endedAt: c.endedAt, outcome: outcome[c.state] };
-    });
-    return { events, omitted: Math.max(0, this.cells.length - limit) };
-  }
+  async events(limit = 200) { return kernelEvents(await this.read(limit)); }
 
   async run(input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; waitMs?: number; place?: string; interpreter?: string; restore?: boolean }) {
     await this.load();
@@ -1002,7 +1062,10 @@ export class KernelHost {
     });
     const receipt = this.receipts.find(r => r.changeId === input.changeId && r.by === input.by);
     const liveCell = queued.evicted ? queued.cell : (this.cells.find(c => c.cellId === queued.cell.cellId) ?? queued.cell);
-    return { cell: structuredClone(liveCell), session: this.sessionFor(liveCell, receipt) };
+    const result = { cell: structuredClone(liveCell), session: this.sessionFor(liveCell, receipt) };
+    // A timeout or a duplicate request can observe a terminal state before finish() wakes waiters.
+    if (ended(result.cell.state)) await this.writing.catch(() => this.save());
+    return result;
   }
 
   private async queue(input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; place?: string; interpreter?: string; restore?: boolean }): Promise<{ cell: CellRecord; evicted?: boolean }> {
@@ -1093,10 +1156,24 @@ export class KernelHost {
       ...(live.place ? { placeId: live.place.placeId } : {}),
       ...(input.notebook ? { notebook: input.notebook } : {}), ...(replaced ? { replaces: replaced.cellId } : {}),
       queuedAt: now(), startedAt: null, endedAt: null, state: 'queued', number: live.record.cells, outputs: [], bytes: 0, kept: 0, cut: false, interrupt: null, problem: null, defined: [], removed: [], used: [], files: [] };
-    this.cells.push(cell); live.queue.push(cell);
+    this.cells.push(cell);
     this.upsertReceipt(cell, reqDigest);
-    this.changed();
-    await this.pump(live);
+    // A ready or done callback can pump independently of the caller accepting this request.
+    try { await this.save(); }
+    catch (error) {
+      Object.assign(cell, { state: 'not-run', endedAt: now(), problem: 'The request could not be saved. No code was sent.' });
+      this.upsertReceipt(cell);
+      throw error;
+    }
+    if (live.stopping || live.detaching || live.processExited || live.record.state === 'ended') {
+      Object.assign(cell, { state: 'not-run', endedAt: now(), problem: live.record.problem ?? 'The session closed before this cell ran.' });
+      this.upsertReceipt(cell);
+      await this.save();
+    } else {
+      live.queue.push(cell);
+      await this.pump(live);
+    }
+    this.options.onChange?.();
     return { cell };
   }
 
@@ -1135,7 +1212,6 @@ export class KernelHost {
         try { ev = JSON.parse(line); } catch { continue; }
         if (Number.isInteger(ev?.seq) && ev.seq > 0 && live.supervised) {
           live.supervised.seq = ev.seq;
-          this.supervisorSeqs[live.record.sessionId] = ev.seq;
         }
         if (ev.stream === 'stdout') this.printed(live, out(String(ev.data ?? '')), raw('stdout'));
         else if (ev.stream === 'stderr') raw('stderr')(err(String(ev.data ?? '')));
@@ -1148,6 +1224,7 @@ export class KernelHost {
           if (restErr) raw('stderr')(restErr);
           finishExit(ev.data?.code ?? null);
         }
+        if (Number.isInteger(ev.seq) && ev.seq > 0) this.rememberFrame(live, ev.seq);
       }
     });
     socket.on('close', () => {
@@ -1156,12 +1233,12 @@ export class KernelHost {
     socket.on('error', () => {});
   }
 
-  private connectSupervisor(lease: LeaseFile, fromSeq: number, timeoutMs = 2000): Promise<{ socket: net.Socket; pid: number | null; initialLines: string[] } | null> {
+  private connectSupervisor(lease: LeaseFile, fromSeq: number, timeoutMs = 2000): Promise<{ socket: net.Socket; pid: number | null; lastRunId?: string | null; initialLines: string[] } | null> {
     return new Promise(resolve => {
       let settled = false, buf = '';
       const socket = net.createConnection(lease.socketPath);
       socket.setEncoding('utf8');
-      const done = (val: { socket: net.Socket; pid: number | null; initialLines: string[] } | null) => {
+      const done = (val: { socket: net.Socket; pid: number | null; lastRunId?: string | null; initialLines: string[] } | null) => {
         if (settled) return;
         settled = true; clearTimeout(timer);
         socket.removeAllListeners('data'); socket.removeAllListeners('error'); socket.removeAllListeners('close');
@@ -1180,11 +1257,21 @@ export class KernelHost {
         let msg: any;
         try { msg = JSON.parse(first); } catch { done(null); return; }
         if (msg?.stream !== 'attached') { done(null); return; }
-        done({ socket, pid: Number.isInteger(msg.pid) ? msg.pid : lease.pid, initialLines: rest ? [rest] : [] });
+        done({ socket, pid: Number.isInteger(msg.pid) ? msg.pid : lease.pid, lastRunId: msg.lastRunId, initialLines: rest ? [rest] : [] });
       });
       socket.once('error', () => done(null));
       socket.once('close', () => done(null));
     });
+  }
+
+  // A supervisor from an earlier build omits lastRunId. Its silence cannot disprove a live run.
+  private reconcileDispatch(record: SessionRecord, current: CellRecord | null, lastRunId?: string | null) {
+    if (!current || lastRunId === undefined || lastRunId === current.cellId) return false;
+    Object.assign(current, { state: 'unknown', endedAt: now(), problem: 'The supervisor did not confirm dispatch. The cell was not repeated.' });
+    record.state = 'idle';
+    this.upsertReceipt(current);
+    this.finish(current);
+    return true;
   }
 
   private async reattachSupervised(record: SessionRecord, cells: CellRecord[], root: string, lease: LeaseFile, leaseFile: string, fromSeq: number): Promise<{ ok: boolean; changed: boolean }> {
@@ -1196,16 +1283,17 @@ export class KernelHost {
     if (record.state !== 'starting') resolveReady();
     const windows = process.platform === 'win32';
     const forks = !windows && record.language === 'r' && this.limits.inspectForkShare > 0 ? await fs.mkdtemp(path.join(os.tmpdir(), 'rho-kernel-forks-')).catch(() => null) : null;
-    const current = cells.find(c => c.sessionId === record.sessionId && c.state === 'running') ?? null;
+    let current = cells.find(c => c.sessionId === record.sessionId && c.state === 'running') ?? null;
     const queued = cells.filter(c => c.sessionId === record.sessionId && c.state === 'queued');
-    let settledQueued = false;
+    let reconciled = false;
     // Undispatched queued cells from a prior host lifetime never entered the runner; settle them
     // explicitly as not-run so neither reattach nor passive kernel.read can trigger code execution.
     for (const c of queued) {
       Object.assign(c, { state: 'not-run', endedAt: c.endedAt ?? now(), problem: 'Rho closed before this cell ran.' });
       this.upsertReceipt(c);
-      settledQueued = true;
+      reconciled = true;
     }
+    if (this.reconcileDispatch(record, current, connected.lastRunId)) { current = null; reconciled = true; }
     const startedProg = record.program && !path.isAbsolute(record.program) ? path.resolve(root, record.program) : record.program ?? null;
     const live: Live = {
       started: startedProg, root, ended: endedPromise, settle, readySettled, resolveReady,
@@ -1223,7 +1311,7 @@ export class KernelHost {
     });
     this.wireSupervisorStreams(live, connected.socket, record.program ?? (record.language === 'r' ? 'Rscript' : 'python3'));
     for (const chunk of connected.initialLines) connected.socket.emit('data', chunk);
-    return { ok: true, changed: settledQueued };
+    return { ok: true, changed: reconciled };
   }
 
   private wireRemoteShimChild(live: Live, child: ChildProcess, programName: string, preloadedLines: string[] = [], alreadyAttached = false) {
@@ -1264,7 +1352,6 @@ export class KernelHost {
       if (typeof ev.stream === 'string') {
         if (Number.isInteger(ev.seq) && ev.seq > 0 && live.remoteShim) {
           live.remoteShim.seq = Math.max(live.remoteShim.seq, ev.seq);
-          this.supervisorSeqs[live.record.sessionId] = live.remoteShim.seq;
         }
         if (ev.stream === 'attached') {
           if (!live.record.place?.slurm && Number.isInteger(ev.pid) && ev.pid > 1) {
@@ -1287,6 +1374,7 @@ export class KernelHost {
         } else if (ev.stream === 'exit') {
           finishExit(ev.data?.code ?? null);
         }
+        if (Number.isInteger(ev.seq) && ev.seq > 0) this.rememberFrame(live, ev.seq);
       } else if (typeof ev.kind === 'string') {
         // Remote host lacked python3 and fell back to direct exec Rscript/python3.
         directFallback = true;
@@ -1362,7 +1450,6 @@ export class KernelHost {
         live.child = null;
         live.remoteShim.detached = true;
         clearTimeout(live.slurmTimer);
-        this.supervisorSeqs[live.record.sessionId] = live.remoteShim.seq;
         live.record.problem = `The connection to ${live.place!.label} was lost. The remote session stays alive there and will reconnect automatically.`;
         this.changed();
         return;
@@ -1371,14 +1458,14 @@ export class KernelHost {
     });
   }
 
-  private async connectRemoteAttach(place: Place, shimPath: string, sessionId: string, fromSeq: number, root: string, timeoutMs = 15000): Promise<{ ok: true; child: ChildProcess; pid: number | null; initialLines: string[] } | { ok: false; gone: boolean }> {
+  private async connectRemoteAttach(place: Place, shimPath: string, sessionId: string, fromSeq: number, root: string, timeoutMs = 15000): Promise<{ ok: true; child: ChildProcess; pid: number | null; lastRunId?: string | null; initialLines: string[] } | { ok: false; gone: boolean }> {
     const child = await this.transport(place).spawn(place, remoteShimAttachCommand(place, shimPath, sessionId, fromSeq), root);
     return new Promise(resolve => {
       let done = false;
       let buf = '';
       let markerSeen = false;
       const shimMarker = '\x1eRHO\x1e\n';
-      const finish = (res: { ok: true; child: ChildProcess; pid: number | null; initialLines: string[] } | { ok: false; gone: boolean }) => {
+      const finish = (res: { ok: true; child: ChildProcess; pid: number | null; lastRunId?: string | null; initialLines: string[] } | { ok: false; gone: boolean }) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
@@ -1409,7 +1496,7 @@ export class KernelHost {
         try { msg = JSON.parse(first); } catch { finish({ ok: false, gone: false }); return; }
         if (msg?.stream !== 'attached') { finish({ ok: false, gone: false }); return; }
         const initialLines = rest.split('\n').filter(Boolean);
-        finish({ ok: true, child, pid: Number.isInteger(msg.pid) && msg.pid > 1 ? msg.pid : null, initialLines });
+        finish({ ok: true, child, pid: Number.isInteger(msg.pid) && msg.pid > 1 ? msg.pid : null, lastRunId: msg.lastRunId, initialLines });
       };
       child.stdout!.setEncoding('utf8');
       child.stdin!.on('error', () => {});
@@ -1436,6 +1523,7 @@ export class KernelHost {
         }
         return false;
       }
+      if (this.reconcileDispatch(live.record, live.current, res.lastRunId)) live.current = null;
       live.child = res.child;
       rs.detached = false;
       if (res.pid && !live.record.place?.slurm) { live.remotePid = res.pid; live.record.pid = res.pid; }
@@ -1452,17 +1540,17 @@ export class KernelHost {
   }
 
   private async reattachRemoteFromLease(record: SessionRecord, cells: CellRecord[], root: string, place: Place, lease: RemoteLeaseFile, leaseFile: string, fromSeq: number): Promise<{ ok: boolean; changed: boolean; gone: boolean }> {
-    const current = cells.find(c => c.sessionId === record.sessionId && c.state === 'running') ?? null;
+    let current = cells.find(c => c.sessionId === record.sessionId && c.state === 'running') ?? null;
     const queued = cells.filter(c => c.sessionId === record.sessionId && c.state === 'queued');
-    let settledQueued = false;
+    let reconciled = false;
     for (const c of queued) {
       Object.assign(c, { state: 'not-run', endedAt: c.endedAt ?? now(), problem: 'Rho closed before this cell ran.' });
       this.upsertReceipt(c);
-      settledQueued = true;
+      reconciled = true;
     }
     const res = await this.connectRemoteAttach(place, lease.shimPath, lease.sessionId, fromSeq, root, 10000);
     if (!res.ok) {
-      if (res.gone) return { ok: false, changed: settledQueued, gone: true };
+      if (res.gone) return { ok: false, changed: reconciled, gone: true };
       record.problem = unverifiedRemote;
       // Host temporarily unreachable: keep Live entry in detached state so later calls auto-reconnect!
       let settle = () => {}, resolveReady = () => {};
@@ -1477,7 +1565,7 @@ export class KernelHost {
         printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks: null, forkGone: null,
       };
       this.live.set(slot(record.language, record.notebook), live);
-      return { ok: false, changed: settledQueued, gone: false };
+      return { ok: false, changed: reconciled, gone: false };
     }
     let settle = () => {}, resolveReady = () => {};
     const endedPromise = new Promise<void>(r => { settle = r; });
@@ -1490,13 +1578,14 @@ export class KernelHost {
       answers: '', early: '', order: Promise.resolve(), queue: [], current, stopping: false,
       printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks: null, forkGone: null,
     };
+    if (this.reconcileDispatch(record, current, res.lastRunId)) { current = null; reconciled = true; }
     if (res.pid && !record.place?.slurm) record.pid = res.pid;
     record.problem = null;
     this.live.set(slot(record.language, record.notebook), live);
     this.wireRemoteShimChild(live, res.child, record.language === 'r' ? 'Rscript' : 'python3', res.initialLines, true);
     await live.order;
     this.armSlurmSave(live);
-    return { ok: true, changed: settledQueued || !!record.slurmTime, gone: false };
+    return { ok: true, changed: reconciled || !!record.slurmTime, gone: false };
   }
 
   // The notebook's live session of the language, started for this caller when there is none: where
@@ -1820,15 +1909,42 @@ export class KernelHost {
   }
 
   private async pump(live: Live) {
-    if (live.current || live.looking || live.record.state !== 'idle' || !live.queue.length) return;
+    if (live.current || live.looking || live.record.state !== 'idle' || !live.queue.length ||
+        live.detaching || live.stopping || live.processExited || live.remoteShim?.detached) return;
     const cell = live.queue.shift()!;
     live.current = cell; cell.state = 'running'; cell.startedAt = now(); live.record.state = 'busy';
     cell.program = live.record.program ?? null; cell.version = live.record.version;
     this.upsertReceipt(cell);
+    // Recovery must allow for a dispatch from the moment the running receipt commits.
+    live.pendingDispatch = cell;
+    let plots: string | null;
+    try {
+      plots = live.place ? null : await this.plots();
+      await this.save();
+    } catch {
+      this.cancelDispatch(live, cell, 'The dispatch could not be saved. No code was sent.');
+      return;
+    } finally {
+      if (live.pendingDispatch === cell) live.pendingDispatch = undefined;
+    }
+    if (live.current !== cell || live.stopping || live.detaching || live.processExited || live.remoteShim?.detached || cell.interrupt) {
+      this.cancelDispatch(live, cell, cell.interrupt ? 'Cancelled before dispatch.' : 'The session became unavailable before dispatch.');
+      return;
+    }
     // A session on a server draws in its own temporary folder and sends each plot with its answer.
-    this.writeRunner(live, JSON.stringify({ op: 'run', id: cell.cellId, number: cell.number, code: cell.code, plots: live.place ? null : await this.plots(), inline: !!live.place, maxFigureBytes: this.limits.maxFigureBytes, maxPlots: this.limits.maxPlots, maxVariables: this.limits.maxVariables,
-      ...(live.forks ? { fork: { dir: live.forks, maxBytes: Math.floor(os.totalmem() * this.limits.inspectForkShare) } } : {}) }) + '\n');
+    this.writeRunner(live, JSON.stringify({ op: 'run', id: cell.cellId, number: cell.number, code: cell.code, plots, inline: !!live.place, maxFigureBytes: this.limits.maxFigureBytes, maxPlots: this.limits.maxPlots, maxVariables: this.limits.maxVariables,
+      ...(live.forks ? { fork: { dir: live.forks, maxBytes: Math.floor(os.totalmem() * this.limits.inspectForkShare) } } : {}) }) + '\n', cell.cellId);
+    this.options.onChange?.();
+  }
+
+  private cancelDispatch(live: Live, cell: CellRecord, problem: string) {
+    if (live.current !== cell || ended(cell.state)) return;
+    Object.assign(cell, { state: 'not-run', endedAt: now(), problem });
+    live.current = null; live.record.state = 'idle';
+    this.upsertReceipt(cell);
     this.changed();
+    this.finish(cell);
+    void this.pump(live);
   }
 
   private append(cell: CellRecord, kind: 'stdout' | 'stderr' | 'warning' | 'error', text: string) {
@@ -1896,8 +2012,7 @@ export class KernelHost {
         if (!live.stopping && !live.processExited && record.state !== 'ended') record.state = 'idle';
         live.resolveReady();
         this.armSlurmSave(live);
-        this.ackSupervisor(live);
-        this.changed();
+        await this.commitAnswer(live);
         await this.pump(live);
       };
       if (restoreTarget) { void finishReady(); return; }
@@ -1982,10 +2097,10 @@ export class KernelHost {
       Object.assign(record, { state: 'idle', variables: after, variablesOmitted: msg.variables?.omitted ?? 0, variablesAt: now() });
       live.current = null;
       this.upsertReceipt(cell);
-      this.ackSupervisor(live);
-      this.finish(cell);
+      try { await this.commitAnswer(live); }
+      finally { this.finish(cell); }
       this.armSlurmSave(live, true);
-      this.changed(); await this.pump(live);
+      await this.pump(live);
     }
   }
   private finish(cell: CellRecord) { for (const resolve of this.waiters.get(cell.cellId) ?? []) resolve(); this.waiters.delete(cell.cellId); }
@@ -2043,12 +2158,16 @@ export class KernelHost {
     const cell = this.cells.find(c => c.cellId === cellId);
     requireThat(cell, 'not_found', 'This cell is not in the session record.');
     const live = [...this.live.values()].find(l => l.record.sessionId === cell.sessionId);
-    if (live && cell.state === 'running' && live.current === cell && !cell.interrupt) { cell.interrupt = { by, at: now() }; this.signal(live, 'SIGINT'); this.changed(); }
-    else if (live && cell.state === 'queued') {
+    if (live && cell.state === 'running' && live.current === cell && !cell.interrupt) {
+      cell.interrupt = { by, at: now() };
+      // During the dispatch write the interpreter is still idle. pump() will cancel the send.
+      if (live.pendingDispatch !== cell) this.signal(live, 'SIGINT');
+      this.changed();
+    } else if (live && cell.state === 'queued') {
       live.queue.splice(live.queue.indexOf(cell), 1);
       Object.assign(cell, { state: 'not-run', endedAt: now(), interrupt: { by, at: now() } });
       this.upsertReceipt(cell);
-      this.finish(cell); this.changed();
+      this.changed(); this.finish(cell);
     }
     return { cell: structuredClone(cell) };
   }
@@ -2120,7 +2239,7 @@ export class KernelHost {
     return 'empty';
   }
 
-  private async captureCheckpoint(live: Live, opts: { by: string; purpose: string | null; changeId: string | null; auto: boolean; forkTo?: string }): Promise<CheckpointRecord | null> {
+  private async captureCheckpoint(live: Live, opts: { by: string; purpose: string | null; changeId: string | null; auto: boolean; forkTo?: string; requestDigest?: string }): Promise<CheckpointRecord | null> {
     if (live.remoteShim?.detached || live.stopping || live.processExited || live.record.state !== 'idle' || live.current || live.queue.length) return null;
     const limits = this.limits;
     const maxBytes = opts.auto ? limits.checkpointAutoBytes : limits.checkpointManualBytes;
@@ -2186,6 +2305,9 @@ export class KernelHost {
       const timing = live.record.slurmTime;
       if (timing && Date.now() >= Date.parse(timing.saveAt)) timing.status = 'saved';
     }
+    if (opts.changeId && opts.requestDigest) {
+      this.checkpointReceipts.set(requestKey(opts.by, opts.changeId), { requestDigest: opts.requestDigest, checkpointId: ckptId });
+    }
     await this.save();
     if (previous && previous.checkpointId !== ckptId) {
       await this.checkpointPath(previous, 'remove', live.place).catch(() => {});
@@ -2243,7 +2365,7 @@ export class KernelHost {
     });
   }
 
-  async checkpoint(input: { language: Language; notebook?: string; place?: string; purpose?: string; changeId?: string; discard?: boolean; forkTo?: string; fromCheckpointId?: string }, by: string) {
+  async checkpoint(input: CheckpointInput, by: string) {
     await this.load();
     requireThat(input.notebook === undefined || new RegExp(notebookPattern).test(input.notebook), 'invalid', 'Name the notebook by the identity its cells carry.');
     return this.exclusive(async () => {
@@ -2253,26 +2375,32 @@ export class KernelHost {
         requireThat(new RegExp(notebookPattern).test(forkTo) && forkTo !== input.notebook &&
           !input.discard && !!input.changeId, 'invalid', 'A fork needs a different notebook identity and a changeId.');
       }
+      const key = input.changeId ? requestKey(by, input.changeId) : undefined;
+      const receipt = key ? this.checkpointReceipts.get(key) : undefined;
+      const requestDigest = checkpointDigest(input, receipt?.legacyPlace);
+      if (receipt) {
+        requireThat(receipt.requestDigest === requestDigest, 'conflict', 'This change identity already names a different checkpoint.');
+        await this.writing.catch(() => this.save());
+        if (receipt.checkpointId === null) return { checkpoint: null };
+        const known = this.checkpoints.find(c => c.checkpointId === receipt.checkpointId);
+        requireThat(known, 'not_found', 'Checkpoint ' + receipt.checkpointId + ' was replaced or discarded. No new checkpoint was saved.',
+          { checkpointId: receipt.checkpointId });
+        return { checkpoint: structuredClone(known) };
+      }
+      requireThat(!key || this.checkpointReceipts.size < this.limits.maxCheckpointRequests, 'limit',
+        'Checkpoint request history is full. Increase maxCheckpointRequests before submitting another identity.',
+        { limit: 'maxCheckpointRequests', maximum: this.limits.maxCheckpointRequests });
       if (input.discard) {
         const chosen = input.place ?? (await this.placeState()).use[input.language] ?? 'local';
         const prev = this.checkpointOf(input.language, input.notebook, chosen);
         if (prev) {
           await this.checkpointPath(prev, 'remove', prev.place ? await this.placeOf(chosen) : null);
           this.checkpoints = this.checkpoints.filter(c => c !== prev);
-          await this.save();
-          this.options.onChange?.();
         }
+        if (key) this.checkpointReceipts.set(key, { requestDigest, checkpointId: null });
+        if (prev || key) await this.save();
+        if (prev) this.options.onChange?.();
         return { checkpoint: null };
-      }
-      if (input.changeId) {
-        const known = this.checkpoints.find(c => c.by === by && c.changeId === input.changeId);
-        if (known) {
-          requireThat(known.language === input.language && known.notebook === (forkTo ?? input.notebook) &&
-            (input.place === undefined || (known.place?.placeId ?? 'local') === input.place) &&
-            known.purpose === (input.purpose?.trim().slice(0, 200) || null) &&
-            (forkTo ? known.forkedFrom?.notebook === (input.notebook ?? null) && known.forkedFrom.checkpointId === fromCheckpointId : !known.forkedFrom), 'conflict', 'This change identity already names a different checkpoint.');
-          return { checkpoint: structuredClone(known) };
-        }
       }
       if (forkTo) {
         const used = (c: { notebook?: string; language: Language }) => c.notebook === forkTo && c.language === input.language;
@@ -2296,6 +2424,7 @@ export class KernelHost {
             throw e;
           }
           this.checkpoints.push(copy);
+          this.checkpointReceipts.set(key!, { requestDigest, checkpointId: copy.checkpointId });
           await this.save();
           this.options.onChange?.();
           return { checkpoint: structuredClone(copy) };
@@ -2308,7 +2437,7 @@ export class KernelHost {
       requireThat(!live.remoteShim?.detached, 'unavailable', 'Reconnect the remote session before saving a checkpoint.');
       requireThat(live.record.state === 'idle' && !live.current && !live.queue.length, 'conflict', `Wait for the running cell in the ${which} to finish before saving a checkpoint.`);
       const saving = live.lookups.then(() => this.captureCheckpoint(live, {
-        by, forkTo, purpose: input.purpose?.trim().slice(0, 200) || null, changeId: input.changeId ?? null, auto: false,
+        by, forkTo, requestDigest, purpose: input.purpose?.trim().slice(0, 200) || null, changeId: input.changeId ?? null, auto: false,
       }));
       live.lookups = saving.then(() => {}, () => {});
       const saved = await saving;
@@ -2364,12 +2493,11 @@ export class KernelHost {
   // Readings of one session go one at a time, and a cell queued meanwhile starts when a reading
   // of the session itself ends. The value is read as the session holds it now.
   async inspect(input: InspectInput, tries = 0): Promise<{ state: string; sessionId: string | null; afterCell: number; runningCell: number | null; readAt: string; problem: string | null; object: unknown }> {
-    await this.load();
+    await this.loading;
     const live = this.live.get(slot(input.language, input.notebook));
-    if (live?.remoteShim?.detached && !live.stopping) await this.reattachRemoteLive(live).catch(() => false);
     const answer = (state: string, extra: { problem?: string | null; object?: unknown; runningCell?: number | null } = {}) => ({ state, sessionId: live?.record.sessionId ?? null, afterCell: live?.record.cells ?? 0, runningCell: extra.runningCell ?? null, readAt: now(), problem: extra.problem ?? null, object: extra.object ?? null });
     if (!live || live.stopping || live.record.state === 'ended') return answer('none', { problem: `There is no live ${sessionName(input.language, input.notebook)}.` });
-    if (live.remoteShim?.detached) return answer('busy', { problem: live.record.problem ?? 'Reconnecting to the remote session.' });
+    if (live.remoteShim?.detached) return answer('busy', { problem: live.record.problem ?? 'Reconnect to the remote session before inspecting it.' });
     const cell = live.current;
     const page = JSON.stringify(this.question(input));
     if (cell && live.forks && tries < 3) {
@@ -2448,12 +2576,12 @@ export class KernelHost {
   // session is held while it answers; one that has not answered within completeTimeoutMs is
   // interrupted, and the cells waiting go on whether it answers or not.
   async complete(input: { language: Language; notebook?: string; line: string }) {
-    await this.load();
+    await this.loading;
     const limits = this.limits, live = this.live.get(slot(input.language, input.notebook));
     requireThat(input.line.length <= limits.completeLineChars, 'invalid', `A line of at most ${limits.completeLineChars} characters is completed.`, { limit: 'completeLineChars' });
     const answer = (state: string, extra: { from?: number; items?: Completion[]; omitted?: number; problem?: string | null } = {}) => ({ state, sessionId: live?.record.sessionId ?? null, from: extra.from ?? input.line.length, items: extra.items ?? [], omitted: extra.omitted ?? 0, problem: extra.problem ?? null });
     if (!live || live.stopping) return answer('none');
-    const busy = () => live.record.state !== 'idle' || !!live.current || live.queue.length > 0;
+    const busy = () => !!live.remoteShim?.detached || live.record.state !== 'idle' || !!live.current || live.queue.length > 0;
     if (busy()) return answer('busy');
     const reading = live.lookups.then(() => {
       if (busy() || live.stopping) return answer(live.record.state === 'ended' ? 'ended' : 'busy');
@@ -2830,8 +2958,7 @@ export class KernelHost {
   serverSkill(server: string, name: string) { return this.hoploom.skill(server, name); }
 
   async plot(cellId: string, plot: number) {
-    await this.load();
-    const cell = this.cells.find(c => c.cellId === cellId);
+    const cell = (await this.observedCells()).find(c => c.cellId === cellId);
     requireThat(cell, 'not_found', 'This cell is not in the session record.');
     const output = cell.outputs.find(o => o.kind === 'plot' && o.plot === plot) as Extract<Output, { kind: 'plot' }> | undefined;
     requireThat(output, 'not_found', 'This cell kept no such plot.');
@@ -2841,8 +2968,7 @@ export class KernelHost {
 
   // The figure record an extension kept for a plot, as it wrote it; the figures plugin reads it.
   async figureRecord(cellId: string, plot: number) {
-    await this.load();
-    const cell = this.cells.find(c => c.cellId === cellId);
+    const cell = (await this.observedCells()).find(c => c.cellId === cellId);
     requireThat(cell, 'not_found', 'This cell is not in the session record.');
     const output = cell.outputs.find(o => o.kind === 'plot' && o.plot === plot) as Extract<Output, { kind: 'plot' }> | undefined;
     requireThat(output, 'not_found', 'This cell kept no such plot.');
@@ -2856,10 +2982,10 @@ export class KernelHost {
   // Identical rendered bytes may have different row bindings. Keep the latest
   // occurrence per path, loading another record only when the caller names it.
   async savedFigure(sha256: string, page = 1) {
-    await this.load();
+    const cells = await this.observedCells();
     let problem: string | undefined;
     const matches = new Map<string, { cell: CellRecord; saved: SavedFigure }>();
-    for (const cell of [...this.cells].reverse()) for (const saved of [...(cell.saved ?? [])].reverse()) {
+    for (const cell of [...cells].reverse()) for (const saved of [...(cell.saved ?? [])].reverse()) {
       if (saved.sha256 === sha256 && (saved.page ?? 1) === page && !matches.has(saved.path)) matches.set(saved.path, { cell, saved });
     }
     const read = async (filePath: string) => {
@@ -2904,6 +3030,9 @@ export class KernelHost {
   async close(options: { detach?: boolean; save?: boolean } = {}) {
     this.closingFiles = true;
     for (const id of this.fileLinks.keys()) this.disconnectFiles(id);
+    // A read-only host (for example a plot lookup) owns neither sessions nor state.
+    if (!this.loading) return;
+    await this.loading;
     const detach = options.detach ?? !!this.options.keepSessions;
     const toStop: Live[] = [];
     for (const live of [...this.live.values()]) {
@@ -2921,7 +3050,6 @@ export class KernelHost {
         live.looking?.done({ state: 'ended', problem: 'Rho closed while the value was read.' });
         if (live.forks) void fs.rm(live.forks, { recursive: true, force: true }).catch(() => {});
         clearTimeout(live.timer); clearTimeout(live.release);
-        this.ackSupervisor(live);
         live.supervised.socket.removeAllListeners('data');
         live.supervised.socket.end();
         this.notifyProcess({
@@ -2943,8 +3071,6 @@ export class KernelHost {
         live.queue.length = 0;
         live.looking?.done({ state: 'ended', problem: 'Rho closed while the value was read.' });
         clearTimeout(live.timer); clearTimeout(live.release);
-        this.supervisorSeqs[live.record.sessionId] = live.remoteShim.seq;
-        this.ackSupervisor(live);
         // Close SSH attach stdin WITHOUT sending stop: remote zero-Node shim keeps runner alive!
         if (live.child) {
           live.child.stdout?.removeAllListeners('data');

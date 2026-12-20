@@ -159,6 +159,7 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
     output_lock = threading.Lock()
     events = []  # list of (seq, encoded_line_bytes)
     seq_counter = 0
+    last_run_id = None
     buffered_bytes = 0
     active_client = [None]
     child_exited = [None]
@@ -353,7 +354,7 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
     )
 
     def handle_client(conn: socket.socket) -> None:
-        nonlocal buffered_bytes
+        nonlocal buffered_bytes, last_run_id
         conn.settimeout(5.0)
         buf = b""
         authed = False
@@ -385,6 +386,7 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
                                 prev = active_client[0]
                                 active_client[0] = conn
                                 detach_deadline[0] = float("inf")
+                                accepted_run = last_run_id
                                 replay = [raw for (s, raw) in events if s > from_seq]
                                 pid = child_holder[0].pid if child_holder[0] else None
                             if prev is not None and prev is not conn:
@@ -392,7 +394,7 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
                                     prev.close()
                                 except OSError:
                                     pass
-                            attached_line = (json.dumps({"seq": 0, "stream": "attached", "pid": pid}) + "\n").encode("utf-8")
+                            attached_line = (json.dumps({"seq": 0, "stream": "attached", "pid": pid, "lastRunId": accepted_run}) + "\n").encode("utf-8")
                             if not send_raw(conn, attached_line):
                                 return
                             for raw in replay:
@@ -405,6 +407,11 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
                         ch = child_holder[0]
                         if ch and ch.stdin and child_exited[0] is None:
                             try:
+                                with lock:
+                                    if active_client[0] is not conn:
+                                        return
+                                    if isinstance(msg.get("runId"), str):
+                                        last_run_id = msg["runId"]
                                 ch.stdin.write(str(msg.get("data", "")).encode("utf-8"))
                                 ch.stdin.flush()
                             except OSError:
