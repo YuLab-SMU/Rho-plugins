@@ -64,7 +64,7 @@ const useAsked = () => useSyncExternalStore(listener => { listeners.add(listener
 
 // The shell mounts the chooser outside clipped window headers, even when
 // the Notebook itself has portaled its controls into another view.
-const PlacePopover = createContext<ComponentType<{
+export const PlacePopover = createContext<ComponentType<{
   anchor: HTMLElement | null; open: boolean; label: string; className: string; autoFocusFirst: boolean;
   onClose: (refocus: boolean) => void; children: ReactNode;
 }> | null>(null);

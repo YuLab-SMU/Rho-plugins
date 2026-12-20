@@ -140,6 +140,14 @@ person last showed, pressed or ran a cell in (`showNotebook`, `useShownNotebook`
 first Notebook drawn (`firstNotebook`), with a choice in their header when more than one
 notebook has a session; Sessions lists every notebook's.
 
+After Start, Restore, Start clean or Restart, Sessions passes the returned
+notebook and language to the host through `onOpenSession`. Open notebook
+on an active card uses the same route. In Notebook and Console, the session
+menu shows the notebook, language, location and job or process ID when known.
+Choosing a session opens its own notebook without sending code or starting a
+process. When Run would start another Slurm job in the same language on the
+same server, the prompt offers a way back to the running session.
+
 A cell keeps its `changeId` per caller: repeating the same identity returns the same
 cell and never runs it twice. Cells run one at a time in their session, in the order
 they came. Running the first cell of a language starts that session; reading never

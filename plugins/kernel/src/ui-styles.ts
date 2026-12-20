@@ -246,9 +246,17 @@ button.nb-cell-link:hover { background: var(--color-hover); text-decoration: und
 .nb-plot-link img, .nb-plot-link .nb-plot-wait { display: block; width: 100%; aspect-ratio: 7 / 5; object-fit: contain; border-radius: 5px; background: #fff; }
 .nb-plot-link .nb-plot-wait.gone { display: grid; place-content: center; color: var(--color-meta); }
 .nb-plot-link > span:last-child { display: inline-flex; align-items: center; gap: 5px; padding: 0 2px; }
-.nb-session-chip { display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: 24px; padding: 0 7px; border: 0; border-radius: 6px; background: none; box-shadow: none; color: var(--color-muted); font: 500 12px var(--font-ui); white-space: nowrap; }
+.nb-session-chip { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 6px; min-height: 24px; padding: 0 7px; border: 0; border-radius: 6px; background: none; box-shadow: none; color: var(--color-muted); font: 500 12px var(--font-ui); white-space: nowrap; }
+.nb-session-chip > span:not(.nb-dot) { overflow: hidden; text-overflow: ellipsis; }
+.nb-session-chip :is(.nb-dot,svg) { flex: none; }
 .nb-session-chip:hover { background: var(--color-hover); color: var(--color-ink); }
+.nb-job-notice { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; color: var(--color-muted); font: 12px/1.5 var(--font-ui); }
+.nb-console .nb-job-notice { padding: 4px 14px; }
+.nb-job-notice .text-button { padding: 0; min-height: 0; color: var(--color-accent-strong); font: inherit; font-weight: 600; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 /* In the bar of the page that shows the notebook, the session's controls come before its other controls. */
+.nb-compose-foot:has(> .nb-session-chip) { flex-wrap: wrap; }
+.nb-compose-foot:has(> .nb-session-chip) small { display: none; }
+.nb-compose-foot:has(> .nb-session-chip) .primary { margin-left: auto; }
 .nb-kernel { display: inline-flex; align-items: center; gap: 2px; order: -1; min-width: 0; }
 .nb-kernel .sv-chip > :is(summary,button), .nb-compose-foot .sv-chip > :is(summary,button) { min-height: 24px; padding: 0 7px; border: 0; border-radius: 6px; font-size: 12px; font-weight: 500; }
 .nb-kernel .sv-chip > :is(summary,button):hover, .nb-compose-foot .sv-chip > :is(summary,button):hover { background: var(--color-hover); }
@@ -326,7 +334,7 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .nb-proc-book.quiet .nb-proc-off { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .nb-notebook-pick { flex: none; max-width: 14rem; height: 26px; padding: 0 6px; border: 1px solid var(--color-hairline); border-radius: 6px; background: var(--color-surface); color: var(--color-ink); font: inherit; font-size: 12px; }
 .nb-proc-state { display: inline-flex; align-items: center; gap: 6px; color: var(--color-muted); font-size: 12px; }
-.nb-proc-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.nb-proc-actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px 6px; margin-left: auto; }
 .nb-proc-actions button { min-height: 28px; padding: 3px 10px; font-size: 12px; }
 .nb-proc-stop { color: var(--color-meta); }
 .nb-proc-stop:hover:not(:disabled) { color: var(--color-failed); background: none; }
@@ -543,6 +551,15 @@ details.sv-chip > .sv-chip-menu { position: absolute; z-index: 20; bottom: calc(
 .sv-chip-menu button > span { flex: 1; min-width: 0; }
 .sv-chip-menu button > svg { flex: none; color: var(--color-meta); }
 .sv-chip-menu p { margin: 3px 6px; color: var(--color-meta); font-size: 11.5px; }
+.sv-chip-menu.nb-session-menu { min-width: min(18rem, 100vw - 16px); max-width: min(24rem, 100vw - 16px); }
+.nb-session-menu button { align-items: baseline; padding-block: 7px; }
+.nb-session-menu button[aria-pressed="true"] { background: var(--color-accent-soft); }
+.nb-session-menu button > span.nb-dot { flex: none; }
+.nb-session-menu .nb-dot.idle { background: var(--color-verified); }
+.nb-session-menu .nb-dot.busy { background: var(--color-accent); }
+.nb-session-menu .nb-dot.starting { background: var(--color-amber); }
+.nb-session-menu small { display: block; margin-top: 3px; color: var(--color-muted); font-size: 11.5px; font-weight: 400; }
+.nb-session-menu .nb-manage { border-top: 1px solid var(--color-hairline); align-items: center; color: var(--color-accent-strong); }
 /* Above the console the menu opens downward. */
 .nbc-bar-lead details.sv-chip > .sv-chip-menu { top: calc(100% + 4px); bottom: auto; }
 

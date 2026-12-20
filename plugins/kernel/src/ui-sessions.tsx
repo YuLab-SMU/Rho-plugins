@@ -18,7 +18,11 @@ const failure = (error: unknown) => error instanceof Error ? error.message : 'Th
 const stateWords: Record<Session['state'], string> = { starting: 'Starting', idle: 'Idle', busy: 'Running a cell', ended: 'Ended' };
 const live = (s?: Session) => s && s.state !== 'ended' ? s : undefined;
 
-export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canSample }: { canSample?: boolean; onFork?: (book: string) => void; client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames }) {
+export function SessionsPane({ client, snapshot, onCell, onFork, onOpenSession, notebooks, canSample }: {
+  canSample?: boolean; onFork?: (book: string) => void; client: UiClient; snapshot: UiSnapshot;
+  onOpenSession?: (book: string | null, language: Language) => void;
+  onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames;
+}) {
   const projectId = snapshot.project.id;
   const { read, off, problem, again } = useKernel(client, projectId, snapshot.cursor);
   const { places, setPlaces } = usePlaces(client, projectId, snapshot.cursor);
@@ -37,6 +41,15 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
   const cells = read.cells, several = books.length > 1;
   const named = (book: string | null) => notebookName(book, notebooks);
   const of = (book: string | null) => several ? ' of ' + named(book) : '';
+  function openSession(session: Session) {
+    if (session.state === 'ended') {
+      setAskProblem(session.problem || 'The session ended before it could open.');
+      return;
+    }
+    const book = session.notebook ?? null;
+    showNotebook(book);
+    onOpenSession?.(book, session.language);
+  }
   async function interrupt(cell: Cell) {
     setAsking('interrupt:' + cell.cellId); setAskProblem('');
     try { await call(client, 'kernel.interrupt', { projectId, cellId: cell.cellId }); void again(); }
@@ -57,7 +70,10 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
     try {
       const stopped = await call(client, 'kernel.stop', { projectId, sessionId: session.sessionId, save: !restart });
       if (saves && stopped.session.problem) setAskProblem(stopped.session.problem);
-      if (restart) await call(client, 'kernel.start', { projectId, language: session.language, place: session.place?.placeId ?? 'local', ...(session.notebook ? { notebook: session.notebook } : {}), restore: false });
+      if (restart) {
+        const started = await call(client, 'kernel.start', { projectId, language: session.language, place: session.place?.placeId ?? 'local', ...(session.notebook ? { notebook: session.notebook } : {}), restore: false });
+        openSession(started.session);
+      }
       void again();
     }
     catch (error) { setAskProblem(failure(error)); }
@@ -84,7 +100,11 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
   async function start(language: Language, book: string | null, restore?: boolean) {
     const tag = (restore === false ? 'clean:' : restore === true ? 'restore:' : 'start:') + language + ':' + (book ?? '');
     setAsking(tag); setAskProblem('');
-    try { await call(client, 'kernel.start', { projectId, language, ...(book ? { notebook: book } : {}), ...(restore !== undefined ? { restore } : {}) }); showNotebook(book); void again(); }
+    try {
+      const { session } = await call(client, 'kernel.start', { projectId, language, ...(book ? { notebook: book } : {}), ...(restore !== undefined ? { restore } : {}) });
+      openSession(session);
+      void again();
+    }
     catch (error) { setAskProblem(failure(error)); }
     finally { setAsking(''); }
   }
@@ -123,6 +143,7 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
         <h3>{active?.version ? active.version.replace(/^(?:R version|Python)\s+/i, '') : 'Session'}</h3>
         <span className="nb-proc-state"><span className="nb-dot" aria-hidden="true" />{active ? stateWords[active.state] : ckpt ? 'Saved checkpoint' : 'Not running'}</span>
         <span className="nb-proc-actions">
+          {active && onOpenSession && <button className="text-button" title={'Open the ' + languageName[language] + ' session in ' + named(book)} onClick={() => openSession(active)}>Open notebook</button>}
           {running && <button className="secondary" disabled={asking === 'interrupt:' + running.cellId} onClick={() => void interrupt(running)}>Interrupt</button>}
           {canSave && <button className="text-button" disabled={!!asking} title="Save a checkpoint of this session's serializable values" onClick={() => void saveCheckpoint(active!)}>{asking === 'save:' + active!.sessionId ? 'Saving…' : 'Save'}</button>}
           {active && <button className="text-button" disabled={!!asking} title={`End the ${languageName[language]} session and start a clean one`} onClick={() => void stop(active, true)}>{asking === 'restart:' + active.sessionId ? 'Restarting…' : blocked && target?.slurm ? 'Restart on Slurm' : 'Restart'}</button>}

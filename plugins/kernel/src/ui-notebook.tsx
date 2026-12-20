@@ -3,10 +3,10 @@ import { statements, unfinished } from './statements.js';
 import { cellRelations, type CellRelations, type LineageCell } from './lineage.js';
 import { CellScriptFlow } from './ui-flow.js';
 import { Icon } from './ui-icons.js';
-import { PlaceChip, usePlaces, whereOf } from './ui-servers.js';
+import { PlaceChip, PlacePopover, usePlaces, whereOf } from './ui-servers.js';
 import { firstNotebook, showNotebook, takeCell, takePlot, useAskedCell, useAskedPlot, useShownNotebook } from './ui-notebook-target.js';
 import { PlotIssue, PlotSessions } from './ui-plot-install.js';
-import { NotebookPick } from './ui-notebook-pick.js';
+import { notebookName, NotebookPick } from './ui-notebook-pick.js';
 import { scopedCells } from './session-scope.js';
 import { CodeBox, type CodeBoxHandle } from './ui-code-box.js';
 import { call, refused, agentName, agentNames, clock, durationText, useShell, withShell, versionOf, type Completions, type KernelShell, type SessionScope, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
@@ -386,15 +386,16 @@ function Mark({ session, edge, who, checkpoint }: { session: Session; edge: 'sta
   return <li className={'nb-mark ended' + (session.ending === 'stopped' ? '' : ' problem')}>
     <span>{name} session ended at {at(session.endedAt!)} · {endedHow(session, who, checkpoint)}.</span>
     {session.problem && session.ending !== 'stopped' && session.ending !== 'rho-closed' &&
-      !(checkpoint?.sessionId === session.sessionId && checkpoint.autoRestore && session.problem.includes('its variables are gone')) && <small>{session.ending === 'disconnected' ? `Its process there${session.pid ? ` (${session.pid})` : ''} was not seen to end.` : session.problem}</small>}
+      !(checkpoint?.sessionId === session.sessionId && checkpoint.autoRestore && session.problem.includes('its variables are gone')) && <small role={session.ending === 'not-started' ? 'alert' : undefined}>{session.ending === 'disconnected' ? `Its process there${session.pid ? ` (${session.pid})` : ''} was not seen to end.` : session.problem}</small>}
   </li>;
 }
 
 // How a session ended, as its marks say it.
 export function endedHow(session: Session, who: (by: string) => Author, checkpoint?: Checkpoint) {
+  if (session.ending === 'not-started') return 'it did not start';
   if (session.ending === 'disconnected') return `the connection to ${session.place?.label ?? 'its server'} was lost. Its values are out of reach`;
   const how = session.ending === 'stopped' ? `stopped by ${session.stop ? (who(session.stop.by).name === 'You' ? 'you' : who(session.stop.by).name) : 'request'}`
-    : session.ending === 'rho-closed' ? 'Rho closed' : session.ending === 'not-started' ? 'it did not start' : 'its process ended';
+    : session.ending === 'rho-closed' ? 'Rho closed' : 'its process ended';
   if (checkpoint && checkpoint.sessionId === session.sessionId && checkpoint.autoRestore && (checkpoint.variables.length + checkpoint.variablesOmitted) > 0) {
     const total = checkpoint.variables.length + checkpoint.variablesOmitted;
     return `${how}. ${total} ${total === 1 ? 'value' : 'values'} saved in checkpoint at ${at(checkpoint.createdAt)}${checkpoint.skipped.length ? `, ${checkpoint.skipped.length} skipped` : ''}`;
@@ -480,25 +481,65 @@ function LanguageChip({ language, onLanguage, own }: { language: Language; onLan
     {languageName[language]}<Icon name="updown" size={10} stroke={2.2} /></button>;
 }
 
-// The state of the session a cell goes to, which opens the Sessions view where it is managed.
-function SessionChip({ language, session, checkpoint, onSessions }: { language: Language; session: Session | undefined; checkpoint?: Checkpoint; onSessions: () => void }) {
+// Switching sessions opens the notebook that owns the process. It never changes a
+// server default, relabels another notebook's history or starts a new process.
+function SessionChip({ language, session, checkpoint, sessions, names, linked }: {
+  language: Language; session: Session | undefined; checkpoint?: Checkpoint;
+  sessions: Session[]; names?: NotebookNames; linked: Pick<Linked, 'openSession' | 'sessions'>;
+}) {
+  const Popover = useContext(PlacePopover);
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const close = (refocus: boolean) => {
+    setOpen(false);
+    if (refocus) button.current?.focus({ preventScroll: true });
+  };
   const live = session && session.state !== 'ended' ? session : undefined;
   const savedCount = !live && checkpoint ? checkpoint.variables.length + checkpoint.variablesOmitted : 0;
-  const state = live ? (live.state === 'busy' ? 'running' : live.state) : savedCount ? `${savedCount} saved` : 'not started';
-  return <button type="button" className={'nb-session-chip ' + (live?.state ?? (savedCount ? 'saved' : 'off'))} title={`The ${languageName[language]} session: ${savedCount ? `${savedCount} values saved in checkpoint (restores on next cell)` : state}. Show the sessions`} onClick={onSessions}>
-    <span className="nb-dot" aria-hidden="true" />{live?.version ? versionOf(live) : languageName[language]} · {state}
-  </button>;
+  const available = sessions.filter(s => s.language === language);
+  const state = live ? (live.state === 'busy' ? 'running' : live.state) : savedCount ? `${savedCount} saved`
+    : session?.ending === 'not-started' ? 'failed to start' : sessions.length ? 'Choose session' : 'not started';
+  const picker = Popover && linked.openSession && (sessions.length > 0 || open);
+  return <>
+    <button ref={button} type="button" className={'nb-session-chip ' + (live?.state ?? (savedCount ? 'saved' : 'off'))}
+      aria-haspopup={picker ? 'dialog' : undefined} aria-expanded={picker ? open : undefined}
+      title={picker ? 'Choose a live session' : 'Show the sessions'}
+      onClick={() => picker ? setOpen(!open) : linked.sessions()}>
+      <span className="nb-dot" aria-hidden="true" /><span>{live?.version ? versionOf(live) : languageName[language]} · {state}</span>
+      {picker && <Icon name="updown" size={11} stroke={2.2} />}
+    </button>
+    {picker && <Popover open={open} anchor={button.current} label="Choose a live session" className="sv-chip-menu nb-session-menu" autoFocusFirst onClose={close}>
+      <p>{sessions.length ? 'Open a running session in its notebook' : 'No live sessions'}</p>
+      {[...available, ...sessions.filter(s => s.language !== language)].map(s => {
+        const selected = s.sessionId === live?.sessionId;
+        const location = [s.place?.label ?? 'This machine', s.place && s.host, s.jobId ? 'Job ' + s.jobId : s.pid ? 'PID ' + s.pid : null].filter(Boolean).join(' · ');
+        return <button key={s.sessionId} type="button" aria-pressed={selected} onClick={() => {
+          close(selected);
+          linked.openSession?.(s.notebook ?? null, s.language);
+        }}>
+          <span className={'nb-dot ' + s.state} aria-hidden="true" />
+          <span><strong>{languageName[s.language]}</strong> · {notebookName(s.notebook, names)}
+            <small>{location} · {s.state === 'busy' ? 'running' : s.state}</small></span>
+          {selected && <Icon name="check" size={14} />}
+        </button>;
+      })}
+      <button type="button" className="nb-manage" onClick={() => { close(false); linked.sessions(); }}>
+        <Icon name="monitor" size={14} />Manage sessions
+      </button>
+    </Popover>}
+  </>;
 }
 
 // The new cell is drawn as a cell: the gutter's empty count, then the code to run. Under the code,
 // the language it runs in at one end and Run at the other. Where the session runs and how it is
 // doing (`kernel`) sit there too, unless the page that shows the notebook has a bar for them.
-function Composer({ language, setLanguage, draft, setDraft, busy, problem, note, onRun, onInterrupt, running, input, placeholder, small, kernel, own, complete }: {
-  own?: boolean; language: Language; setLanguage: (l: Language) => void; draft: string; setDraft: (t: string) => void; busy: boolean; problem: string; note?: string; placeholder: string; small?: boolean;
+function Composer({ language, setLanguage, jobNotice, draft, setDraft, busy, problem, note, onRun, onInterrupt, running, input, placeholder, small, kernel, own, complete }: {
+  jobNotice?: ReactNode; own?: boolean; language: Language; setLanguage: (l: Language) => void; draft: string; setDraft: (t: string) => void; busy: boolean; problem: string; note?: string; placeholder: string; small?: boolean;
   onRun: () => void; onInterrupt: () => void; running: boolean; input: React.RefObject<CodeBoxHandle | null>; kernel?: ReactNode; complete?: (line: string) => Promise<Completions | null>;
 }) {
   const lines = Math.min(small ? 8 : 14, draft.split('\n').length);
   return <form className={'nb-composer' + (small ? ' small' : '')} onSubmit={event => { event.preventDefault(); onRun(); }}>
+    {jobNotice}
     <div className="nb-new">
       <div className="nb-gutter" aria-hidden="true"><span className="nb-number"> </span></div>
       {note && <p className="nb-compose-note">{note}</p>}
@@ -633,13 +674,16 @@ function ConsoleMark({ session, edge, who, checkpoint }: { checkpoint?: Checkpoi
   return <p className={'nbc-mark ended' + (session.ending === 'stopped' ? '' : ' problem')}>{name} session ended at {at(session.endedAt!)} · {endedHow(session, who, checkpoint)}.</p>;
 }
 // The sessions above the console: their state, Interrupt while a cell runs, Stop, and Clear.
-function ConsoleBar({ sessions, asking, onInterrupt, onStop, onClear, place, onSessions, toolbar }: { sessions: Partial<Record<Language, Session>>; asking: string; onInterrupt: (language: Language) => void; onStop: (session: Session) => void; onClear?: () => void; place?: React.ReactNode; onSessions?: () => void; toolbar?: Toolbar }) {
+function ConsoleBar({ sessions, asking, onInterrupt, onStop, onClear, place, picker, onSessions, toolbar }: { picker?: ReactNode; sessions: Partial<Record<Language, Session>>; asking: string; onInterrupt: (language: Language) => void; onStop: (session: Session) => void; onClear?: () => void; place?: React.ReactNode; onSessions?: () => void; toolbar?: Toolbar }) {
   const live = languages.filter(l => sessions[l] && sessions[l]!.state !== 'ended');
   const state = (text: string) => onSessions ? <button className="text-button nbc-bar-state" title="Show the sessions" onClick={onSessions}>{text}</button> : text;
   const content = <>
     <div className="nbc-bar-lead" data-toolbar-lead="">
-      {!live.length && <span className="nbc-bar-session off"><span className="nb-dot" aria-hidden="true" />{state('No live session')}</span>}
-      {live.map(l => { const s = sessions[l]!; return <span key={l} className={'nbc-bar-session ' + s.state}>
+      {picker}
+      {picker && live.filter(l => sessions[l]?.state === 'busy').map(l =>
+        <button key={l} className="text-button" disabled={asking.startsWith('interrupt:')} onClick={() => onInterrupt(l)}>Interrupt {languageName[l]}</button>)}
+      {!picker && !live.length && <span className="nbc-bar-session off"><span className="nb-dot" aria-hidden="true" />{state('No live session')}</span>}
+      {!picker && live.map(l => { const s = sessions[l]!; return <span key={l} className={'nbc-bar-session ' + s.state}>
         <span className="nb-dot" aria-hidden="true" />{state([versionOf(s), whereOf(s), s.state === 'busy' ? 'running' : s.state].filter(Boolean).join(' · '))}
         {s.state === 'busy' && <button className="text-button" disabled={asking.startsWith('interrupt:')} onClick={() => onInterrupt(l)}>Interrupt</button>}
         {!onSessions && <button className="text-button nbc-stop" disabled={asking === 'stop:' + s.sessionId} title={`End the ${languageName[l]} session; its values are gone`} onClick={() => onStop(s)}>Stop</button>}
@@ -743,7 +787,12 @@ export interface Beside { variables?: boolean; plots?: boolean }
 // On a page of views the Notebook is one of the sessions' views and leaves the rest to the others:
 // a plot opens in the Plots view, the sessions' state in the Sessions view and a value in its own
 // view (onObject), so it keeps no plots, variables or sessions of its own beside the cells.
-export interface Linked { plot(cellId: string, plot: number): void; sessions(): void }
+export interface Linked {
+  plot(cellId: string, plot: number): void;
+  sessions(): void;
+  openSession?(notebook: string | null, language: Language): void;
+  selection?: { language: Language; taken(): void };
+}
 // The page that shows the notebook may have a bar of its own for a view's controls (a Studio view's
 // header). Given the session's controls, it returns them placed there; without one they stay under
 // the new cell.
@@ -781,7 +830,8 @@ export function SessionPane({ client, snapshot, prepared, onTaken, onConversatio
 export function NotebookPage({ shell, ...props }: Parameters<typeof NotebookBody>[0] & { shell?: KernelShell }) {
   return withShell(shell, <WithFacts snapshot={props.snapshot}><NotebookBody {...props} /></WithFacts>);
 }
-function NotebookBody({ client, snapshot, onConversation, onObject, scope, compact: narrow = false, inView = false, shown = 0, prepared, onTaken, beside = {}, linked, toolbar, form = 'notebook', notebook, notebooks }: {
+function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks, scope, compact: narrow = false, inView = false, shown = 0, prepared, onTaken, beside = {}, linked, toolbar, form = 'notebook', notebook, notebooks }: {
+  sessionLinks?: Pick<Linked, 'openSession' | 'sessions'>;
   toolbar?: Toolbar; client: UiClient; snapshot: UiSnapshot; onConversation: (id: string) => void; onObject?: (language: Language, name: string, notebook?: string) => void; compact?: boolean; inView?: boolean; shown?: number; prepared?: Prepared | null; onTaken?: () => void; beside?: Beside; linked?: Linked; form?: NotebookForm;
   scope?: SessionScope; notebook?: string | null; notebooks?: NotebookNames }) {
   const projectId = snapshot.project.id;
@@ -800,7 +850,9 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   const mark = () => { if (!scope) showNotebook(notebook ?? null); };
   useEffect(() => { if (!scope) firstNotebook(notebook ?? null); }, [notebook, scope]);
   const [language, setLanguage] = useState<Language | null>(null);
-  const shownLanguage: Language = language ?? cells.at(-1)?.language ?? 'r';
+  // With no cells yet, reconnect the composer to the sole live language in this notebook.
+  const onlyPython = latest.python && latest.python.state !== 'ended' && (!latest.r || latest.r.state === 'ended');
+  const shownLanguage: Language = language ?? cells.at(-1)?.language ?? (!scope && onlyPython ? 'python' : 'r');
   const [draft, setDraft] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -809,6 +861,32 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   const [cleared, setCleared] = useState(0);
   const [askProblem, setAskProblem] = useState('');
   const pending = useRef<{ code: string; language: Language; changeId: string } | null>(null);
+  // An explicit session switch keeps unfinished code with its original language.
+  // An ordinary language toggle still lets someone correct a pasted cell's language.
+  const parked = useRef<{ language: Language; draft: string; note: string } | null>(null);
+  function chooseLanguage(next: Language, selecting = false) {
+    if (next !== shownLanguage && (selecting || parked.current?.language === next)) {
+      const restore = parked.current;
+      parked.current = draft ? { language: shownLanguage, draft, note } : null;
+      setDraft(restore?.language === next ? restore.draft : '');
+      setNote(restore?.language === next ? restore.note : '');
+      setRunProblem('');
+    }
+    setLanguage(next);
+  }
+  const selection = linked?.selection;
+  useLayoutEffect(() => {
+    if (!selection) return;
+    chooseLanguage(selection.language, true);
+    mark();
+    selection.taken();
+    void again();
+  }, [selection]);
+  function updateDraft(text: string) {
+    if (text) setLanguage(current => current ?? shownLanguage);
+    else setNote('');
+    setDraft(text);
+  }
   // Both the console's prompt and the notebook's new cell are code boxes with live completion.
   const input = useRef<CodeBoxHandle>(null), newCell = useRef<CodeBoxHandle>(null);
   const toInput = () => requestAnimationFrame(() => { if (newCell.current) { newCell.current.focus(); newCell.current.scrollIntoView(); } else if (input.current) { input.current.focus(); input.current.scrollIntoView(); } });
@@ -838,7 +916,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
       const has = cells.some(c => c.sessionId === session.sessionId);
       if (!scope && (session.notebook ?? null) !== (notebook ?? null)) continue;
       if ((scope || notebook) && !has) continue;
-      if (has || Date.parse(session.startedAt) >= first) out.push({ at: Date.parse(session.startedAt), order: 1, key: session.sessionId + ':start', session, edge: 'start' });
+      if (session.ending !== 'not-started' && (has || Date.parse(session.startedAt) >= first)) out.push({ at: Date.parse(session.startedAt), order: 1, key: session.sessionId + ':start', session, edge: 'start' });
       if (session.endedAt && Date.parse(session.endedAt) <= until && (has || Date.parse(session.endedAt) >= first)) out.push({ at: Date.parse(session.endedAt), order: session.endedAt === session.startedAt ? 3 : 0, key: session.sessionId + ':end', session, edge: 'end' });
     }
     return out.sort((a, b) => a.at - b.at || a.order - b.order);
@@ -967,15 +1045,37 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   const composing = (scope?.at ?? null) === null;
   // Where the language's next cell runs, when the project names any server.
   const placeChip = <PlaceChip client={client} projectId={projectId} language={shownLanguage} session={latest[shownLanguage]} places={places} onChanged={setPlaces} />;
-  // What runs the next cell, said once: the session's state, which opens the Sessions view, and
-  // where it runs. The page's bar holds them when it has one; else they sit under the new cell.
-  // A narrow view's bar keeps the session's state alone; where it runs stays with the new cell.
-  const sessionChip = linked && <SessionChip language={shownLanguage} session={latest[shownLanguage]} checkpoint={checkpoints[shownLanguage]} onSessions={linked.sessions} />;
+  const available = (read?.sessions ?? []).filter(s => s.state !== 'ended');
+  const currentSession = latest[shownLanguage];
+  const navigation = linked ?? sessionLinks;
+  const sessionChip = navigation && (linked || available.length > 0) && <SessionChip language={shownLanguage} session={currentSession} checkpoint={checkpoints[shownLanguage]}
+    sessions={available} names={notebooks} linked={navigation} />;
+  // A server default is not a running session. Offer the matching allocation at
+  // the point where Run would otherwise submit another job on the same server.
+  const elsewhereOnSlurm = navigation?.openSession && (!currentSession || currentSession.state === 'ended')
+    ? available.filter(s => s.language === shownLanguage && s.place?.slurm && s.place.placeId === places?.use[shownLanguage])
+    : [];
+  const existing = elsewhereOnSlurm[0];
+  const failedStart = currentSession?.ending === 'not-started' && currentSession.problem;
+  const jobNotice = !scope && failedStart && (form === 'console' || !cells.length || !rows.some(row => 'session' in row && row.session === currentSession && row.edge === 'end'))
+    ? <p className="inline-error" role="alert">{failedStart}</p>
+    : existing && <div className="nb-job-notice">
+    <span>Run starts a new Slurm job.</span>
+    {elsewhereOnSlurm.length === 1
+      ? <button type="button" className="text-button" onClick={() => navigation?.openSession?.(existing.notebook ?? null, existing.language)}>
+        Open {existing.jobId ? 'job ' + existing.jobId : languageName[existing.language]} in {notebookName(existing.notebook, notebooks)}
+      </button>
+      : <span>Choose from {elsewhereOnSlurm.length} live sessions to reuse a job.</span>}
+  </div>;
   const barred = composing && form === 'notebook' && toolbar ? toolbar(<div className="nb-kernel" role="group" aria-label="The session the next cell runs in">{sessionChip}{!narrow && placeChip}</div>) : null;
   const kernel = toolbar ? narrow ? placeChip : undefined : <>{sessionChip}{placeChip}</>;
-  const composer = (small: boolean) => composing && <Composer own={!!notebook} small={small} language={shownLanguage} setLanguage={setLanguage} draft={draft} setDraft={text => { setDraft(text); if (!text) setNote(''); }} busy={busy} problem={runProblem} note={note} onRun={() => void run(draft, shownLanguage)}
+  const composer = (small: boolean) => composing && <Composer own={!!notebook} small={small} jobNotice={jobNotice} language={shownLanguage} setLanguage={chooseLanguage} draft={draft} setDraft={updateDraft} busy={busy} problem={runProblem} note={note} onRun={() => void run(draft, shownLanguage)}
     running={latest[shownLanguage]?.state === 'busy'} onInterrupt={() => void interrupt(shownLanguage)} input={newCell} placeholder={example(shownLanguage, latest[shownLanguage], checkpoints[shownLanguage])} kernel={kernel} complete={completeIn(shownLanguage, notebook ?? undefined)} />;
-  const nothing = scope?.at != null ? 'No cells by then.' : notebook ? 'Nothing has run in this notebook yet. It has R and Python sessions of its own, which its first cell of each language starts; values of the other notebooks are not here.' : scope ? 'No cells in this conversation yet. What you run here runs in the sessions you share with the Agent.' : 'Nothing has run in the live sessions yet. What you run here runs in the sessions you share with the Agent.';
+  const nothing = scope?.at != null ? 'No cells by then.'
+    : !scope && currentSession && currentSession.state !== 'ended'
+      ? [languageName[shownLanguage], currentSession.state === 'starting' ? 'is starting' : currentSession.state === 'busy' ? 'is busy' : 'is ready',
+        whereOf(currentSession), currentSession.jobId && '· Job ' + currentSession.jobId].filter(Boolean).join(' ')
+    : notebook ? 'Nothing has run in this notebook yet. It has R and Python sessions of its own, which its first cell of each language starts; values of the other notebooks are not here.' : scope ? 'No cells in this conversation yet. What you run here runs in the sessions you share with the Agent.' : 'Nothing has run in the live sessions yet. What you run here runs in the sessions you share with the Agent.';
   // In a narrow view the cells take the whole view; the sessions and their values fold above them.
   const live = languages.filter(l => latest[l] && latest[l]!.state !== 'ended' && (!scope || cells.some(c => c.sessionId === latest[l]!.sessionId)));
   // A value named in a cell opens while that cell's session is live; with an ended session its
@@ -994,7 +1094,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
       if (!composing || window.getSelection()?.toString() || (event.target as HTMLElement).closest('button, a, textarea, .cm-editor, summary, img, .nbc-plot')) return;
       input.current?.focus();
     }}>
-      <ConsoleBar sessions={latest} asking={asking} onInterrupt={l => void interrupt(l)} onStop={session => void stop(session)} onClear={composing ? () => setCleared(rows.at(-1)?.at ?? Date.now()) : undefined} place={composing ? placeChip : undefined} onSessions={linked?.sessions} toolbar={toolbar} />
+      <ConsoleBar picker={composing && linked && available.length > 0 ? sessionChip : null} sessions={latest} asking={asking} onInterrupt={l => void interrupt(l)} onStop={session => void stop(session)} onClear={composing ? () => setCleared(rows.at(-1)?.at ?? Date.now()) : undefined} place={composing ? <>{!linked && sessionChip}{placeChip}</> : undefined} onSessions={linked?.sessions} toolbar={toolbar} />
       {problem && <p className="inline-error" role="alert">{problem}</p>}
       {askProblem && <p className="inline-error" role="alert">{askProblem}</p>}
       <div className="nbc-log" role="log" aria-label="Console">
@@ -1006,7 +1106,8 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
           ? <ConsoleCell key={row.key} cell={row.cell} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} plotNumber={plotNumber} onConversation={onConversation} onPlot={current.has(row.cell.sessionId) ? linked?.plot : undefined} />
           : <ConsoleMark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider>
       </div>
-      {composing && <ConsolePrompt own={!!notebook} language={shownLanguage} setLanguage={setLanguage} draft={draft} setDraft={text => { setDraft(text); if (!text) setNote(''); }} note={note} problem={runProblem} busy={busy} input={input} history={history}
+      {composing && jobNotice}
+      {composing && <ConsolePrompt own={!!notebook} language={shownLanguage} setLanguage={chooseLanguage} draft={draft} setDraft={updateDraft} note={note} problem={runProblem} busy={busy} input={input} history={history}
         running={latest[shownLanguage]?.state === 'busy'} onRun={code => void run(code, shownLanguage)} onInterrupt={() => void interrupt(shownLanguage)} onClear={() => setCleared(rows.at(-1)?.at ?? Date.now())} complete={completeIn(shownLanguage, notebook ?? undefined)} />}
     </div>;
   }
