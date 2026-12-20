@@ -1,4 +1,5 @@
 import { requireThat } from '@rho-workspace/plugin-contracts';
+import { childMonitor } from './child-observation.js';
 import { publicSettingPattern } from './contract.js';
 
 export const observerLimits = {
@@ -7,44 +8,46 @@ export const observerLimits = {
 
 // Executed only inside the fresh, explicitly selected Rscript process. The
 // script stays at top level, so assignments, commandArgs and its own stdout
-// keep working. A search-path layer observes ordinary unqualified calls. It
-// neither edits namespaces nor inspects the contents of a child process.
+// keep working. Tracing Rscript descendants is a separate, explicit choice.
 export function observedScript(script: string, options: any, args: unknown[], limits: Partial<typeof observerLimits>) {
   const names = options?.publicSettings;
   requireThat(Array.isArray(names) && names.length <= 8 && new Set(names).size === names.length &&
     names.every(s => typeof s === 'string' && new RegExp(publicSettingPattern).test(s)),
     'invalid', 'Select up to eight distinct public setting names.');
+  requireThat(options.followRscript === undefined || typeof options.followRscript === 'boolean',
+    'invalid', 'followRscript must be a boolean.');
   const resources = args.flatMap((a, i) => typeof a === 'string' ? [] : [i + 1]);
   function bound(key: keyof typeof observerLimits) {
     const maximum = observerLimits[key], n = limits[key] ?? maximum;
     requireThat(Number.isSafeInteger(n) && n >= 0 && n <= maximum, 'invalid', 'Invalid run observation limit.', { key, maximum });
     return String(n);
   }
-  const prelude = monitor.replace('RESOURCE_POSITIONS', resources.join(','))
+  const prelude = (options.followRscript ? childMonitor(setup(true)) : monitor).replace('RESOURCE_POSITIONS', resources.join(','))
     .replace('READ_BUDGET', bound('maxObservationBytes')).replace('FILE_LIMIT', bound('maxObservationFileBytes'))
-    .replace('EVENT_LIMIT', bound('maxObservations'))
+    .replaceAll('EVENT_LIMIT', bound('maxObservations'))
     .replace('PUBLIC_NAMES', names.map(n => JSON.stringify(n)).join(','));
   // Stable framing lets offline consumers recover the original script even
   // when this plugin is unavailable or has since changed its implementation.
-  return '# rho-observer-v1\n' + prelude + '\n# rho-script-v1\n' + script + '\n# rho-finish-v1\n' + finish;
+  const mode = options.followRscript ? '# rho-children-v1\n' : '';
+  return '# rho-observer-v1\n' + mode + prelude + '\n# rho-script-v1\n' + script + '\n# rho-finish-v1\n' + finish;
 }
 
 const finish = 'base::tryCatch(base::get(".rho_finish", base::as.environment("rho:observe"))(), error=function(e) NULL)';
 
 // One terminal line of bounded triples. No raw environment values, child
 // arguments, absolute paths or diagnostics from the observer enter it.
-const monitor = String.raw`base::local({
-  root <- normalizePath(".", winslash="/")
+function setup(follow: boolean) {
+  return String.raw`  root <- normalizePath(".", winslash="/")
   argv <- commandArgs(TRUE)
   positions <- c(RESOURCE_POSITIONS)
   selected <- c(PUBLIC_NAMES)
   events <- list()
   partial <- FALSE
-  remaining <- READ_BUDGET
+  remaining <- ${follow ? 'budget' : 'READ_BUDGET'}
   skip <- function() { partial <<- TRUE; NULL }
   probe <- function(expr) tryCatch(suppressWarnings(expr), error=function(e) skip())
   emit <- function(kind, name, value) {
-    key <- paste(kind, name, sep="/")
+    key <- paste(kind, name, sep="${follow ? '\\t' : '/'}")
     record <- c(kind, name, unname(value))
     if (!is.null(events[[key]])) {
       if (!identical(record, events[[key]])) {
@@ -92,7 +95,11 @@ const monitor = String.raw`base::local({
       }
     })
     result
-  }
+  }`;
+}
+
+const monitor = String.raw`base::local({
+${setup(false)}
   load <- function(file,local=FALSE,...) {
     if (isTRUE(local)) local <- parent.frame()
     if (missing(file)) return(base::source(local=local,...))

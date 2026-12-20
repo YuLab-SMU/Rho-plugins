@@ -132,3 +132,118 @@ test('a reduced observation budget can withhold hashes without blocking the orig
   assert.doesNotMatch(result, /helper\.R/);
   assert.equal(result.trim().split('\n').at(-1).split('\t')[3], '1');
 });
+
+const follow = { ...options, followRscript: true };
+test('a qualified source and an unloaded namespace are attributed to their Rscript callers', async t => {
+  const { save, launch } = await fixture(t);
+  await save('leaf.R', 'amount <- 6\n');
+  await save('third.R', [
+    'stopifnot(nzchar(Sys.getenv(Sys.getenv("LOCAL_NAME"))))',
+    'base::source(paste0("leaf", ".R"))',
+    'if (FALSE) base::source("never.R")',
+    'cat(amount)',
+  ].join('\n'));
+  await save('second.R', 'cat(base::system2("Rscript", c("--vanilla","third.R"),stdout=TRUE))\n');
+  await save('first.R', [
+    'stopifnot(requireNamespace("splines",quietly=TRUE))',
+    'base::unloadNamespace("splines")',
+    'stopifnot(!isNamespaceLoaded("splines"))',
+    'cat(system2("Rscript", c("--vanilla","second.R"),stdout=TRUE))',
+  ].join('\n'));
+  const code = [
+    'old <- Sys.getenv("R_PROFILE_USER",unset=NA_character_)',
+    'n <- system2("Rscript",c("--vanilla","first.R"),stdout=TRUE)',
+    'stopifnot(identical(n,"6"),identical(old,Sys.getenv("R_PROFILE_USER",unset=NA_character_)))',
+    'cat(n)',
+  ].join('\n');
+  const ordinary = await launch(code);
+  assert.doesNotMatch(ordinary, /leaf|splines|second\.R/);
+  const text = await launch(code, follow);
+  assert.ok(text.startsWith('6\nRHO_OBSERVATION_V1\t'));
+  assert.ok(text.includes('file@first.R>second.R>third.R\tleaf.R\t' + digest('amount <- 6\n')));
+  assert.ok(text.includes('package@first.R\tsplines\t'));
+  assert.ok(text.includes('child@first.R\tsecond.R\t'));
+  assert.ok(text.includes('child@first.R>second.R\tthird.R\t'));
+  assert.doesNotMatch(text, /never|LOCAL_NAME|--vanilla/);
+  assert.equal(text.trim().split('\t')[3], '0');
+});
+
+test('two callers of one file retain separate routes, failed calls and private paths are withheld', async t => {
+  const { save, launch } = await fixture(t);
+  await save('.private.R', 'offset <- 1\n');
+  await save('shared.R', 'x <- 2\n');
+  await save('broken.R', 'stop("bad")\n');
+  await save('err.R', 'base::source("shared.R"); quit(status=6)\n');
+  const code = [
+    'base::source("shared.R")',
+    'try(base::source("broken.R"), silent=TRUE)',
+    'base::source(".private.R")',
+    'cat(offset+x)',
+  ].join('\n');
+  for (const f of ['a.R', 'b.R']) await save(f, code);
+  const result = await launch([
+    'for (s in c("a.R","b.R")) stopifnot(identical("3",base::system2("Rscript",c("--vanilla",s),stdout=TRUE)))',
+    'suppressWarnings(invisible(system2("Rscript",c("--vanilla","err.R"),stdout=TRUE)))',
+  ].join('\n'), follow);
+  assert.match(result, /file@a\.R\tshared\.R/);
+  assert.match(result, /file@b\.R\tshared\.R/);
+  assert.doesNotMatch(result, /err\.R|broken\.R|private/);
+  assert.equal(result.trim().split('\t')[3], '1');
+});
+
+test('child monitoring requires a boolean selection and respects the shared file budget', async t => {
+  const { save, plan, launch } = await fixture(t, { maxObservationBytes: 104 });
+  await assert.rejects(plan('1', { ...options, followRscript: 'yes' }), /followRscript/);
+  await save('extra.R', 'x <- 5\n#' + 'y'.repeat(70) + '\n');
+  await save('small.R', 'base::source("extra.R"); cat(x)\n');
+  const text = await launch('cat(system2("Rscript", c("--vanilla","small.R"),stdout=TRUE))', follow);
+  assert.ok(text.startsWith('5\n'));
+  assert.doesNotMatch(text, /extra\.R/);
+  assert.equal(text.trim().split('\t')[3], '1');
+});
+
+test('the depth limit and a custom startup selection leave the child running once without inspecting it', async t => {
+  const { save, launch, root } = await fixture(t);
+  const call = n => 'cat(base::system2("Rscript",c("--vanilla","' + n + '.R"),stdout=TRUE))';
+  await save('edge.R', 'counter <- 3\n');
+  await save('last.R', 'source("edge.R"); cat("x",file="runs",append=TRUE); cat(counter)\n');
+  for (const [from, to] of [['a','b'],['b','c'],['c','last']]) await save(from + '.R', call(to));
+  const capped = await launch(call('a'), follow);
+  assert.ok(capped.startsWith('3\n'));
+  assert.doesNotMatch(capped, /edge\.R/);
+  assert.equal(capped.trim().split('\t')[3], '1');
+  const custom = await launch('Sys.setenv(R_PROFILE_USER="kept")\n' + call('last') +
+    '\nstopifnot(identical(Sys.getenv("R_PROFILE_USER"), "kept"))', follow);
+  assert.ok(custom.startsWith('3\n'));
+  assert.doesNotMatch(custom, /edge\.R|kept/);
+  assert.equal(custom.trim().split('\t')[3], '1');
+  assert.equal(await fs.readFile(path.join(root, 'runs'), 'utf8'), 'xx');
+});
+
+test('a replaced script cannot lend its old callers to a new version of the same child', async t => {
+  const { save, launch } = await fixture(t);
+  await save('stable.R', 'n <- 1\n');
+  await save('leaf.R', 'm <- 2\n');
+  await save('once.R', 'base::source("leaf.R"); cat(m)\n');
+  const command = 'system2("Rscript",c("--vanilla","once.R"),stdout=TRUE)';
+  const result = await launch([
+    'base::source("stable.R")', 'stopifnot(' + command + ' == "2")',
+    'writeLines("cat(3)", "once.R")', 'stopifnot(' + command + ' == "3")',
+  ].join('\n'), follow);
+  assert.equal(result.trim().split('\t')[3], '1');
+  assert.match(result, /stable\.R/);
+  assert.doesNotMatch(result, /leaf\.R|once\.R/);
+});
+
+test('missing child receipt cannot replace output, reveal arguments or trigger replay', async t => {
+  const { save, launch, root } = await fixture(t);
+  await save('noexit.R', 'cat("x",file="count",append=TRUE); cat("kept"); q("no",runLast=FALSE)\n');
+  const result = await launch([
+    'cat(system2("Rscript",c("--vanilla","noexit.R"),stdout=TRUE))',
+    'invisible(system2("Rscript",c("--vanilla","-e",shQuote("invisible(42)")),stdout=TRUE))',
+  ].join('\n'), follow);
+  assert.ok(result.startsWith('kept\n'));
+  assert.doesNotMatch(result, /invisible|--vanilla/);
+  assert.equal(result.trim().split('\t')[3], '1');
+  assert.equal(await fs.readFile(path.join(root, 'count'), 'utf8'), 'x');
+});

@@ -9,7 +9,8 @@ export const declarationSchema = obj({ path: text, kind: { const: 'object' }, fo
 export const publicSettingPattern = '^RHO_PUBLIC_(?![A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL|PRIVATE))[A-Z][A-Z0-9_]{0,51}$';
 export const observationSchema = obj({
   publicSettings: { type: 'array', uniqueItems: true, maxItems: 8, items: { type: 'string', pattern: publicSettingPattern } },
-});
+  followRscript: { type: 'boolean' },
+}, ['publicSettings']);
 // Foreign declaration and requirement schemas are supplied by the composition.
 // The native owners still validate their data through injected service ports.
 export function createExecutionInputSchema(declarationSchema: object = declarationEnvelopeSchema, requirementsSchema: object = { type: 'array', items: { type: 'object' }, maxItems: 64, uniqueItems: true }) {

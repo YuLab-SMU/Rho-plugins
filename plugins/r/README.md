@@ -55,7 +55,7 @@ selection watches a single public setting. Use an empty array to watch none.
 
 The assembled code attaches a temporary R search path entry before the
 unchanged script and emits one `RHO_OBSERVATION_V1` line on stdout at the
-normal end. The record includes the R version and platform. It covers
+normal end. The record includes the R version and platform. By default it covers
 unqualified calls that reach the entry and newly loaded namespaces still
 present at the end. It may change search order and call stacks. Explicit
 namespace calls, masked functions, native reads and child internals can
@@ -65,7 +65,7 @@ ordinary execution. The process can suppress or imitate its own observation.
 - `source` observes simple project R paths. `read.csv` can match a unique
   frozen input argument. File hashes use samples before and after successful
   calls. Matching samples cannot exclude an intervening edit.
-- `system2` observes successful synchronous calls to `Rscript` or
+- The default `system2` observer records successful synchronous calls to `Rscript` or
   `Rscript.exe` with one simple project R path and an optional initial
   `--vanilla`. The record identifies the script. It omits arguments,
   the executable path and the child's environment.
@@ -81,3 +81,47 @@ The service can lower `r.maxObservations` from 32, `r.maxObservationFileBytes`
 from 1 MiB per sample and `r.maxObservationBytes` from 8 MiB across samples.
 The observer withholds excess facts while the analysis continues. Its
 additional code counts toward any limit on the assembled script.
+
+### Following a child script
+
+For a trusted analysis that tolerates changes to R startup, select the
+additional option on a new request.
+
+```json
+{"observeDependencies":{"publicSettings":[],"followRscript":true}}
+```
+
+This mode uses R tracing in fresh processes. It samples successful
+`source` calls including `base::source`, the parent's `utils::read.csv`
+with a frozen argument, and `system2` including `base::system2`. It also
+checks for newly loaded namespaces at the start of `unloadNamespace`.
+A package version shows that its namespace was present. It does not
+identify a function body or prove which function changed a result.
+
+Only a synchronous `Rscript --vanilla path.R` or `Rscript.exe` equivalent
+from the project root with a simple local path and no custom environment
+or input is eligible for internal observation. The observer expands
+`--vanilla` into flags that suppress site startup, saved workspaces and
+environment files and selects a temporary observer profile.
+Windows also skips Rconsole. A preselected user profile prevents this
+substitution. The original script path and trailing arguments remain
+unchanged. Startup flags, call stacks, namespace state and timing can
+differ. Check results against a normal run. Neither process is isolated
+from the code it runs.
+
+The child returns bounded facts through a temporary file at normal exit.
+Its output remains available to the calling script. The parent only
+accepts facts after a successful call with matching script samples.
+The wire kind `file@a.R>b.R` means that `a.R` launched `b.R`, which read
+the file. Only file, child and package facts travel up the chain. Child
+settings, command arguments and host paths are excluded. A failed or
+changed caller cannot supply evidence for its descendants.
+
+The selected mode follows up to three levels and eight child launches
+across one run. It reads at most 40 KiB per child receipt and shares the
+configured file sampling budget across processes. Set `followRscript` to
+false or omit it to disable descent. Calls outside these bounds still run.
+Unsupported calls, hidden files, missing exit records and exhausted
+budgets can leave partial facts. A missing receipt forfeits its remaining
+allowance. No observation failure requests a repeat execution. Other
+launchers, native reads and calls that bypass R tracing can remain unseen.
