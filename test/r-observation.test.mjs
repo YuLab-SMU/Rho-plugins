@@ -273,3 +273,132 @@ test('missing child receipt cannot replace output, reveal arguments or trigger r
   assert.equal(result.trim().split('\t')[3], '1');
   assert.equal(await fs.readFile(path.join(root, 'count'), 'utf8'), 'x');
 });
+
+const watchPkg = { name: 'rhoTrack', libraries: ['left','right'], functions: ['adjust','twice','unused'] };
+const detailed = { ...follow, packages: [watchPkg] };
+async function localPackage(t, limits) {
+  const setup = await fixture(t, limits), { root, save } = setup;
+  for (const dir of ['left','right','source/R']) await fs.mkdir(path.join(root,dir), { recursive: true });
+  await save('source/DESCRIPTION', 'Package: rhoTrack\nVersion: 1.0.0\nTitle: A Test Package\nDescription: Controlled test inputs.\nAuthor: Test\nMaintainer: Test <test@example.invalid>\nLicense: GPL-3\n');
+  await save('source/NAMESPACE', 'export(adjust,twice,unused)\n');
+  const install = async (number = 1) => {
+    await save('source/R/f.R', 'adjust <- function(x) twice(x)+' + number + '\ntwice <- function(x) 2*x\nunused <- function() 0\n');
+    const p = spawnSync('R', ['CMD','INSTALL','--no-byte-compile','--no-test-load','--library=left','source'],
+      { cwd: root, encoding: 'utf8', timeout: 30000 });
+    assert.equal(p.status, 0, 'Install disposable test package');
+  };
+  await install();
+  const code = '.libPaths(c(normalizePath("left"),normalizePath("right"),.libPaths()))\ncat(rhoTrack::adjust(3))\nunloadNamespace("rhoTrack")\n';
+  return { ...setup, install, code };
+}
+
+test('selected R function entries distinguish implementation changes from a move at the same version', async t => {
+  const { launch, code, install, root, save } = await localPackage(t);
+  const legacy = await launch(code, follow);
+  assert.doesNotMatch(legacy, /rhoTrack::|library\t/);
+  const read = async n => {
+    const text = await launch(code, detailed);
+    assert.ok(text.startsWith(n + '\n'));
+    assert.ok(!text.includes(root) && !text.includes('unused'));
+    const cells = text.trim().split('\t');
+    assert.equal(cells[3], '0');
+    const entries = {};
+    for (let i = 4; i < cells.length; i+=3) entries[cells[i]+' '+cells[i+1]] = cells[i+2];
+    assert.equal(entries['package rhoTrack'], '1.0.0');
+    assert.match(entries['function rhoTrack::adjust'], /^[a-f0-9]{64}$/);
+    assert.match(entries['function rhoTrack::twice'], /^[a-f0-9]{64}$/);
+    return entries;
+  };
+  const a = await read(7);
+  await install(2);
+  const b = await read(8);
+  assert.equal(a['library rhoTrack'], 'left');
+  assert.equal(a['function rhoTrack::twice'], b['function rhoTrack::twice']);
+  assert.notEqual(a['function rhoTrack::adjust'], b['function rhoTrack::adjust']);
+  await fs.rename(path.join(root,'left/rhoTrack'), path.join(root,'right/rhoTrack'));
+  const c = await read(8);
+  assert.deepEqual(c, { ...b, 'library rhoTrack':'right' });
+  await save('nested.R', code);
+  const nested = await launch('cat(system2("Rscript",c("--vanilla","nested.R"),stdout=TRUE))', detailed);
+  assert.match(nested, /function@nested\.R\trhoTrack::adjust\t/);
+  assert.ok(nested.includes('library@nested.R\trhoTrack\tright'));
+  assert.ok(nested.includes(b['function rhoTrack::adjust']));
+});
+
+test('unselected libraries, uncalled functions and limited reads never gain implementation evidence', async t => {
+  const { launch, code } = await localPackage(t);
+  const wrong = await launch(code, { ...follow, packages: [{...watchPkg,libraries:['other']}] });
+  assert.ok(wrong.startsWith('7\n'));
+  assert.equal(wrong.trim().split('\t')[3], '1');
+  assert.doesNotMatch(wrong, /rhoTrack::|left|right|library\t/);
+  const loaded = await launch(code.replace('cat(rhoTrack::adjust(3))','invisible(loadNamespace("rhoTrack"))'), detailed);
+  assert.doesNotMatch(loaded, /rhoTrack::|library\t/);
+  const small = await localPackage(t,{maxObservationBytes:12});
+  const text = await small.launch(code, detailed);
+  assert.ok(text.startsWith('7\n'));
+  assert.equal(text.trim().split('\t')[3], '1');
+  assert.doesNotMatch(text, /rhoTrack::/);
+});
+
+test('package tracing requires explicit bounded declarations and child observation', async t => {
+  const { plan } = await fixture(t);
+  for (const patch of [{libraries:['../lib']},{libraries:['.rho']},{libraries:['lib/file']},
+    {name:'foo"\n'},{functions:['x','x']},{functions:['x\n']},{functions:[]},{functions:['x()']},
+    {libraries:['a','b','c','d','e']},{functions:['a','b','c','d','e']}]) {
+    await assert.rejects(plan('1', { ...follow, packages:[{ ...watchPkg,...patch }] }), /package/i);
+  }
+  for (const opts of [{ ...options,packages:[watchPkg] },{ ...follow,packages:[watchPkg,watchPkg] }])
+    await assert.rejects(plan('1',opts),/package/i);
+});
+
+test('two locations for one namespace in a single run cannot be assigned one library', async t => {
+  const {launch,root,code} = await localPackage(t);
+  await fs.cp(path.join(root,'left/rhoTrack'),path.join(root,'right/rhoTrack'),{recursive:true});
+  const text=await launch(code + '\n' + code.replace('"left"','"right"'),detailed);
+  assert.ok(text.startsWith('77\n'));
+  assert.equal(text.trim().split('\t')[3], '1');
+  assert.match(text,/package\trhoTrack\t1\.0\.0/);
+  assert.doesNotMatch(text,/rhoTrack::|library\t/);
+});
+
+test('an external link cannot expand package scope or disclose its target', {skip:process.platform==='win32'}, async t => {
+  const {launch,root,code}=await localPackage(t);
+  await fs.rename(path.join(root,'left'),path.join(root,'../unselected'));
+  await fs.symlink('../unselected',path.join(root,'left'));
+  const text=await launch(code,detailed);
+  assert.ok(text.startsWith('7\n'));
+  assert.equal(text.trim().split('\t')[3], '1');
+  assert.doesNotMatch(text,/unselected|rhoTrack::|library\t/);
+});
+
+test('a loaded native binary is checked independently of a called R wrapper', {timeout:60000}, async t=>{
+  const {save,root,launch}=await localPackage(t);
+  await fs.mkdir(path.join(root,'source/src'));
+  const src=k=>'#include <Rinternals.h>\nSEXP plusK(SEXP x) {return Rf_ScalarReal(REAL(x)[0]+'+k+'.0);}\n';
+  await save('source/src/plus.c',src(0));
+  await save('source/R/f.R','adjust <- function(x) .Call("plusK",as.double(x),PACKAGE="rhoTrack")\n');
+  await save('source/NAMESPACE','export(adjust)\nuseDynLib(rhoTrack)\n');
+  const r=args=>spawnSync('R',['CMD',...args], {cwd:root,timeout:30000,encoding:'utf8'});
+  const ext=process.platform==='win32'?'.dll':'.so';
+  await save('plus.c',src(2));
+  const compile=r(['SHLIB','-o','rhoTrack'+ext,'plus.c']);
+  if (compile.status!==0) return t.skip('R CMD SHLIB requires a native build toolchain');
+  assert.equal(r(['INSTALL','--library=left','--no-byte-compile','--no-multiarch','--no-test-load','source']).status,0);
+  const dir=path.join(root,'left/rhoTrack/libs');
+  const artifact=(await fs.readdir(dir,{recursive:true})).find(x=>path.basename(x)==='rhoTrack'+ext);
+  assert.ok(artifact);
+  const binary=path.join(dir,artifact);
+  const enable={...follow,packages:[{...watchPkg,functions:['adjust']}]};
+  const run=async value=>{
+    const expected=digest(await fs.readFile(binary));
+    const text=await launch('.libPaths(c(normalizePath("left"),.libPaths()))\ncat(rhoTrack::adjust(3))',enable);
+    assert.ok(text.startsWith(value+'\n'));
+    assert.ok(text.includes('native\trhoTrack\t'+expected));
+    assert.doesNotMatch(text,/\.so|\.dll|\/libs\//);
+    return text.match(/function\trhoTrack::adjust\t([a-f0-9]{64})/)[1];
+  };
+  const a=await run(3);
+  await fs.unlink(binary);
+  await fs.copyFile(path.join(root,'rhoTrack'+ext),binary);
+  assert.equal(a,await run(5));
+});

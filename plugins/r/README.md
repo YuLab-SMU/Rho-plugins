@@ -113,7 +113,7 @@ The child returns bounded facts through a temporary file at normal exit.
 Its output remains available to the calling script. The parent only
 accepts facts after a successful call with matching script samples.
 The wire kind `file@a.R>b.R` means that `a.R` launched `b.R`, which read
-the file. Only file, child and package facts travel up the chain. Child
+the file. File, child and selected package facts travel up the chain. Child
 settings, command arguments and host paths are excluded. A failed or
 changed caller cannot supply evidence for its descendants.
 
@@ -125,3 +125,52 @@ Unsupported calls, hidden files, missing exit records and exhausted
 budgets can leave partial facts. A missing receipt forfeits its remaining
 allowance. No observation failure requests a repeat execution. Other
 launchers, native reads and calls that bypass R tracing can remain unseen.
+
+### Comparing code at one package version
+
+To investigate a trusted package installed under the project, select
+public library directory names and exported R functions. Use a new
+request with `followRscript` enabled. The example observes no settings.
+
+```json
+{
+  "observeDependencies": {
+    "publicSettings": [],
+    "followRscript": true,
+    "packages": [{
+      "name": "projectStats",
+      "libraries": ["primary", "backup"],
+      "functions": ["estimate", "adjust"]
+    }]
+  }
+}
+```
+
+The observer installs namespace load hooks for the selection. It checks
+the resolved installation against the named top-level project directories.
+Selecting a directory does not alter library search order. Only use public
+names here. They are part of the saved request.
+
+- `function` records entry into a selected R closure. Its SHA-256 covers
+  the formal arguments and body after source references are removed,
+  serialized together with R serialization version 2. It does not cover
+  arguments supplied by the caller or data in the enclosing environment.
+- `library` stores the selected directory name in the version field.
+  Moving an installation can change this alone.
+- `native` samples the package's same-named loaded binary in its standard
+  `libs` directory at namespace load and on first selected entry. It keeps
+  the digest if both samples agree. This cannot identify a native routine,
+  establish the bytes resident in memory or distinguish a rebuild with
+  different metadata from a change to the calculation.
+
+At most four packages, four libraries and four exports per package can
+be selected. The observer handles up to eight selected loads per process.
+Function samples and binary reads share the observation byte and event
+budgets. If a limit is reached or the location is ambiguous, the run
+continues and coverage can be partial. Versions from different child
+chains remain separate.
+
+Already loaded namespaces, unselected helpers, captured constants and
+arbitrary dynamic libraries can remain unseen. Tracing can force lazy
+exports and change function bindings, call stacks and timing. Keep
+secrets out of selected code and verify output against an ordinary run.

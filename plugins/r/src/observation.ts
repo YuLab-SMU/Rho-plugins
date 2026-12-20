@@ -1,4 +1,5 @@
 import { requireThat } from '@rho-workspace/plugin-contracts';
+import { packageSelection } from './package-observation.js';
 import { childMonitor } from './child-observation.js';
 import { publicSettingPattern } from './contract.js';
 
@@ -16,20 +17,22 @@ export function observedScript(script: string, options: any, args: unknown[], li
     'invalid', 'Select up to eight distinct public setting names.');
   requireThat(options.followRscript === undefined || typeof options.followRscript === 'boolean',
     'invalid', 'followRscript must be a boolean.');
+  const packages = packageSelection(options);
   const resources = args.flatMap((a, i) => typeof a === 'string' ? [] : [i + 1]);
   function bound(key: keyof typeof observerLimits) {
     const maximum = observerLimits[key], n = limits[key] ?? maximum;
     requireThat(Number.isSafeInteger(n) && n >= 0 && n <= maximum, 'invalid', 'Invalid run observation limit.', { key, maximum });
     return String(n);
   }
-  const prelude = (options.followRscript ? childMonitor(setup(true)) : monitor).replace('RESOURCE_POSITIONS', resources.join(','))
-    .replace('READ_BUDGET', bound('maxObservationBytes')).replace('FILE_LIMIT', bound('maxObservationFileBytes'))
+  const prelude = (options.followRscript ? childMonitor(setup(true), !!packages) : monitor).replace('RESOURCE_POSITIONS', resources.join(','))
+    .replace('READ_BUDGET', bound('maxObservationBytes')).replaceAll('FILE_LIMIT', bound('maxObservationFileBytes'))
     .replaceAll('EVENT_LIMIT', bound('maxObservations'))
+    .replace('PACKAGE_WATCHES', packages?.watches ?? '')
     .replace('PUBLIC_NAMES', names.map(n => JSON.stringify(n)).join(','));
   // Stable framing lets offline consumers recover the original script even
   // when this plugin is unavailable or has since changed its implementation.
   const mode = options.followRscript ? '# rho-children-v1\n' : '';
-  return '# rho-observer-v1\n' + mode + prelude + '\n# rho-script-v1\n' + script + '\n# rho-finish-v1\n' + finish;
+  return '# rho-observer-v1\n' + mode + (packages?.marker ?? '') + prelude + '\n# rho-script-v1\n' + script + '\n# rho-finish-v1\n' + finish;
 }
 
 const finish = 'base::tryCatch(base::get(".rho_finish", base::as.environment("rho:observe"))(), error=function(e) NULL)';

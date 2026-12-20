@@ -1,6 +1,8 @@
+import { packageGroup, packageHooks, packageReceipt } from './package-observation.js';
+
 // Only the explicit followRscript option changes tracing and child startup.
 // The installer is self-contained so each child receives identical guards.
-export function childMonitor(setup: string) {
+export function childMonitor(setup: string, packages: boolean) {
   return String.raw`base::local({
   install <- function(depth,channel,budget,launches) {
 ${setup}
@@ -11,7 +13,7 @@ ${setup}
     facts <- list()
     for (event in events[lengths(events)==3L]) {
       parts <- strsplit(event[1],"@",fixed=TRUE)[[1]]
-      if (length(parts)==2L && !parts[2] %in% parents) { skip(); next }
+      if (length(parts)==2L && !parts[2] %in% parents) { skip(); next }${packages ? packageGroup : ''}
       if (parts[1]=="child")
         parents <- c(parents,paste(c(parts[-1],event[2]),collapse=">"))
       facts[[length(facts)+1L]] <- event
@@ -30,7 +32,7 @@ ${setup}
         as.integer(partial),facts),collapse="\t"),"\n",sep="")
   }
   probe(loadNamespace("tools"))
-  initial <- loadedNamespaces()
+  initial <- loadedNamespaces()${packages ? packageHooks : ''}
 
   # Only pass bounded triples up the tree. Child stdout belongs to the caller.
   # The temporary profile contains observer code, a temporary filename and
@@ -97,7 +99,7 @@ ${setup}
       if (kind[1]=="package") {
         if (!grepl("^[A-Za-z][A-Za-z0-9.]{0,63}$",name) || nchar(value)>64L ||
             !grepl("^[0-9]+([.-][0-9]+)+$",value)) return(skip())
-      } else if (!kind[1] %in% c("file","child") || !valid(name) ||
+      }${packages ? packageReceipt : ''} else if (!kind[1] %in% c("file","child") || !valid(name) ||
                  !grepl("^[0-9a-f]{64}$",value)) return(skip())
       emit(paste0(kind[1],"@",paste(via,collapse=">")),name,value)
     }
