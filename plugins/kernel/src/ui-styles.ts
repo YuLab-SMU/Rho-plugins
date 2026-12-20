@@ -43,6 +43,9 @@ const styles = `/* The Notebook: cells in the order they ran beside the live ses
 .nb-out.stderr { color: var(--color-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .nb-out.warning { padding: 6px 12px; border-left: 3px solid var(--color-amber-line); background: var(--color-amber-soft); color: var(--color-amber-text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .nb-out.error { padding: 7px 12px; border-left: 3px solid var(--color-failed); background: color-mix(in srgb, var(--color-failed) 7%, var(--color-surface)); color: var(--color-failed-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
+.nb-plot-issue { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; padding: 4px 0; color: var(--color-meta); font: 12px/1.45 var(--font-ui); overflow-wrap: anywhere; }
+.nb-plot-issue .text-button { min-height: 24px; padding: 0; color: var(--color-accent-strong); font: inherit; font-weight: 600; }
+.nb-plot-issue [role="alert"] { color: var(--color-failed-strong); }
 .nb-plot { margin: 4px 0 2px 12px; }
 .nb-plot img { display: block; width: 100%; height: auto; border: 1px solid var(--color-hairline); border-radius: 6px; background: #fff; }
 .nb-plot-wait { display: block; width: 100%; border-radius: 6px; background: var(--color-well); }
@@ -392,10 +395,12 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .nbc-state.running { color: var(--color-accent); font-weight: 600; }
 .nbc-state.failed { color: var(--color-failed-strong); }
 .nbc-cell.queued .nbc-input, .nbc-cell.not-run .nbc-input { color: var(--color-muted); }
-.nbc-plot { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 2px 0; }
-.nbc-plot-line { display: inline-flex; align-items: center; gap: 5px; min-height: 0; padding: 0; color: var(--color-meta); font: 12px var(--font-ui); font-weight: 600; }
+.nbc-install summary { cursor: pointer; color: var(--color-muted); font: 550 12px/1.8 var(--font-ui); }
+.nbc-install summary:hover { color: var(--color-accent-strong); }
+.nbc-plot { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 4px 0; font: 13px/1.45 var(--font-ui); cursor: auto; }
+.nbc-plot .nb-plot, .nbc-plot .fig { width: 100%; margin: 0; }
+.nbc-plot-line { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; min-height: 0; padding: 0; color: var(--color-meta); font: 12px var(--font-ui); font-weight: 600; }
 .nbc-plot-line:hover { color: var(--color-accent-strong); background: none; }
-.nbc-plot-img { display: block; width: min(100%, 420px); aspect-ratio: 7 / 5; object-fit: contain; border: 1px solid var(--color-hairline); border-radius: 6px; background: #fff; }
 .nbc-mark { display: flex; align-items: center; gap: 10px; margin: 8px 0 4px; color: var(--color-meta); font: 12px/1.5 var(--font-ui); }
 .nbc-mark::after { content: ""; flex: 1; height: 1px; background: var(--color-hairline); }
 .nbc-mark.ended { color: var(--color-ink); font-weight: 600; }

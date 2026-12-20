@@ -372,6 +372,9 @@ started_page <- function(grid) {
     return()
   }
   if (is.null(device) || grDevices::dev.cur() != device) return()
+  # The same drawing on a new page is new output, e.g. after a missing package
+  # was installed. Still ignore unchanged snapshots between ordinary expressions.
+  if (.rho_in_cell && !own_devices) seen <<- NULL
   page_object <<- NULL
   if (!grid) return()
   for (env in extensions) if (is.function(env$page_object)) {

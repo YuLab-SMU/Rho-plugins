@@ -5,6 +5,7 @@ import { CellScriptFlow } from './ui-flow.js';
 import { Icon } from './ui-icons.js';
 import { PlaceChip, usePlaces, whereOf } from './ui-servers.js';
 import { firstNotebook, showNotebook, takeCell, takePlot, useAskedCell, useAskedPlot, useShownNotebook } from './ui-notebook-target.js';
+import { PlotIssue, PlotSessions } from './ui-plot-install.js';
 import { NotebookPick } from './ui-notebook-pick.js';
 import { scopedCells } from './session-scope.js';
 import { CodeBox, type CodeBoxHandle } from './ui-code-box.js';
@@ -134,16 +135,16 @@ function Plot({ client, projectId, cell, output, label }: { client: UiClient; pr
   const picture = <figure className="nb-plot" style={{ maxWidth: width }}>{src ? <img src={src} width={width} height={height} alt={label} /> : <div className="nb-plot-wait" style={{ aspectRatio: `${width} / ${height}` }} aria-label="Reading the plot" />}</figure>;
   const described = useFigure(client, projectId, cell, output, label, picture);
   if (problem) return <p className="nb-note">This plot could not be read. {problem}</p>;
-  return <>{described ?? picture}{output.figureProblem && <p className="nb-note">Its marks are not selectable: {output.figureProblem}</p>}</>;
+  return <>{described ?? picture}{output.figureProblem && <PlotIssue client={client} projectId={projectId} cell={cell} problem={output.figureProblem} />}</>;
 }
 
 function PlotLink({ client, projectId, cell, output, number, onPlot }: { client: UiClient; projectId: string; cell: Cell; output: Output; number: number; onPlot: (cellId: string, plot: number) => void }) {
   const { src, problem } = usePlot(client, projectId, cell.cellId, output.plot!);
   const label = `Plot ${number} drawn by ${cell.purpose ?? 'this cell'}`;
-  return <button type="button" className="nb-plot-link" title={'Show it in Plots' + (output.figure ? ', where its marks can be selected' : '')} onClick={() => onPlot(cell.cellId, output.plot!)}>
+  return <><button type="button" className="nb-plot-link" title={'Show it in Plots' + (output.figure ? ', where its marks can be selected' : '')} onClick={() => onPlot(cell.cellId, output.plot!)}>
     {problem ? <span className="nb-plot-wait gone">Not readable</span> : src ? <img src={src} alt={label} /> : <span className="nb-plot-wait" aria-label="Reading the plot" />}
     <span><Icon name="chart" size={12} />Plot {number}</span>
-  </button>;
+  </button>{output.figureProblem && <PlotIssue client={client} projectId={projectId} cell={cell} problem={output.figureProblem} />}</>;
 }
 
 // onPress: the code can be written over where it stands; a press that selects nothing asks for
@@ -558,21 +559,15 @@ function PromptCode({ code, language }: { code: string; language: Language }) {
   return <pre className="nbc-input"><code ref={ref} /></pre>;
 }
 
-// A plot in the console: under its prompt, or a line that opens it here when the page shows
-// plots in a view of their own.
-function ConsolePlot({ client, projectId, cell, output, number, beside, onPlot }: { client: UiClient; projectId: string; cell: Cell; output: Output; number?: number; beside: boolean; onPlot?: (cellId: string, plot: number) => void }) {
-  const [open, setOpen] = useState(!beside);
-  if (onPlot) return <div className="nbc-plot"><button className="text-button nbc-plot-line" title="Show it in Plots" onClick={() => onPlot(cell.cellId, output.plot!)}><Icon name="chart" size={13} />{number ? `Plot ${number}` : 'Plot'} · in Plots</button></div>;
-  useEffect(() => setOpen(!beside), [beside]);
+// A live plot can also open in Plots. Its original record stays usable inline after the
+// session ends, when Plots no longer lists it.
+function ConsolePlot({ client, projectId, cell, output, number, onPlot }: { client: UiClient; projectId: string; cell: Cell; output: Output; number?: number; onPlot?: (cellId: string, plot: number) => void }) {
   return <div className="nbc-plot">
-    {beside && <button className="text-button nbc-plot-line" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="chart" size={13} />{number ? `Plot ${number}${open ? '' : ' · in Plots'}` : 'Plot'}</button>}
-    {open && <PlotSmall client={client} projectId={projectId} cell={cell} output={output} />}
+    {onPlot && <button type="button" className="text-button nbc-plot-line" title="Show it in Plots" onClick={() => onPlot(cell.cellId, output.plot!)}>
+      <Icon name="chart" size={13} />{number ? `Plot ${number}` : 'Plot'} · Open in Plots
+    </button>}
+    <Plot client={client} projectId={projectId} cell={cell} output={output} label={`Plot drawn by ${cell.purpose ?? 'this cell'}`} />
   </div>;
-}
-function PlotSmall({ client, projectId, cell, output }: { client: UiClient; projectId: string; cell: Cell; output: Output }) {
-  const { src, problem } = usePlot(client, projectId, cell.cellId, output.plot!);
-  if (problem) return <p className="nbc-quiet">This plot could not be read. {problem}</p>;
-  return src ? <img className="nbc-plot-img" src={src} alt={`Plot drawn by ${cell.purpose ?? 'this cell'}`} /> : <span className="nb-plot-wait nbc-plot-img" />;
 }
 
 // A process can die before sending a structured error. Its last diagnostic can then be
@@ -609,15 +604,17 @@ function CellHelp({ cell, projectId }: { cell: Cell; projectId: string }) {
 }
 
 // One cell as the console shows it. A cell someone else ran says who, and why, as a comment.
-function ConsoleCell({ cell, author, who, client, projectId, now, plotsBeside, plotNumber, onConversation, onPlot }: {
-  cell: Cell; author: Author; who: (by: string) => Author; client: UiClient; projectId: string; now: number; plotsBeside: boolean; plotNumber: (cellId: string, plot: number) => number | undefined; onConversation: (id: string) => void; onPlot?: (cellId: string, plot: number) => void;
+function ConsoleCell({ cell, author, who, client, projectId, now, plotNumber, onConversation, onPlot }: {
+  cell: Cell; author: Author; who: (by: string) => Author; client: UiClient; projectId: string; now: number; plotNumber: (cellId: string, plot: number) => number | undefined; onConversation: (id: string) => void; onPlot?: (cellId: string, plot: number) => void;
 }) {
   const interrupted = cell.interrupt ? `Interrupted by ${who(cell.interrupt.by).name === 'You' ? 'you' : who(cell.interrupt.by).name}` : null;
+  const command = <PromptCode code={cell.code} language={cell.language} />;
+  const install = cell.by === me && cell.changeId.startsWith('plot-install-') && cell.purpose;
   return <div className={'nbc-cell ' + cell.state + ' ' + cell.language} id={'cell-' + cell.cellId}>
     {author.name !== 'You' && <p className="nbc-who"># {author.conversationId ? <button className="text-button" title={author.title ? 'Open ' + author.title : undefined} onClick={() => onConversation(author.conversationId!)}>{author.name}</button> : author.name}{cell.purpose ? ' · ' + cell.purpose : ''}</p>}
-    <PromptCode code={cell.code} language={cell.language} />
+    {install ? <details className="nbc-install"><summary>{install}</summary>{command}</details> : command}
     {cell.outputs.map((output, i) => output.kind === 'plot'
-      ? <ConsolePlot key={i} client={client} projectId={projectId} cell={cell} output={output} number={plotNumber(cell.cellId, output.plot!)} beside={plotsBeside} onPlot={onPlot} />
+      ? <ConsolePlot key={i} client={client} projectId={projectId} cell={cell} output={output} number={plotNumber(cell.cellId, output.plot!)} onPlot={onPlot} />
       : <pre key={i} className={'nbc-out ' + output.kind}>{(output.text ?? '').replace(/\n$/, '')}</pre>)}
     {(cell.saved ?? []).map(saved => <p key={saved.number} className="nbc-quiet"># Saved {saved.path}{saved.figure ? ` · ${saved.figure.bound.toLocaleString()} marks bound` : saved.figureProblem ? ` · kept as a picture: ${saved.figureProblem}` : ''}</p>)}
     {cell.cut && <p className="nbc-quiet">Only the first {sizeText(cell.kept)} of the {sizeText(cell.bytes)} it printed were kept.</p>}
@@ -990,10 +987,10 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
   // The console: the cells as one transcript, each prompt with what it printed, and the prompt
   // under the last of them. Cleared output leaves this view only.
   if (form === 'console') {
-    const history = cells.filter(c => c.by === me).map(c => ({ code: c.code.replace(/\n+$/, ''), language: c.language }));
+    const history = cells.filter(c => c.by === me && !c.changeId.startsWith('plot-install-')).map(c => ({ code: c.code.replace(/\n+$/, ''), language: c.language }));
     const shownRows = rows.filter(row => row.at > cleared);
     return <div className="nb-console" data-rho-view-state={paneState} ref={page} onPointerDownCapture={mark} onFocusCapture={mark} onMouseUp={event => {
-      if (!composing || window.getSelection()?.toString() || (event.target as HTMLElement).closest('button, a, textarea, .cm-editor, summary, img')) return;
+      if (!composing || window.getSelection()?.toString() || (event.target as HTMLElement).closest('button, a, textarea, .cm-editor, summary, img, .nbc-plot')) return;
       input.current?.focus();
     }}>
       <ConsoleBar sessions={latest} asking={asking} onInterrupt={l => void interrupt(l)} onStop={session => void stop(session)} onClear={composing ? () => setCleared(rows.at(-1)?.at ?? Date.now()) : undefined} place={composing ? placeChip : undefined} onSessions={linked?.sessions} toolbar={toolbar} />
@@ -1004,9 +1001,9 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
           : !cells.length ? <p className="nbc-quiet">{nothing}</p> : null}
         {read && read.omitted > 0 && cleared === 0 && <p className="nbc-quiet">{read.omitted} earlier {read.omitted === 1 ? 'cell is' : 'cells are'} kept but not shown.</p>}
         {cleared > 0 && <p className="nbc-quiet">Earlier output is cleared from this view; the sessions keep their values. <button className="text-button" onClick={() => setCleared(0)}>Show it again</button></p>}
-        {shownRows.map(row => 'cell' in row
-          ? <ConsoleCell key={row.key} cell={row.cell} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} plotsBeside={!!beside.plots} plotNumber={plotNumber} onConversation={onConversation} onPlot={current.has(row.cell.sessionId) ? linked?.plot : undefined} />
-          : <ConsoleMark key={row.key} session={row.session} edge={row.edge} who={who} />)}
+        <PlotSessions.Provider value={composing ? read : null}>{shownRows.map(row => 'cell' in row
+          ? <ConsoleCell key={row.key} cell={row.cell} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} plotNumber={plotNumber} onConversation={onConversation} onPlot={current.has(row.cell.sessionId) ? linked?.plot : undefined} />
+          : <ConsoleMark key={row.key} session={row.session} edge={row.edge} who={who} />)}</PlotSessions.Provider>
       </div>
       {composing && <ConsolePrompt own={!!notebook} language={shownLanguage} setLanguage={setLanguage} draft={draft} setDraft={text => { setDraft(text); if (!text) setNote(''); }} note={note} problem={runProblem} busy={busy} input={input} history={history}
         running={latest[shownLanguage]?.state === 'busy'} onRun={code => void run(code, shownLanguage)} onInterrupt={() => void interrupt(shownLanguage)} onClear={() => setCleared(rows.at(-1)?.at ?? Date.now())} complete={completeIn(shownLanguage, notebook ?? undefined)} />}
@@ -1022,9 +1019,9 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
       </details>}
       {!read ? <p className="nb-empty-line">Reading the live sessions…</p>
         : !cells.length ? <p className="nb-empty-line">{nothing}</p>
-        : <ol className="nb-cells" ref={list}>{rows.map(row => 'cell' in row
+        : <ol className="nb-cells" ref={list}><PlotSessions.Provider value={composing ? read : null}>{rows.map(row => 'cell' in row
           ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} onPlot={linked && current.has(row.cell.sessionId) ? linked.plot : undefined} plotNumber={plotNumber} mixed={mixed} />
-          : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</ol>}
+          : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider></ol>}
       {read && read.omitted > 0 && linked && <p className="nb-note">{read.omitted} earlier {read.omitted === 1 ? 'cell is' : 'cells are'} kept but not shown.</p>}
       {askProblem && <p className="inline-error" role="alert">{askProblem}</p>}
       {composer(!narrow ? false : true)}
@@ -1039,9 +1036,9 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
           <h2>Nothing has run here yet</h2>
           <p>When the Agent runs R or Python in this project's live sessions, each cell shows here with its purpose, its code, what it printed, its plots and the values it left. Your own cells run in the same sessions, so you can look at what the Agent made.</p>
         </div>
-        : <ol className="nb-cells" ref={list}>{rows.map(row => 'cell' in row
+        : <ol className="nb-cells" ref={list}><PlotSessions.Provider value={composing ? read : null}>{rows.map(row => 'cell' in row
           ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} mixed={mixed} />
-          : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</ol>}
+          : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider></ol>}
       {read && read.omitted > 0 && <p className="nb-note">{read.omitted} earlier {read.omitted === 1 ? 'cell is' : 'cells are'} kept but not shown.</p>}
       {composer(false)}
     </div>
@@ -1130,6 +1127,7 @@ function Plots({ client, snapshot, onCell, notebooks, notebook: givenNotebook }:
       {cell && <button className="text-button" onClick={() => onCell ? onCell(cell, notebook) : document.getElementById('cell-' + cell)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>Show the cell</button>}
     </header>
     <PlotFit client={client} projectId={projectId} cell={shown.cell} output={shown.output} label={`Plot drawn by ${label(shown.cell)}`} />
+    {shown.output.figureProblem && <PlotSessions.Provider value={read}><PlotIssue key={shown.key} client={client} projectId={projectId} cell={shown.cell} problem={shown.output.figureProblem} /></PlotSessions.Provider>}
     {plots.length > 1 && <div className="nb-plots-strip" ref={strip} role="group" aria-label="Plots">
       {plots.map((plot, i) => <PlotThumb key={plot.key} client={client} projectId={projectId} cell={plot.cell} output={plot.output} current={i === index} label={label(plot.cell)} onShow={() => setChosen(plot.key)} />)}
     </div>}

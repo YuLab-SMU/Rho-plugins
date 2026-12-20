@@ -437,6 +437,15 @@ without a cell). When the page passes `linked` (`plot`, `sessions`), the Noteboo
 as a thumbnail numbered as Plots numbers it and its session as a chip, and hands these to the
 page instead of drawing its own plot strip and variables pane.
 
+Console draws recorded figures under their prompts. A live plot also opens in Plots.
+After the session ends, its recorded marks remain selectable in Console. A PNG alone
+has no marks. If R reported missing plotting packages, the picture explains why.
+For a live R session, **Install** submits a separate cell to that notebook and place.
+It checks the process, installs recognized CRAN dependencies in the personal library
+and verifies that R can load them. Expand the installation command to read it.
+Installation can require a compiler, system libraries and network access.
+Run the plotting command again to draw a new page. The old image stays unchanged.
+
 The Notebook draws a cell as notebooks do. The gutter holds its count beside the first line of
 its code (`[3]`, `[*]` while it runs, red when it failed). Who ran it and why stand above the
 code only for an Agent's cell or a cell with a purpose. How it ended and when stand under the
