@@ -168,6 +168,32 @@ test('a qualified source and an unloaded namespace are attributed to their Rscri
   assert.equal(text.trim().split('\t')[3], '0');
 });
 
+test('child receipts use a canonical path and cannot be redirected to a different file', async t => {
+  const { save, launch } = await fixture(t);
+  await save('leaf.R', 'x <- 9\n');
+  const child = [
+    'base::source("leaf.R")',
+    'cat(x)',
+    'f <- environment(.Last)$channel',
+    'stopifnot(identical(f, file.path(normalizePath(dirname(f), winslash="/"), basename(f))))',
+  ];
+  await save('child.R', child.join('\n'));
+  const call = 'cat(system2("Rscript", c("--vanilla","child.R"), stdout=TRUE))';
+  const result = await launch(call, follow);
+  assert.ok(result.startsWith('9\n'));
+  assert.match(result, /file@child\.R\tleaf\.R/);
+  assert.equal(result.trim().split('\t')[3], '0');
+  if (process.platform === 'win32') return; // Creating links can require extra privileges.
+  await save('child.R', [...child,
+    'finish <- .Last',
+    '.Last <- function() { finish(); stopifnot(file.rename(f,"other"),file.symlink(normalizePath("other"),f)) }',
+  ].join('\n'));
+  const redirected = await launch(call, follow);
+  assert.ok(redirected.startsWith('9\n'));
+  assert.doesNotMatch(redirected, /leaf\.R/);
+  assert.equal(redirected.trim().split('\t')[3], '1');
+});
+
 test('two callers of one file retain separate routes, failed calls and private paths are withheld', async t => {
   const { save, launch } = await fixture(t);
   await save('.private.R', 'offset <- 1\n');

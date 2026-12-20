@@ -394,7 +394,8 @@ for (const shell of one(shells.filter(s => !sideways(s)))) {
     // Under the console host a shell waits before each mark, and takes longer to start.
     const options = { shell, env: { HOME: home, ZDOTDIR: home, HISTFILE: path.join(home, 'machine_history'), XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local/share'), ENV: undefined }, limits: { quietMs: windows ? 800 : 300 } };
     const host = new TerminalHost(root, options);
-    t.after(() => host.shutdown());
+    let closed = false;
+    t.after(() => closed ? undefined : host.shutdown());
     const { terminal } = await host.open({ cols: 60, rows: 12, by: 'browser:local' });
     const id = terminal.terminalId;
     await host.screen(id, { after: 0, waitMs: windows ? 25000 : 8000 });
@@ -431,12 +432,15 @@ for (const shell of one(shells.filter(s => !sideways(s)))) {
     assert.ok(ahead[3].output.endsWith(path.basename(root)), ahead[3].output);
     // Its own history, not the machine's.
     await type('exit\r', 'browser:local');
-    await new Promise(r => setTimeout(r, 500));
+    // History and the final command record can both lag the last screen.
+    await until(host, id, /never printed/);
     const file = historyFile(shell, root, home);
     // fish escapes a backslash in its history file.
     if (file) assert.match(await fs.readFile(file, 'latin1'), /printf "a\\\\?nb"; false/);
     await assert.rejects(fs.stat(path.join(home, 'machine_history')));
     assert.deepEqual((await host.commandList(1)).commands.map(c => [c.command, c.state]), [['exit', 'exited']]);
+    await host.shutdown(); // Flush the final record before a second host opens it.
+    closed = true;
     // Another run of Rho reads them back; one running when Rho closed ended unseen.
     const records = path.join(root, '.rho/plugins/console/terminal-commands.json');
     const kept = JSON.parse(await fs.readFile(records, 'utf8'));

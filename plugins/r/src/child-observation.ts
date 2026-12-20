@@ -50,8 +50,12 @@ ${setup}
     }
     reserve <- file.size(path)
     if (remaining<reserve) { skip(); return(record) }
-    profile <- tempfile("rho-profile-",tmpdir=normalizePath(tempdir(),winslash="/"),fileext=".R")
-    receipt <- tempfile("rho-facts-",tmpdir=dirname(profile))
+    # tempfile joins with a backslash on Windows even for a normalized
+    # directory. Match the separator in collect without resolving a link.
+    dir <- normalizePath(tempdir(),winslash="/",mustWork=TRUE)
+    temporary <- function(prefix,ext="") file.path(dir,basename(tempfile(prefix,dir,ext)))
+    profile <- temporary("rho-profile-",".R")
+    receipt <- temporary("rho-facts-")
     allowance <- remaining - reserve
     invoke <- call("install",depth+1L,receipt,allowance,launches-1L)
     writeLines(c('base::local({', 'Sys.unsetenv("R_PROFILE_USER")', 'install <-',
