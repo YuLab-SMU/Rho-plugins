@@ -1,3 +1,4 @@
+import { observedScript, observerLimits } from './observation.js';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation, viewPresentation } from './presentation.js';
@@ -18,7 +19,7 @@ import { confined, digest, requireThat, stateDirectory } from '@rho-workspace/pl
 import { validateDeclarationEnvelope, type Declaration } from '@rho-workspace/plugin-contracts';
 
 export interface Environment { rscript: string; libraryPaths: string[] }
-export const executionLimits = { maxScriptBytes: 1024 * 1024 };
+export const executionLimits = { maxScriptBytes: 1024 * 1024, ...observerLimits };
 
 export async function planExecution(root: string, input: any, operationId: string, environment: Environment, resources: Pick<ResourceStore, 'resolve' | 'validateDeclaration'> & { sourceFile?: (relative: string) => Promise<{ file: string; relative: string }> }, documents?: DocumentSnapshotSource, limits: Partial<typeof executionLimits> = {}): Promise<ActionPlan> {
   const maximum = limits.maxScriptBytes ?? executionLimits.maxScriptBytes;
@@ -55,7 +56,9 @@ export async function planExecution(root: string, input: any, operationId: strin
     if (typeof arg === 'string') args.push(arg);
     else { const r = await resources.resolve(arg.resource); inputs.push(arg.resource); args.push(await confined(root, r.storage)); }
   }
-  return { code: ('.libPaths(c(c(' + environment.libraryPaths.map(x => JSON.stringify(x)).join(',') + '), .libPaths()))\n') + snapshot.code, args, source: { ...snapshot.source, sha256: snapshot.sha256, inputs, artifacts: input.artifacts, completion: input.completion, requirements: input.requirements }, output: path.relative(root, output).split(path.sep).join('/'), completion: completionPath && path.relative(root, completionPath).split(path.sep).join('/') };
+  const body = input.observeDependencies === undefined ? snapshot.code
+    : observedScript(snapshot.code, input.observeDependencies, input.args, limits);
+  return { code: ('.libPaths(c(c(' + environment.libraryPaths.map(x => JSON.stringify(x)).join(',') + '), .libPaths()))\n') + body, args, source: { ...snapshot.source, sha256: snapshot.sha256, inputs, artifacts: input.artifacts, completion: input.completion, requirements: input.requirements }, output: path.relative(root, output).split(path.sep).join('/'), completion: completionPath && path.relative(root, completionPath).split(path.sep).join('/') };
 }
 import { createExecutionInputSchema } from './contract.js';
 

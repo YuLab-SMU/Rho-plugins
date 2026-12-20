@@ -1,3 +1,4 @@
+import { observationSchema } from './contract.js';
 // Owner business contracts. Application project/authentication fields are separate.
 export const operationContracts = {
   "object.read": {
@@ -487,6 +488,7 @@ export const operationContracts = {
               },
               "maxItems": 128
             },
+            "observeDependencies": observationSchema,
             "completion": {
               "anyOf": [
                 {
