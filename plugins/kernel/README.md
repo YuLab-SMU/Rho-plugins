@@ -249,6 +249,24 @@ worker by its short hostname. A start waits up to 30 seconds for resources
 within `remoteStartTimeoutMs` (90 seconds by default). An unsuccessful start
 leaves queued cells unrun. Slurm enforces the requested time even while idle.
 
+The session reports `slurmTime` with `endAt`, `saveAt`, `source` and `status`.
+The host uses the verified job's elapsed time and limit. If the scheduler
+omits either duration, the requested minutes provide an estimate. Refreshing
+a verified job corrects a changed deadline. Sessions counts down locally.
+
+The connected host schedules a checkpoint `slurmCheckpointLeadMs` before
+expiry (120,000 ms by default, at most half the allocation). It waits for
+the queue to drain. A later completed cell in that window schedules another
+save. A current manual save keeps its larger budget. A failed save keeps the
+previous snapshot for explicit recovery. An empty workspace disables stale
+automatic recovery. Check `skipped` for values outside the automatic limits.
+
+The browser can close. Keep the service and remote connection running.
+Reattachment before expiry resumes scheduling for the same allocation.
+A long cell, disconnect or early termination can prevent the save. The timer
+never submits a job. The next start or cell at the same place loads the
+active checkpoint for that notebook and language before running code.
+
 When both `srun` and `scontrol` are present, Check probes login tools without
 running setup. A new direct launch is refused. After Slurm is enabled, a
 pre-existing direct session retains its values but refuses new cells. The

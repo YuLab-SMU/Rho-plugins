@@ -3,7 +3,7 @@ import { endedHow, languageName, languages, latestCheckpoints, latestSessions, u
 import { showNotebook, useShownNotebook } from './ui-notebook-target.js';
 import { notebookName } from './ui-notebook-pick.js';
 import { slurmSummary, PlaceChip, usePlaces } from './ui-servers.js';
-import { SessionResources } from './ui-session-resources.js';
+import { SessionResources, SlurmRemaining } from './ui-session-resources.js';
 import { bytesText } from './ui-variables.js';
 import { call, clock, durationText, environmentOf, type UiClient, type UiSnapshot } from './ui-base.js';
 
@@ -107,7 +107,9 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
     const session = latest.get(book)?.[language], active = live(session);
     const target = places?.places.find(p => p.placeId === (active ? active.place?.placeId : places.use[language]));
     const blocked = active?.place && !active.place.slurm && (target?.slurm || target?.check?.hasSlurm);
-    const ckpt = checkpoints.get(book)?.[language];
+    const ckpt = active ? read.checkpoints.find(c => c.language === language && (c.notebook ?? null) === book &&
+      (c.place?.placeId ?? 'local') === (active.place?.placeId ?? 'local')) : checkpoints.get(book)?.[language];
+    const timing = active?.slurmTime;
     const mine = active ? cells.filter(c => c.sessionId === active.sessionId) : [];
     const running = mine.find(c => c.state === 'running'), waiting = mine.filter(c => c.state === 'queued').length;
     const held = active ? active.variables.reduce((sum, v) => sum + v.bytes, 0) : 0;
@@ -142,6 +144,20 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
           <div><dt>Runs</dt><dd>{active.place ? <>on {active.place.label} <small>in {active.place.folder}</small></> : <>on this machine{active.host ? <small> {active.host}</small> : null}</>}{where}</dd></div>
           {active.place && <div><dt>Run host</dt><dd><strong>{active.host || 'Not reported yet'}</strong> <small>via {active.loginHost ?? active.place.destination}</small></dd></div>}
           {active.place?.slurm && <div><dt>Slurm</dt><dd>{active.jobId ? 'Job ' + active.jobId : 'Requesting allocation…'}<br /><small>{slurmSummary(active.place.slurm)}</small></dd></div>}
+          {timing && <>
+            <SlurmRemaining end={Date.parse(timing.endAt)} estimated={timing.source === 'request'} />
+            <div><dt>Auto-save</dt><dd>
+              {timing.status === 'scheduled' && <>At {clock(Date.parse(timing.saveAt), true)} when idle</>}
+              {timing.status === 'waiting' && (running || waiting ? 'Waiting for cells to finish' : 'Waiting for an idle session')}
+              {timing.status === 'saving' && 'Saving checkpoint…'}
+              {timing.status === 'saved' && (ckpt?.autoRestore
+                ? <>Saved {savedTotal} {savedTotal === 1 ? 'value' : 'values'} at {clock(Date.parse(ckpt.createdAt), true)}{ckpt.skipped.length ? <span className="nb-no-job"> · {ckpt.skipped.length} skipped</span> : null}<small> · Restores on next start</small></>
+                : 'No active checkpoint')}
+              {timing.status === 'empty' && 'No values to save'}
+              {timing.status === 'failed' && <span className="nb-no-job">Save failed. Try Save while idle.</span>}
+              {timing.status === 'missed' && <span className="nb-no-job">Time limit reached. Check the last checkpoint.</span>}
+            </dd></div>
+          </>}
           {active.program && <div><dt>Program</dt><dd><code>{active.program}</code>{environmentOf(active) && <small> · the project's {environmentOf(active)}</small>}</dd></div>}
           <div><dt>Process</dt><dd>{active.pid ? <code>{active.pid}</code> : 'not reported yet'}</dd></div>
           <div><dt>Started</dt><dd>by {by(active.startedBy)} at {clock(Date.parse(active.startedAt))} <small>· {durationText(Math.max(now, Date.now()) - Date.parse(active.startedAt))} ago</small></dd></div>
@@ -149,13 +165,13 @@ export function SessionsPane({ client, snapshot, onCell, onFork, notebooks, canS
           <div><dt>Cells</dt><dd>{active.cells} run{waiting ? ` · ${waiting} waiting` : ''}</dd></div>
           <div><dt>Holds</dt><dd>{active.variables.length + active.variablesOmitted} {active.variables.length + active.variablesOmitted === 1 ? 'value' : 'values'}{held ? <small> · {bytesText(held)} as the session measures them</small> : null}</dd></div>
         </dl>
-        {canSample && active.place && active.host && active.pid && <SessionResources key={active.sessionId} client={client} projectId={projectId} sessionId={active.sessionId} />}
+        {canSample && active.place && active.host && active.pid && <SessionResources key={active.sessionId} client={client} projectId={projectId} sessionId={active.sessionId} hasClock={!!timing} />}
         {running && <p className="nb-proc-running"><span className="pulse-dot" aria-hidden="true" />
           {onCell ? <button className="text-button" title="Show the cell in its notebook" onClick={() => { showNotebook(book); onCell(running.cellId, book); }}>{languageName[language]} {running.number}</button> : <span>{languageName[language]} {running.number}</span>}
           <span>{running.purpose ?? running.code.split('\n').find(line => line.trim())?.trim()}</span>
           <small>{by(running.by)} · running {durationText(Math.max(now, Date.now()) - Date.parse(running.startedAt ?? running.queuedAt))}</small></p>}
         {active.problem && <p className="nb-note">{active.problem}</p>}
-      </> : ckpt ? <p className="nb-proc-off">Saved at {clock(Date.parse(ckpt.createdAt))}: <strong>{savedTotal} {savedTotal === 1 ? 'value' : 'values'}</strong>{ckpt.bytes ? ` (${bytesText(ckpt.bytes)})` : ''}{ckpt.skipped.length ? `, ${ckpt.skipped.length} not saved` : ''}. Restores automatically on the next {languageName[language]} cell{several ? ' in ' + named(book) : ''}.{where}</p>
+      </> : ckpt ? <p className="nb-proc-off">Saved at {clock(Date.parse(ckpt.createdAt))}: <strong>{savedTotal} {savedTotal === 1 ? 'value' : 'values'}</strong>{ckpt.bytes ? ` (${bytesText(ckpt.bytes)})` : ''}{ckpt.skipped.length ? `, ${ckpt.skipped.length} not saved` : ''}. {ckpt.autoRestore ? <>Restores automatically on the next {languageName[language]} cell{several ? ' in ' + named(book) : ''}.</> : 'Choose Restore to load this earlier checkpoint.'}{where}</p>
         : <p className="nb-proc-off">{session ? `Ended at ${clock(Date.parse(session.endedAt!))}: ${endedHow(session, who)}. ` : ''}The next {languageName[language]} cell{several ? ' in ' + named(book) : ''} starts a session{places?.places.length ? '' : ' on this machine'}.{where}</p>}
     </section>;
   };

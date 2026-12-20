@@ -112,6 +112,7 @@ export const resourcesSchema = obj({
   cpuPercent: measure, cpuSeconds: measure, rssBytes: measure, threads: measure, slurm: { enum: [...slurmStates] }, ...resourceFields,
 }, ['sessionId', 'host', 'pid', 'at', 'via', 'slurm']);
 
+export const slurmSaveStates = ['scheduled', 'waiting', 'saving', 'saved', 'empty', 'failed', 'missed'] as const;
 export const sessionSchema = obj({
   sessionId, language, state: { enum: [...sessionStates] }, version: maybe({ type: 'string' }), pid: maybe({ type: 'integer' }),
   startedAt: time, startedBy: text, endedAt: maybe(time),
@@ -123,6 +124,7 @@ export const sessionSchema = obj({
   cells: { type: 'integer', minimum: 0 },
   // Where it ran (null: this machine) and the machine's own name. Sessions recorded before have neither.
   place: maybe(sessionPlaceSchema), host: maybe({ type: 'string' }), jobId: text, loginHost: text,
+  slurmTime: obj({ endAt: time, saveAt: time, source: { enum: ['scheduler', 'request'] }, status: { enum: [...slurmSaveStates] } }),
   // The program it ran, as the session reported it: relative to the project when it is in it
   // (.venv/bin/python). Sessions recorded before have none.
   program: maybe({ type: 'string' }),

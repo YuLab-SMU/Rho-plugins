@@ -12,7 +12,7 @@ export { SessionsPane, sessionsPaneLimits } from './ui-sessions.js';
 export { savedForm, saveForm } from './ui-notebook-form.js';
 export { askCell, askPlot, showNotebook } from './ui-notebook-target.js';
 export { notebookName } from './ui-notebook-pick.js';
-export { ServersPane, ServerFiles, showOnServer } from './ui-servers.js';
+export { PlacePopoverProvider, ServersPane, ServerFiles, showOnServer } from './ui-servers.js';
 export { FlowPane, ScriptFlowView, lineageViewLimits, innerFlowLimits } from './ui-flow.js';
 export { ObjectView, objectViewLimits } from './ui-object.js';
 export { NotebookWorkSection, useNotebookWork, notebookWorkLimits, type NotebookWork } from './ui-notebook-work.js';

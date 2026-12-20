@@ -1,4 +1,5 @@
 import { transferDocument, type ServerFolder, type ServerWrite } from './remote-document.js';
+import { slurmTiming } from './slurm-time.js';
 import { sampleResources } from './session-resources.js';
 import { FileConnection } from './file-connection.js';
 import { readFileSync } from 'node:fs';
@@ -19,7 +20,7 @@ import { checkpointDirectory, copyCheckpoint } from './checkpoint-store.js';
 import { Hoploom } from './servers.js';
 import { operationContracts } from './operations.js';
 import { operationPresentation, presentation, viewPresentations } from './presentation.js';
-import type { cellStates, languages, sessionStates } from './contract.js';
+import type { cellStates, languages, sessionStates, slurmSaveStates } from './contract.js';
 import { completionTypes, notebookPattern } from './contract.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
@@ -68,6 +69,7 @@ export interface SessionRecord {
   // Where it ran, as the place was named when it started (null: this machine), and the machine's
   // own name as the session reported it. Sessions recorded before have neither.
   place?: SessionPlace | null; host?: string | null; jobId?: string; loginHost?: string;
+  slurmTime?: ReturnType<typeof slurmTiming> & { status: typeof slurmSaveStates[number] };
   // The program the session ran, as the session reported it (a Python's sys.executable, so a
   // virtual environment's own python), relative to the project when it is in it. Sessions
   // recorded before have none.
@@ -190,6 +192,8 @@ export const kernelLimits = { maxCells: 500, maxReceipts: 4096, maxRetiredReques
   // supervisors: host processes, memory and local sockets; detached supervisors without an attached
   // host end after idleDetachMs (default 24 hours, configurable via limits) and clean up their
   // lease and socket files.
+  // Reserve time for an idle checkpoint ahead of Slurm expiry, capped at half the allocation.
+  slurmCheckpointLeadMs: 120000,
   checkpointAutoBytes: 512 * 1024 * 1024, checkpointAutoObjectBytes: 256 * 1024 * 1024, checkpointManualBytes: 4 * 1024 * 1024 * 1024, checkpointManualObjectBytes: 2 * 1024 * 1024 * 1024,
   checkpointAutoTimeoutMs: 10000, checkpointManualTimeoutMs: 60000, checkpointRestoreTimeoutMs: 30000, idleDetachMs: 24 * 3600 * 1000 };
 export type KernelLimits = typeof kernelLimits;
@@ -263,6 +267,7 @@ interface Live {
   remoteShim?: { sessionId: string; place: Place; shimPath: string; leaseFile: string; seq: number; detached: boolean; reconnecting?: Promise<boolean> };
   detaching?: boolean; processExited: boolean;
   pendingRestore: CheckpointRecord | null;
+  slurmTimer?: NodeJS.Timeout;
   place: Place | null; remotePid: number | null; answers: string; early: string; order: Promise<void>; queue: CellRecord[]; current: CellRecord | null; stopping: boolean; timer?: NodeJS.Timeout;
   // Printed text not yet placed, the highest mark seen on standard output, and answers waiting for theirs.
   printed: string; mark: number; held: Array<{ seq: number; msg: unknown }>; release?: NodeJS.Timeout;
@@ -472,6 +477,7 @@ export async function remoteKernelLeaseIds(projectRoot: string): Promise<string[
   });
   return names.filter(name => /^s-[a-f0-9]{16}\.json$/.test(name)).map(name => name.slice(0, -5));
 }
+const checkpointFailed = 'The latest checkpoint could not be saved. An earlier checkpoint, if present, requires explicit restore.';
 const unverifiedRemote = 'Remote status is unverified. Showing the last observed state until reconnection.';
 
 // Older cells stored their place only on the session or its eviction receipt.
@@ -1355,6 +1361,7 @@ export class KernelHost {
         // SSH transport dropped while remote shim kept the runner alive: detach cleanly instead of killing state!
         live.child = null;
         live.remoteShim.detached = true;
+        clearTimeout(live.slurmTimer);
         this.supervisorSeqs[live.record.sessionId] = live.remoteShim.seq;
         live.record.problem = `The connection to ${live.place!.label} was lost. The remote session stays alive there and will reconnect automatically.`;
         this.changed();
@@ -1435,6 +1442,7 @@ export class KernelHost {
       live.record.problem = null;
       this.wireRemoteShimChild(live, res.child, live.record.language === 'r' ? 'Rscript' : 'python3', res.initialLines, true);
       await live.order;
+      this.armSlurmSave(live);
       this.changed();
       return true;
     })();
@@ -1487,7 +1495,8 @@ export class KernelHost {
     this.live.set(slot(record.language, record.notebook), live);
     this.wireRemoteShimChild(live, res.child, record.language === 'r' ? 'Rscript' : 'python3', res.initialLines, true);
     await live.order;
-    return { ok: true, changed: settledQueued, gone: false };
+    this.armSlurmSave(live);
+    return { ok: true, changed: settledQueued || !!record.slurmTime, gone: false };
   }
 
   // The notebook's live session of the language, started for this caller when there is none: where
@@ -1840,6 +1849,7 @@ export class KernelHost {
         typeof msg.jobId === 'string' && /^\d{1,12}$/.test(msg.jobId) && typeof msg.host === 'string' &&
         typeof msg.loginHost === 'string' && msg.loginHost && msg.host && msg.host.split('.')[0] !== msg.loginHost) {
       record.jobId = msg.jobId; record.host = msg.host; record.loginHost = msg.loginHost;
+      record.slurmTime = { ...slurmTiming(Date.now(), record.place.slurm.minutes, this.limits.slurmCheckpointLeadMs, msg.elapsed, msg.timeLimit), status: 'scheduled' };
       this.changed();
       return;
     }
@@ -1885,6 +1895,7 @@ export class KernelHost {
         }
         if (!live.stopping && !live.processExited && record.state !== 'ended') record.state = 'idle';
         live.resolveReady();
+        this.armSlurmSave(live);
         this.ackSupervisor(live);
         this.changed();
         await this.pump(live);
@@ -1973,6 +1984,7 @@ export class KernelHost {
       this.upsertReceipt(cell);
       this.ackSupervisor(live);
       this.finish(cell);
+      this.armSlurmSave(live, true);
       this.changed(); await this.pump(live);
     }
   }
@@ -1980,6 +1992,7 @@ export class KernelHost {
 
   private end(live: Live, code: number | null) {
     clearTimeout(live.timer);
+    clearTimeout(live.slurmTimer);
     live.resolveReady();
     live.looking?.done({ state: 'ended', problem: 'The session ended while the value was read.' });
     if (live.forks) void fs.rm(live.forks, { recursive: true, force: true }).catch(() => {});
@@ -1992,7 +2005,12 @@ export class KernelHost {
     // Hoploom ends a command at its own time limit, a session's lifetime through it.
     if (live.place && live.place.via !== 'ssh' && code === 124 && !live.stopping) record.problem ??= `Hoploom ended the session at its time limit (${Math.round(this.limits.serverctlSessionS / 3600)} h); its variables are gone.`;
     if (lost) record.problem ??= `The connection to ${live.place!.label} was lost. The session's process there${live.remotePid ? ` (${live.remotePid})` : ''} was not seen to end; its variables are out of reach.`;
-    if (!live.stopping && record.version !== null) record.problem ??= `The session's process ended (exit ${code ?? 'by a signal'}); its variables are gone.`;
+    if (!live.stopping && record.version !== null) {
+      const saved = this.checkpointOf(record.language, record.notebook, record.place?.placeId);
+      if (record.slurmTime && ['scheduled', 'waiting', 'saving'].includes(record.slurmTime.status)) record.slurmTime.status = 'missed';
+      record.problem ??= `The session's process ended (exit ${code ?? 'by a signal'}). ` +
+        (saved?.autoRestore ? 'A saved checkpoint is available.' : 'Unsaved values are gone.');
+    }
     if (live.current) {
       Object.assign(live.current, lost ? { state: 'unknown', endedAt: now(), problem: `The connection to ${live.place!.label} was lost while this cell ran; whether it finished there was not observed.` }
         : { state: 'error', endedAt: now(), problem: live.stopping ? 'The session was stopped while this cell ran.' : 'The session ended while this cell ran.' });
@@ -2035,17 +2053,71 @@ export class KernelHost {
     return { cell: structuredClone(cell) };
   }
 
-  private async autoCheckpoint(live: Live, by: string) {
+  // One host timer for this exact allocation. It never starts/attaches a runner,
+  // queries the scheduler or depends on a mounted Sessions view.
+  private armSlurmSave(live: Live, afterCell = false) {
+    const record = live.record;
+    if (!record.place?.slurm || !record.jobId || !live.remoteShim || live.remoteShim.detached ||
+        live.detaching || live.stopping || live.processExited || record.state === 'starting' || this.closingFiles) return;
+    clearTimeout(live.slurmTimer);
+    // A lease written before the allocation clock was recorded has only a request time.
+    const timing = record.slurmTime ??= { ...slurmTiming(Date.parse(record.startedAt), record.place.slurm.minutes, this.limits.slurmCheckpointLeadMs), status: 'scheduled' };
+    const left = Date.parse(timing.endAt) - Date.now();
+    const until = Date.parse(timing.saveAt) - Date.now();
+    if (left <= 0) {
+      if (afterCell || timing.status !== 'saved') timing.status = 'missed';
+      return;
+    }
+    if (!afterCell && until <= 0 && timing.status === 'saved') return;
+    timing.status = until > 0 ? 'scheduled' : 'waiting';
+    // A later edit inside the save window refreshes the snapshot after the queue drains.
+    // Coalesce bursts of cells. Node timers cannot span more than 2^31-1 ms.
+    const delay = until > 0 ? until : afterCell && left > 15000 ? 1500 : 0;
+    const timer = setTimeout(() => {
+      void this.exclusive(async () => {
+        if (live.slurmTimer !== timer || this.live.get(slot(record.language, record.notebook)) !== live ||
+            live.detaching || live.stopping || live.processExited || live.remoteShim?.detached || this.closingFiles) return;
+        if (Date.now() < Date.parse(timing.saveAt)) { this.armSlurmSave(live); return; }
+        if (Date.now() >= Date.parse(timing.endAt)) timing.status = 'missed';
+        else if (live.current || live.queue.length || record.state !== 'idle') timing.status = 'waiting';
+        else if (this.hasCurrentCheckpoint(record)) timing.status = 'saved';
+        else {
+          timing.status = 'saving';
+          this.changed();
+          timing.status = await this.autoCheckpoint(live, 'system:slurm', 'Save before the Slurm time limit for job ' + record.jobId);
+        }
+        this.changed();
+      }).catch(() => {
+        timing.status = 'failed';
+        this.options.onChange?.();
+      });
+    }, Math.min(delay, 2147483647)).unref();
+    live.slurmTimer = timer;
+  }
+
+  // A manual save has a larger budget. Do not replace it with a smaller
+  // automatic snapshot when the user has not run another cell.
+  private hasCurrentCheckpoint(record: SessionRecord) {
+    const previous = this.checkpointOf(record.language, record.notebook, record.place?.placeId);
+    if (!previous?.autoRestore) return false;
+    return previous.sessionId === record.sessionId && previous.afterCellNumber === record.cells ||
+      !record.cells && previous.checkpointId === record.restoredFrom?.checkpointId;
+  }
+
+  private async autoCheckpoint(live: Live, by: string, purpose: string | null = null): Promise<'saved' | 'failed' | 'empty'> {
     const record = live.record;
     if (record.variables.length || record.variablesOmitted) {
-      const saving = live.lookups.then(() => this.captureCheckpoint(live, { by, purpose: null, changeId: null, auto: true }));
+      const saving = live.lookups.then(() => this.captureCheckpoint(live, { by, purpose, changeId: null, auto: true }));
       live.lookups = saving.then(() => {}, () => {});
-      if (await saving.catch(() => null)) return;
-      record.problem = 'The latest checkpoint could not be saved. An earlier checkpoint, if present, requires explicit restore.';
+      if (await saving.catch(() => null)) return 'saved';
+      record.problem = checkpointFailed;
     }
     // A failed save or an empty workspace must not resurrect old values.
     const prev = this.checkpointOf(record.language, record.notebook, record.place?.placeId);
     if (prev?.autoRestore) { prev.autoRestore = false; await this.save(); }
+    if (record.variables.length || record.variablesOmitted) return 'failed';
+    if (record.problem === checkpointFailed) record.problem = null;
+    return 'empty';
   }
 
   private async captureCheckpoint(live: Live, opts: { by: string; purpose: string | null; changeId: string | null; auto: boolean; forkTo?: string }): Promise<CheckpointRecord | null> {
@@ -2067,6 +2139,9 @@ export class KernelHost {
     const notebook = opts.forkTo ?? live.record.notebook;
     const target = { ...live.record, notebook, place, via: live.place?.via, checkpointId: ckptId };
     const targetDir = await this.checkpointPath(target, 'prepare', live.place);
+    // The remote folder check can outlive a connection or the job itself.
+    requireThat(!live.detaching && !live.remoteShim?.detached && !live.stopping && !live.processExited && !live.looking,
+      'unavailable', 'The session became unavailable while preparing the checkpoint.');
     const msg: any = await new Promise(resolve => {
       const lookId = id('cp-');
       let told = false;
@@ -2105,7 +2180,12 @@ export class KernelHost {
     };
     const previous = this.checkpointOf(live.record.language, notebook, live.place?.placeId);
     this.checkpoints = [...this.checkpoints.filter(c => c !== previous), ckpt];
-    if (!opts.forkTo) live.record.checkpointId = ckptId;
+    if (!opts.forkTo) {
+      live.record.checkpointId = ckptId;
+      if (live.record.problem === checkpointFailed) live.record.problem = null;
+      const timing = live.record.slurmTime;
+      if (timing && Date.now() >= Date.parse(timing.saveAt)) timing.status = 'saved';
+    }
     await this.save();
     if (previous && previous.checkpointId !== ckptId) {
       await this.checkpointPath(previous, 'remove', live.place).catch(() => {});
@@ -2262,6 +2342,7 @@ export class KernelHost {
     const live = [...this.live.values()].find(l => l.record === record);
     if (!live) return { session: structuredClone(record) };
     if (!live.stopping) {
+      clearTimeout(live.slurmTimer);
       if (options.save === false) {
         const prev = this.checkpointOf(record.language, record.notebook, record.place?.placeId);
         if (prev && prev.autoRestore) { prev.autoRestore = false; await this.save(); }
@@ -2552,6 +2633,17 @@ export class KernelHost {
       .then(sample => {
         requireThat(this.live.get(slot(live.record.language, live.record.notebook)) === live && live.record.pid === pid && !live.remoteShim?.detached && !live.stopping,
           'condition', 'The session changed during the resource check.');
+        const timing = live.record.slurmTime, slurm = live.record.place?.slurm;
+        if (timing && slurm && sample.slurm === 'job' && sample.jobState === 'RUNNING' &&
+            sample.jobId === live.record.jobId && timing.status !== 'saving' && !this.closingFiles) {
+          const next = slurmTiming(Date.parse(sample.at), slurm.minutes, this.limits.slurmCheckpointLeadMs, sample.elapsed, sample.timeLimit);
+          // A scheduler adjustment changes the deadline. Ignore small transport jitter.
+          if (next.source === 'scheduler' && (timing.source !== 'scheduler' || Math.abs(Date.parse(next.endAt) - Date.parse(timing.endAt)) > 5000)) {
+            live.record.slurmTime = { ...next, status: 'scheduled' };
+            this.armSlurmSave(live);
+            this.changed();
+          }
+        }
         return sample;
       }).finally(() => this.resourceReads.delete(sessionId));
     this.resourceReads.set(sessionId, request);
@@ -2815,6 +2907,7 @@ export class KernelHost {
     const detach = options.detach ?? !!this.options.keepSessions;
     const toStop: Live[] = [];
     for (const live of [...this.live.values()]) {
+      clearTimeout(live.slurmTimer);
       if (detach && live.supervised && !live.stopping && !live.processExited) {
         live.detaching = true;
         // Cells still queued in this host were never sent to the runner: settle them as not-run

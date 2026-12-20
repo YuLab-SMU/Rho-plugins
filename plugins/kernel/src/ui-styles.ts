@@ -250,9 +250,9 @@ button.nb-cell-link:hover { background: var(--color-hover); text-decoration: und
 .nb-session-chip:hover { background: var(--color-hover); color: var(--color-ink); }
 /* In the bar of the page that shows the notebook, the session's controls come before its other controls. */
 .nb-kernel { display: inline-flex; align-items: center; gap: 2px; order: -1; min-width: 0; }
-.nb-kernel .sv-chip > summary, .nb-compose-foot .sv-chip > summary { min-height: 24px; padding: 0 7px; border: 0; border-radius: 6px; font-size: 12px; font-weight: 500; }
-.nb-kernel .sv-chip > summary:hover, .nb-compose-foot .sv-chip > summary:hover { background: var(--color-hover); }
-.nb-kernel .sv-chip-menu { top: calc(100% + 4px); right: 0; bottom: auto; left: auto; }
+.nb-kernel .sv-chip > :is(summary,button), .nb-compose-foot .sv-chip > :is(summary,button) { min-height: 24px; padding: 0 7px; border: 0; border-radius: 6px; font-size: 12px; font-weight: 500; }
+.nb-kernel .sv-chip > :is(summary,button):hover, .nb-compose-foot .sv-chip > :is(summary,button):hover { background: var(--color-hover); }
+.nb-kernel details.sv-chip > .sv-chip-menu { top: calc(100% + 4px); right: 0; bottom: auto; left: auto; }
 .nb-session-chip.idle .nb-dot, .nb-env-state.idle .nb-dot, .nb-proc.idle .nb-dot { background: var(--color-verified); }
 .nb-session-chip.busy .nb-dot, .nb-env-state.busy .nb-dot, .nb-proc.busy .nb-proc-state .nb-dot { background: var(--color-accent); animation: pulse 1.6s ease-out infinite; }
 .nb-session-chip.starting .nb-dot, .nb-env-state.starting .nb-dot, .nb-proc.starting .nb-dot { background: var(--color-amber); }
@@ -530,18 +530,21 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 @container (max-width: 220px) { .sv-via { display: none; } }
 
 /* Where a language's next cell runs, beside its chip in the Notebook. */
-.sv-chip { position: relative; flex: none; }
-.sv-chip > summary { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border: 1px solid var(--color-hairline); border-radius: 999px; color: var(--color-muted); font-size: 11px; font-weight: 600; list-style: none; cursor: pointer; white-space: nowrap; }
+.sv-chip { position: relative; min-width: 0; max-width: 100%; }
+.sv-chip > :is(summary,button) > span { overflow: hidden; text-overflow: ellipsis; }
+.sv-chip > :is(summary,button) > svg { flex: none; }
+.sv-chip > :is(summary,button) { display: inline-flex; min-height: 0; max-width: 100%; background: transparent; box-shadow: none; align-items: center; gap: 4px; padding: 1px 7px; border: 1px solid var(--color-hairline); border-radius: 999px; color: var(--color-muted); font-size: 11px; font-weight: 600; list-style: none; cursor: pointer; white-space: nowrap; }
 .sv-chip > summary::-webkit-details-marker { display: none; }
-.sv-chip > summary:hover { border-color: var(--color-accent); color: var(--color-ink); }
-.sv-chip-menu { position: absolute; z-index: 20; bottom: calc(100% + 4px); left: 0; display: flex; flex-direction: column; gap: 2px; width: max-content; min-width: 13rem; max-width: 20rem; padding: 5px; border: 1px solid var(--color-hairline-strong); border-radius: 9px; background: var(--color-surface); box-shadow: 0 6px 20px rgb(0 0 0 / 14%); }
-.sv-chip-menu button { display: flex; align-items: center; gap: 7px; min-height: 0; padding: 5px 8px; border: 0; border-radius: 6px; background: none; box-shadow: none; color: var(--color-ink); font-size: 12.5px; font-weight: 500; text-align: left; }
+.sv-chip > :is(summary,button):hover { border-color: var(--color-accent); color: var(--color-ink); }
+details.sv-chip > .sv-chip-menu { position: absolute; z-index: 20; bottom: calc(100% + 4px); left: 0; }
+.sv-chip-menu { box-sizing: border-box; overflow: auto; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; width: max-content; min-width: min(13rem, 100vw - 16px); max-width: min(20rem, 100vw - 16px); padding: 5px; border: 1px solid var(--color-hairline-strong); border-radius: 9px; background: var(--color-surface); box-shadow: 0 6px 20px rgb(0 0 0 / 14%); }
+.sv-chip-menu button { display: flex; flex: none; white-space: normal; align-items: center; gap: 7px; min-height: 0; padding: 5px 8px; border: 0; border-radius: 6px; background: none; box-shadow: none; color: var(--color-ink); font-size: 12.5px; font-weight: 500; text-align: left; }
 .sv-chip-menu button:hover { background: var(--color-hover); }
-.sv-chip-menu button > span { flex: 1; }
+.sv-chip-menu button > span { flex: 1; min-width: 0; }
 .sv-chip-menu button > svg { flex: none; color: var(--color-meta); }
 .sv-chip-menu p { margin: 3px 6px; color: var(--color-meta); font-size: 11.5px; }
 /* Above the console the menu opens downward. */
-.nbc-bar .sv-chip-menu { top: calc(100% + 4px); bottom: auto; }
+.nbc-bar-lead details.sv-chip > .sv-chip-menu { top: calc(100% + 4px); bottom: auto; }
 
 /* A server's skills in Hoploom: how it is used, readable here as the Agent reads them. */
 .sv-skills { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }

@@ -385,7 +385,8 @@ function Mark({ session, edge, who, checkpoint }: { session: Session; edge: 'sta
   }
   return <li className={'nb-mark ended' + (session.ending === 'stopped' ? '' : ' problem')}>
     <span>{name} session ended at {at(session.endedAt!)} · {endedHow(session, who, checkpoint)}.</span>
-    {session.problem && session.ending !== 'stopped' && session.ending !== 'rho-closed' && <small>{session.ending === 'disconnected' ? `Its process there${session.pid ? ` (${session.pid})` : ''} was not seen to end.` : session.problem}</small>}
+    {session.problem && session.ending !== 'stopped' && session.ending !== 'rho-closed' &&
+      !(checkpoint?.sessionId === session.sessionId && checkpoint.autoRestore && session.problem.includes('its variables are gone')) && <small>{session.ending === 'disconnected' ? `Its process there${session.pid ? ` (${session.pid})` : ''} was not seen to end.` : session.problem}</small>}
   </li>;
 }
 
@@ -396,7 +397,7 @@ export function endedHow(session: Session, who: (by: string) => Author, checkpoi
     : session.ending === 'rho-closed' ? 'Rho closed' : session.ending === 'not-started' ? 'it did not start' : 'its process ended';
   if (checkpoint && checkpoint.sessionId === session.sessionId && checkpoint.autoRestore && (checkpoint.variables.length + checkpoint.variablesOmitted) > 0) {
     const total = checkpoint.variables.length + checkpoint.variablesOmitted;
-    return `${how}. ${total} ${total === 1 ? 'value' : 'values'} saved in checkpoint`;
+    return `${how}. ${total} ${total === 1 ? 'value' : 'values'} saved in checkpoint at ${at(checkpoint.createdAt)}${checkpoint.skipped.length ? `, ${checkpoint.skipped.length} skipped` : ''}`;
   }
   return how + '. Values defined before this are gone';
 }
@@ -626,10 +627,10 @@ function ConsoleCell({ cell, author, who, client, projectId, now, plotNumber, on
     <CellHelp cell={cell} projectId={projectId} />
   </div>;
 }
-function ConsoleMark({ session, edge, who }: { session: Session; edge: 'start' | 'end'; who: (by: string) => Author }) {
+function ConsoleMark({ session, edge, who, checkpoint }: { checkpoint?: Checkpoint; session: Session; edge: 'start' | 'end'; who: (by: string) => Author }) {
   const name = languageName[session.language];
   if (edge === 'start') { const by = who(session.startedBy).name; return <p className="nbc-mark">{session.version ? versionOf(session) : name + ' session'} started{session.place ? ' ' + whereOf(session) : ''} · by {by === 'You' ? 'you' : by} at {at(session.startedAt)}</p>; }
-  return <p className={'nbc-mark ended' + (session.ending === 'stopped' ? '' : ' problem')}>{name} session ended at {at(session.endedAt!)} · {endedHow(session, who)}.</p>;
+  return <p className={'nbc-mark ended' + (session.ending === 'stopped' ? '' : ' problem')}>{name} session ended at {at(session.endedAt!)} · {endedHow(session, who, checkpoint)}.</p>;
 }
 // The sessions above the console: their state, Interrupt while a cell runs, Stop, and Clear.
 function ConsoleBar({ sessions, asking, onInterrupt, onStop, onClear, place, onSessions, toolbar }: { sessions: Partial<Record<Language, Session>>; asking: string; onInterrupt: (language: Language) => void; onStop: (session: Session) => void; onClear?: () => void; place?: React.ReactNode; onSessions?: () => void; toolbar?: Toolbar }) {
@@ -1003,7 +1004,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, scope, compa
         {cleared > 0 && <p className="nbc-quiet">Earlier output is cleared from this view; the sessions keep their values. <button className="text-button" onClick={() => setCleared(0)}>Show it again</button></p>}
         <PlotSessions.Provider value={composing ? read : null}>{shownRows.map(row => 'cell' in row
           ? <ConsoleCell key={row.key} cell={row.cell} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} plotNumber={plotNumber} onConversation={onConversation} onPlot={current.has(row.cell.sessionId) ? linked?.plot : undefined} />
-          : <ConsoleMark key={row.key} session={row.session} edge={row.edge} who={who} />)}</PlotSessions.Provider>
+          : <ConsoleMark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider>
       </div>
       {composing && <ConsolePrompt own={!!notebook} language={shownLanguage} setLanguage={setLanguage} draft={draft} setDraft={text => { setDraft(text); if (!text) setNote(''); }} note={note} problem={runProblem} busy={busy} input={input} history={history}
         running={latest[shownLanguage]?.state === 'busy'} onRun={code => void run(code, shownLanguage)} onInterrupt={() => void interrupt(shownLanguage)} onClear={() => setCleared(rows.at(-1)?.at ?? Date.now())} complete={completeIn(shownLanguage, notebook ?? undefined)} />}

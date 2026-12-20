@@ -1,14 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
-import { call, type KernelOutputs, type UiClient } from './ui-base.js';
+import { call, clock, type KernelOutputs, type UiClient } from './ui-base.js';
+import { slurmEndMs, timeLeft } from './slurm-time.js';
 import { Icon } from './ui-icons.js';
 
 type Sample = KernelOutputs['kernel.session.resources'];
 const mib = (n: number) => !n ? '0' : (n >= 1024 ? (n / 1024).toFixed(1) + ' GiB' : n.toFixed(1) + ' MiB');
 const count = (value?: string) => value && /^\d+$/.test(value) ? Number(value) : null;
 
+// Count locally from a single observation. A zero estimate cannot confirm job exit.
+export function SlurmRemaining({ end, estimated = false }: { end: number; estimated?: boolean }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= end) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [end]);
+  const remaining = end - now;
+  return <div><dt>Remaining</dt><dd>
+    <strong className={remaining <= 120000 ? 'nb-no-job' : undefined} style={{ fontVariantNumeric: 'tabular-nums' }}>{timeLeft(remaining)}</strong>
+    <small> · {remaining <= 0 ? 'Check job status' : (estimated ? 'Estimated end ' : 'Ends around ') + clock(end, true)}</small>
+  </dd></div>;
+}
+
 // A single sample when the card becomes visible, then on request. Scrolling through
 // sessions or running a cell should not put a scheduler on a polling loop.
-export function SessionResources({ client, projectId, sessionId }: { client: UiClient; projectId: string; sessionId: string }) {
+export function SessionResources({ client, projectId, sessionId, hasClock }: { client: UiClient; projectId: string; sessionId: string; hasClock: boolean }) {
   const [sample, setSample] = useState<Sample>();
   const [problem, setProblem] = useState('');
   const [loading, setLoading] = useState(false);
@@ -34,6 +53,7 @@ export function SessionResources({ client, projectId, sessionId }: { client: UiC
     return () => { observer.disconnect(); abort.abort(); };
   }, [client, projectId, sessionId, refresh]);
 
+  const end = sample?.slurm === 'job' && sample.jobState === 'RUNNING' ? slurmEndMs(Date.parse(sample.at), sample.elapsed, sample.timeLimit) : null;
   const used = count(sample?.nodeMemAlloc), total = count(sample?.nodeMemTotal);
   return <section className="nb-resources" ref={section} aria-label="Remote resources">
     <header><strong>Remote resources</strong>
@@ -60,6 +80,7 @@ export function SessionResources({ client, projectId, sessionId }: { client: UiC
           <div><dt>Requested</dt><dd>{sample.requested ?? 'Not reported'}</dd></div>
           <div><dt>Allocated</dt><dd>{sample.allocated ?? (sample.jobCpus ? sample.jobCpus + ' CPUs' : 'Not reported')}</dd></div>
           {sample.tres && !sample.allocated && <div><dt>Job TRES</dt><dd>{sample.tres}</dd></div>}
+          {!hasClock && end !== null && <SlurmRemaining end={end} />}
           <div><dt>Elapsed</dt><dd>{sample.elapsed ?? 'Unknown'}{sample.timeLimit && ' / ' + sample.timeLimit}</dd></div>
           <div><dt>Job steps</dt><dd>{sample.steps ?? 'Accounting unavailable'}</dd></div>
         </>}

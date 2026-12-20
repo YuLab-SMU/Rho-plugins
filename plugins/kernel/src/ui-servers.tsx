@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, useContext, type ComponentType, type ReactNode, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from './ui-icons.js';
 import { at, languageName, languages, latestSessions, useAuthors, useKernel, versionOf, type Session } from './ui-notebook.js';
 import { call, useShell, withShell, type KernelShell, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
@@ -62,28 +62,60 @@ const listeners = new Set<() => void>();
 export function showOnServer(placeId: string, path: string) { asked = { placeId, path, at: Date.now() }; for (const listener of listeners) listener(); }
 const useAsked = () => useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener); }, () => asked);
 
+// The shell mounts the chooser outside clipped window headers, even when
+// the Notebook itself has portaled its controls into another view.
+const PlacePopover = createContext<ComponentType<{
+  anchor: HTMLElement | null; open: boolean; label: string; className: string; autoFocusFirst: boolean;
+  onClose: (refocus: boolean) => void; children: ReactNode;
+}> | null>(null);
+export const PlacePopoverProvider = PlacePopover.Provider;
+
 // Which place a language's next cell runs in, beside the language chip: the live session's place,
 // else the one the project chose. Choosing another changes where the next session starts; a live
 // session stays where it is until it is stopped.
 export function PlaceChip({ client, projectId, language, session, places, onChanged }: { client: UiClient; projectId: string; language: Language; session: Session | undefined; places: Places | null; onChanged: (places: Places) => void }) {
   const [problem, setProblem] = useState('');
+  const Popover = useContext(PlacePopover);
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
   if (!places || !places.places.length) return null;
   const live = session && session.state !== 'ended' ? session : undefined, chosen = places.use[language];
   const label = (id: string) => id === 'local' ? 'This machine' : places.places.find(p => p.placeId === id)?.label ?? id;
   const target = places.places.find(p => p.placeId === (live ? live.place?.placeId : chosen));
   const route = live?.place?.slurm ? live.host ?? 'Slurm' : target?.slurm ? (live ? 'Blocked' : 'Slurm') : '';
   const shown = (live ? (live.place ? live.place.label : 'This machine') : label(chosen)) + (route ? ' · ' + route : '');
-  const choose = (id: string) => call(client, 'kernel.place.set', { projectId, use: { [language]: id } }).then(onChanged, error => setProblem(failure(error)));
-  return <details className="sv-chip">
-    <summary title={`Where ${languageName[language]} runs`}><Icon name={(live ? live.place : chosen !== 'local') ? 'server' : 'monitor'} size={11} stroke={2} />{shown}<Icon name="updown" size={10} stroke={2.2} /></summary>
-    <div className="sv-chip-menu" role="group" aria-label={`Where ${languageName[language]} runs`}>
-      {['local', ...places.places.map(p => p.placeId)].map(id => <button key={id} type="button" aria-pressed={chosen === id} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); void choose(id); }}>
-        <Icon name={id === 'local' ? 'monitor' : 'server'} size={14} /><span>{label(id)}</span>{chosen === id && <Icon name="check" size={13} />}</button>)}
-      {target?.slurm && <p>New sessions · {slurmSummary(target.slurm)}</p>}
-      {live && (live.place?.placeId ?? 'local') !== chosen && <p>The live {languageName[language]} session stays {live.place ? 'on ' + live.place.label : 'on this machine'} until it is stopped; the next one starts on {label(chosen)}.</p>}
-      {problem && <p className="inline-error">{problem}</p>}
-    </div>
+  const title = 'Where ' + languageName[language] + ' runs';
+  const close = (refocus: boolean) => {
+    setOpen(false);
+    if (refocus) button.current?.focus({ preventScroll: true });
+  };
+  const choose = (id: string) => {
+    setProblem('');
+    void call(client, 'kernel.place.set', { projectId, use: { [language]: id } }).then(onChanged, error => {
+      setProblem(failure(error));
+      if (Popover) setOpen(true);
+    });
+  };
+  const trigger = <><Icon name={(live ? live.place : chosen !== 'local') ? 'server' : 'monitor'} size={11} stroke={2} /><span>{shown}</span><Icon name="updown" size={10} stroke={2.2} /></>;
+  const options = <>
+    {['local', ...places.places.map(p => p.placeId)].map(id => <button key={id} type="button" aria-pressed={chosen === id} onClick={event => {
+      if (Popover) close(true);
+      else event.currentTarget.closest('details')?.removeAttribute('open');
+      choose(id);
+    }}>
+      <Icon name={id === 'local' ? 'monitor' : 'server'} size={14} /><span>{label(id)}</span>{chosen === id && <Icon name="check" size={13} />}</button>)}
+    {target?.slurm && <p>New sessions · {slurmSummary(target.slurm)}</p>}
+    {live && (live.place?.placeId ?? 'local') !== chosen && <p>The live {languageName[language]} session stays {live.place ? 'on ' + live.place.label : 'on this machine'} until it is stopped. The next one starts on {label(chosen)}.</p>}
+    {problem && <p className="inline-error">{problem}</p>}
+  </>;
+  if (!Popover) return <details className="sv-chip">
+    <summary title={title}>{trigger}</summary>
+    <div className="sv-chip-menu" role="group" aria-label={title}>{options}</div>
   </details>;
+  return <span className="sv-chip">
+    <button type="button" ref={button} title={title} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>{trigger}</button>
+    <Popover open={open} anchor={button.current} label={title} className="sv-chip-menu" autoFocusFirst onClose={close}>{options}</Popover>
+  </span>;
 }
 
 // The page that shows it may give it the application's Markdown for a skill's text.

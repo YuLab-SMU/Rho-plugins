@@ -93,7 +93,9 @@ def compute(session, login, partition, program, runner, workdir):
             detail.get("JobState") != "RUNNING" or detail.get("NodeList") != node or
             detail.get("Partition") != partition or not detail.get("UserId", "").endswith("(%d)" % os.getuid())):
         sys.exit("Slurm job, owner, partition or compute node did not match this session.")
-    print(json.dumps(dict(kind="allocation", jobId=job, host=host, loginHost=login)), flush=True)
+    # Report the verified allocation clock before setup. Queue time is not runtime.
+    print(json.dumps(dict(kind="allocation", jobId=job, host=host, loginHost=login,
+                          elapsed=detail.get("RunTime"), timeLimit=detail.get("TimeLimit"))), flush=True)
     # srun carries two streams. Reserve stdout for answers, ordinary output and
     # login banners go to stderr. Keep setup off the public Slurm command line.
     os.dup2(1, 3)

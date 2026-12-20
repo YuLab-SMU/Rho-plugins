@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { KernelHost } from '@rho-workspace/plugin-kernel';
+import { slurmTiming, slurmEndMs, timeLeft } from '../plugins/kernel/dist/slurm-time.js';
 import { sampleResources } from '../plugins/kernel/dist/session-resources.js';
 
 const posix = { skip: process.platform === 'win32' };
@@ -31,9 +32,9 @@ shift 2
 export HOME="${root}" PATH="${root}:$PATH"
 exec sh -c "$(printf '%s' "$1" | sed '1s/^bash -lc /bash -c /')"
 `);
-  const enable = async () => {
+  const enable = async (timing = '') => {
     await program('scontrol', `
-echo "JobId=43 JobName=rho-$SESSION UserId=user($(id -u)) JobState=RUNNING NodeList=$(hostname -s) Partition=$PART"
+echo "JobId=43 JobName=rho-$SESSION UserId=user($(id -u)) JobState=RUNNING NodeList=$(hostname -s) Partition=$PART ${timing}"
 `);
     await program('srun', `
 echo "$*" >> "$HOME/jobs"
@@ -109,4 +110,115 @@ test('different-machine resource reads require the original job and omit login P
   } }, { via: 'ssh' }, 's-1111111111111111', 23, 'node01', 'supervised', 1000, 4096, '42');
   assert.equal((await read('42')).rssBytes, undefined);
   await assert.rejects(read('41'), /valid process sample/);
+});
+
+test('the Slurm clock handles day limits, short jobs, unknown reports and a zero floor', () => {
+  const at = Date.parse('2026-01-01T00:00:00Z');
+  assert.equal(timeLeft(slurmEndMs(at, '01:05:09', '1-03:07:10') - at), '26:02:01');
+  assert.equal(slurmEndMs(at, '00:00:11', '00:00:10'), at);
+  assert.equal(timeLeft(-10), '00:00:00');
+  for (const invalid of ['UNLIMITED', 'unknown', '00:60:00', '', undefined]) assert.equal(slurmEndMs(at, '00:00:00', invalid), null);
+  assert.deepEqual(slurmTiming(at, 1, 120000), { source: 'request', endAt: '2026-01-01T00:01:00.000Z', saveAt: '2026-01-01T00:00:30.000Z' });
+  assert.deepEqual(slurmTiming(at, 60, 120000, '00:12:00', '00:30:00'), {
+    source: 'scheduler', endAt: '2026-01-01T00:18:00.000Z', saveAt: '2026-01-01T00:16:00.000Z',
+  });
+});
+
+async function observe(host, condition) {
+  const end = Date.now() + 15000;
+  for (;;) {
+    const state = await host.read();
+    if (condition(state)) return state;
+    if (Date.now() >= end) assert.fail('Timed out: ' + JSON.stringify(state.sessions));
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+for (const language of ['r', 'python']) test('Slurm checkpoints idle ' + language + ' without a UI and restores only on the next matching start', posix, async t => {
+  const { root, connect, enable, place } = await cluster(t);
+  const first = connect();
+  await enable('RunTime=00:02:59 TimeLimit=00:05:00');
+  await first.setPlace({ place: { ...place, slurm }, use: { [language]: 'lab' } }, 'user');
+  const target = { language, notebook: 'nb-1001' };
+  const run = (host, code, changeId) => host.run({ ...target, code, changeId, by: 'user', waitMs: 15000 });
+  const py = language === 'python';
+  const made = await run(first, py ? 'v = 42' : 'v <- 42L', 'first');
+  assert.equal(made.cell.state, 'done', made.session.problem);
+  assert.equal(made.session.slurmTime.source, 'scheduler');
+  const saved = await observe(first, s => s.sessions[0].slurmTime.status === 'saved');
+  const cp = saved.checkpoints[0];
+  assert.equal(cp.sessionId, made.session.sessionId);
+  assert.equal(cp.afterCellId, made.cell.cellId);
+  assert.equal(cp.autoRestore, true);
+  assert.equal(cp.by, 'system:slurm');
+  assert.deepEqual(cp.variables.map(v => v.name), ['v']);
+  assert.equal(saved.sessions[0].state, 'idle');
+  assert.equal(saved.cells.length, 1);
+  // The allocation disappears without calling stop() or asking for another save.
+  await first.close({ detach: false, save: false });
+  const next = connect();
+  const state = await next.read();
+  assert.equal(state.checkpoints[0].checkpointId, cp.checkpointId);
+  assert.equal((await fs.readFile(path.join(root, 'jobs'), 'utf8')).trim().split('\n').length, 1);
+  const resumed = await run(next, py ? 'print(v + 1)' : 'cat(v + 1L)', 'resume');
+  assert.equal(resumed.session.restoredFrom?.checkpointId, cp.checkpointId, resumed.session.problem);
+  assert.match(resumed.cell.outputs[0].text, /43/);
+  assert.notEqual(resumed.session.sessionId, made.session.sessionId);
+});
+
+test('Slurm waits through busy cells, rearms on reattach and preserves the older snapshot on failure', posix, async t => {
+  const { root, connect, enable, run, place } = await cluster(t);
+  const first = connect();
+  await enable('RunTime=00:03:30 TimeLimit=00:05:00');
+  await first.setPlace({ place: { ...place, slurm } }, 'user');
+  const made = await run(first, 'make', 'v = 1');
+  assert.equal(made.cell.state, 'done', made.session.problem);
+  await first.close({ detach: true });
+  const second = connect();
+  await second.reattach();
+  const busy = second.run({ language: 'python', code: 'import time\ntime.sleep(2)\nv = 9', by: 'user', changeId: 'busy', waitMs: 15000 });
+  await observe(second, s => s.sessions[0].state === 'busy');
+  const finished = await busy;
+  assert.equal(finished.cell.state, 'done', finished.session.problem);
+  const saved = await observe(second, s => s.sessions[0].slurmTime.status === 'saved' && s.checkpoints[0]?.afterCellNumber === 2);
+  assert.equal(saved.checkpoints[0].sessionId, made.session.sessionId);
+  const dir = path.join(root, '.cache/rho/checkpoints');
+  await fs.rename(dir, dir + '.prior');
+  await fs.writeFile(dir, 'blocked');
+  assert.equal((await run(second, 'change', 'v = 17')).cell.state, 'done');
+  const failed = await observe(second, s => s.sessions[0].slurmTime.status === 'failed');
+  assert.equal(failed.checkpoints[0].checkpointId, saved.checkpoints[0].checkpointId);
+  assert.equal(failed.checkpoints[0].autoRestore, false);
+  assert.equal(failed.sessions[0].state, 'idle');
+  await fs.unlink(dir);
+  await fs.rename(dir + '.prior', dir);
+  await run(second, 'again', 'v = 18');
+  const recovered = await observe(second, s => s.sessions[0].slurmTime.status === 'saved');
+  assert.equal(recovered.checkpoints[0].autoRestore, true);
+  assert.equal(recovered.checkpoints[0].afterCellNumber, 4);
+  assert.equal(recovered.sessions[0].problem, null);
+  await run(second, 'empty', 'del v, time');
+  const empty = await observe(second, s => s.sessions[0].slurmTime.status === 'empty');
+  assert.equal(empty.checkpoints[0].autoRestore, false);
+});
+
+test('a verified resource refresh updates the timer without replacing a current manual save', posix, async t => {
+  const { root, connect, enable, run, place } = await cluster(t);
+  const host = connect();
+  await enable();
+  await host.setPlace({ place: { ...place, slurm } }, 'user');
+  const { session } = await run(host, 'create', 'n = 9');
+  assert.equal(session.slurmTime.source, 'request');
+  const { checkpoint } = await host.checkpoint({ language: 'python', changeId: 'manual' }, 'user');
+  await fs.writeFile(path.join(root, 'scontrol'), `#!/bin/sh
+echo "JobId=43 JobName=rho-${session.sessionId} UserId=user($(id -u)) JobState=RUNNING NodeList=$(hostname -s) Partition=short RunTime=00:04:05 TimeLimit=00:05:00"
+`, { mode: 0o755 });
+  const sample = await host.resources(session.sessionId);
+  assert.equal(sample.jobState, 'RUNNING');
+  const saved = await observe(host, s => s.sessions[0].slurmTime.status === 'saved');
+  assert.equal(saved.sessions[0].slurmTime.source, 'scheduler');
+  assert.equal(saved.checkpoints[0].checkpointId, checkpoint.checkpointId);
+  assert.equal(saved.cells.length, 1);
+  await host.stop(session.sessionId, 'user', { save: false });
+  assert.equal((await host.read()).checkpoints[0].autoRestore, false);
 });
