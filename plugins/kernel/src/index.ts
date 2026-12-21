@@ -805,7 +805,15 @@ export class KernelHost {
   }
   private transport(place: Place): Transport { return place.via === 'ssh' ? this.ssh : this.hoploom; }
   private get limits(): KernelLimits { return { ...kernelLimits, ...this.options.limits }; }
-  private async folder() { return stateDirectory(this.root, '.rho/plugins/kernel'); }
+  private async folder() {
+    // Resolve every component on each use. Only the creation path needs a
+    // second traversal after mkdir.
+    try { return await confined(this.root, '.rho/plugins/kernel'); }
+    catch (error: any) {
+      if (error.code !== 'ENOENT') throw error;
+      return stateDirectory(this.root, '.rho/plugins/kernel');
+    }
+  }
   private async plots() { const folder = path.join(await this.folder(), 'plots'); await fs.mkdir(folder, { recursive: true, mode: 0o700 }); return folder; }
   private async leases() { const folder = path.join(await this.folder(), 'leases'); await fs.mkdir(folder, { recursive: true, mode: 0o700 }); return folder; }
   private async remoteLeases() { const folder = path.join(await this.folder(), 'remote-leases'); await fs.mkdir(folder, { recursive: true, mode: 0o700 }); return folder; }
@@ -2044,7 +2052,12 @@ export class KernelHost {
   // is interrupted with Ctrl+C, which wakes it from a wait as SIGINT does; R takes Ctrl+Break.
   private signal(live: Live, name: GroupSignal) {
     const exited = live.processExited || (!live.remoteShim && !!live.child && (live.child.exitCode !== null || live.child.signalCode !== null));
-    if (!live.place) { if (live.record.pid && !(exited && process.platform === 'win32')) return signalGroup(live.record.pid, name, { ctrlC: live.record.language === 'python' }); return; }
+    if (!live.place) {
+      if (!live.record.pid || (exited && process.platform === 'win32')) return;
+      return signalGroup(live.record.pid, name, {
+        python: live.record.language === 'python' ? this.options.python ?? 'python' : undefined,
+      });
+    }
     if (exited) return;
     if (live.remoteShim && !live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed) {
       live.child.stdin.write(JSON.stringify({ op: 'signal', signal: name, jobId: live.record.jobId,

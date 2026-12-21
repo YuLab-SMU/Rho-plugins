@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.29 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.30 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -158,7 +158,10 @@ period); the running cell ends with an error and waiting cells are not run.
 On Windows a session on this machine runs `Rscript` or `python` on a console of its own
 without a window. Windows has no signals: interrupt raises Ctrl+Break on that console for R
 and Ctrl+C for Python, whose runner turns its Ctrl+C handling back on so that a wait ends at
-once; Stop raises Ctrl+Break and then ends the process tree. R there cannot open descriptor 3,
+once. If Windows cannot find PowerShell, the host can send Python's Ctrl+C
+through its configured Python in isolated mode. A failed or timed-out helper
+never triggers a second signal. Stop raises Ctrl+Break and then ends the process
+tree. R there cannot open descriptor 3,
 so its answers come on a named pipe the host serves and names in `RHO_KERNEL_ANSWERS`. R and
 Python end printed lines with `\r\n` there; a cell keeps them as `\n`, as elsewhere.
 
@@ -437,8 +440,13 @@ last reference retires. A successful write collects unreferenced pages,
 including those staged before an interrupted index replacement.
 
 **Commit history.** A writer stages and syncs the new index and checksummed
-history together. The index replacement selects the generation. The writer
-publishes the matching history and syncs the directory before acknowledging.
+history in the same directory. On macOS it writes the history with
+`O_SYNC` and waits for the close before syncing the index. If the filesystem
+rejects that flag, it explicitly syncs both files, as on Linux and Windows.
+Only then can the pending history and index replace their predecessors.
+The index replacement selects the generation. Before acknowledging, the writer
+publishes the matching history and syncs the directory on POSIX systems.
+Windows retains file syncs and renames without a directory sync.
 `maxHistoryEvents` keeps the last 16 transitions by default (1–128). Older
 summaries fall off independently of cell and request retention. A cold read
 can match the index with a pending commit. Only a writer finishes that rename.

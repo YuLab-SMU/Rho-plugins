@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import childProcess from 'node:child_process';
+import { signalGroup } from '../plugins/kernel/dist/process-group.js';
 import { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
 import { KernelHost, exportInlineKernelState, readKernelHistory } from '@rho-workspace/plugin-kernel';
@@ -369,4 +371,108 @@ test('commit history bounds, torn finalization, missing journal and mixed backup
   await assert.rejects(read(), /commit record/);
   await fs.writeFile(journal, current);
   assert.deepEqual(await read(), state('e'));
+});
+
+function observeCommit(t, folder, { fail, noSyncOpen = false } = {}) {
+  const trace = [];
+  const open = fs.open;
+  fs.open = async (name, flags, ...args) => {
+    const part = name === folder ? 'folder' : path.dirname(name) !== folder ? null :
+      path.basename(name).startsWith('history.json.') ? 'history' :
+      path.basename(name).startsWith('state.json.') ? 'index' : null;
+    if (!part) return open(name, flags, ...args);
+    const synchronized = typeof flags === 'number' && (flags & fs.constants.O_SYNC) !== 0;
+    if (synchronized) {
+      trace.push(part + '.openSync');
+      if (noSyncOpen) throw Object.assign(Error('synchronized open unsupported'), { code: 'ENOTSUP' });
+    }
+    const handle = await open(name, flags, ...args);
+    for (const op of ['writeFile', 'sync', 'close']) {
+      const method = handle[op].bind(handle);
+      handle[op] = async (...values) => {
+        const entry = part + '.' + op;
+        if (entry === fail) { fail = null; throw Object.assign(Error('commit failure'), { code: 'EIO' }); }
+        const result = await method(...values);
+        trace.push(entry);
+        return result;
+      };
+    }
+    return handle;
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.open = open; syncBuiltinESMExports(); });
+  replaceRename(t, async (_from, to, rename) => {
+    await rename();
+    if (path.dirname(to) === folder) trace.push('publish.' + path.basename(to));
+  });
+  return trace;
+}
+
+for (const noSyncOpen of (process.platform === 'darwin' ? [false, true] : [false])) test('commit ordering with ' +
+    (noSyncOpen ? 'a rejected synchronized open' : 'native file flags'), async t => {
+  const { folder, store, read } = await fixture(t);
+  const trace = observeCommit(t, folder, { noSyncOpen });
+  await store.save(folder, state('one'), 32);
+  const ordered = (...steps) => {
+    let last = -1;
+    for (const step of steps) {
+      const at = trace.indexOf(step);
+      assert.ok(at > last, step + ' missing or out of order in ' + trace.join(', '));
+      last = at;
+    }
+  };
+  const publish = ['publish.history.pending.json', 'publish.state.json', 'publish.history.json'];
+  if (process.platform === 'darwin' && !noSyncOpen) {
+    ordered('history.openSync', 'history.writeFile', 'history.close', 'index.sync', ...publish);
+    assert.ok(!trace.includes('history.sync'));
+  } else ordered('history.writeFile', 'history.sync', 'history.close', ...publish);
+  ordered('index.writeFile', 'index.sync', 'index.close', ...publish);
+  if (process.platform !== 'win32') ordered(...publish, 'folder.sync', 'folder.close');
+  assert.deepEqual(await read(), state('one'));
+});
+
+for (const fail of ['history.writeFile', 'history.sync', 'index.sync', ...(process.platform === 'win32' ? [] : ['folder.sync'])]) {
+  test('unconfirmed commit at ' + fail + ' preserves a complete generation and permits retry', async t => {
+    const { folder, store, read } = await fixture(t);
+    await store.save(folder, state('first'), 32);
+    const trace = observeCommit(t, folder, { fail, noSyncOpen: fail === 'history.sync' });
+    await assert.rejects(store.save(folder, state('second'), 32), { code: 'EIO' });
+    assert.equal(trace.includes('publish.state.json'), fail === 'folder.sync');
+    assert.deepEqual(await read(), state(fail === 'folder.sync' ? 'second' : 'first'));
+    assert.ok(!(await fs.readdir(folder)).some(n => n.endsWith('.tmp')));
+    await store.save(folder, state('third'), 32);
+    assert.deepEqual(await read(), state('third'));
+    const { body } = JSON.parse(await fs.readFile(path.join(folder, 'history.json')));
+    assert.equal(body.committed.at(-1).generation, fail === 'folder.sync' ? 3 : 2);
+  });
+}
+
+test('only a missing PowerShell allows one isolated Python interrupt attempt', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const original = childProcess.execFile;
+  const attempts = [];
+  let failure = 'ENOENT';
+  childProcess.execFile = (file, args, options, callback) => {
+    attempts.push({ file, args, options });
+    if (file === 'host-python') callback(null, '201 202');
+    else callback(Object.assign(new Error('helper failed'), { code: failure }), '');
+  };
+  syncBuiltinESMExports();
+  t.after(() => { childProcess.execFile = original; syncBuiltinESMExports(); });
+  const interrupt = () => signalGroup(201, 'SIGINT', { python: 'host-python' });
+  assert.deepEqual(await interrupt(), [201, 202]);
+  assert.equal(attempts.length, 2);
+  assert.equal(path.basename(attempts[0].file), 'powershell.exe');
+  assert.deepEqual(attempts[1].args.slice(0, 3), ['-I', '-S', '-c']);
+  assert.equal(attempts[1].args.at(-1), '201');
+  for (failure of ['ETIMEDOUT', 'EACCES', 1]) {
+    attempts.length = 0;
+    await assert.rejects(interrupt(), /unconfirmed/);
+    assert.equal(attempts.length, 1);
+  }
+  attempts.length = 0;
+  failure = 'ENOENT';
+  await assert.rejects(signalGroup(201, 'SIGINT'), /unconfirmed/);
+  assert.equal(attempts.length, 1);
 });

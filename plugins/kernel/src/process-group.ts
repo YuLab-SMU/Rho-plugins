@@ -36,26 +36,48 @@ public static int Raise(uint pid, uint ctrl, System.IO.TextWriter output) {
 }
 '@
 exit [Rho.ConsoleEvent]::Raise(${pid}, ${ctrl}, [Console]::Out)`;
-const run = (file: string, args: string[], timeoutMs: number) => new Promise<{ ok: boolean; out: string }>(resolve => {
-  execFile(file, args, { windowsHide: true, timeout: timeoutMs }, (error, out) => resolve({ ok: !error, out }));
-});
+// Some Windows images have no PowerShell. Only a missing executable proves
+// that no event was raised. Use the host's Python in isolated mode in that
+// case, never a path read from a project or a saved session.
+const pythonCtrlC = `import ctypes, os, sys, time
+k = ctypes.windll.kernel32
+pid = int(sys.argv[1])
+k.FreeConsole()
+if not k.AttachConsole(pid) or not k.SetConsoleCtrlHandler(None, True):
+    sys.exit(1)
+ids = (ctypes.c_ulong * 1024)()
+n = k.GetConsoleProcessList(ids, len(ids))
+if n > len(ids) or pid not in ids[:n] or not k.GenerateConsoleCtrlEvent(0, 0):
+    sys.exit(1)
+time.sleep(0.1)
+k.FreeConsole()
+print(*(p for p in ids[:n] if p != os.getpid()))`;
+const run = (file: string, args: string[], timeoutMs: number, cwd?: string) =>
+  new Promise<{ ok: boolean; missing: boolean; out: string }>(resolve => {
+    execFile(file, args, { cwd, windowsHide: true, timeout: timeoutMs }, (error, out) =>
+      resolve({ ok: !error, missing: error?.code === 'ENOENT', out }));
+  });
 
 /** Signals a process started with ownGroup and what it started, and resolves the members the
  * signal reached as far as they are known: none on Unix, where the group itself is named. Windows
  * has no signals. There SIGINT and SIGTERM raise Ctrl+Break on the process's console, which ends
- * most console programs and which an R session takes as an interrupt; with ctrlC SIGINT raises
+ * most console programs and which an R session takes as an interrupt; with python SIGINT raises
  * Ctrl+C, which a process that turned its own Ctrl+C handling back on (the Python session) takes
  * at once, even in a wait. They resolve the processes that were on that console. SIGKILL ends the
  * process with the processes it started, and the members given (taskkill /T /F). Nothing here
  * waits for anything to end. */
-export async function signalGroup(pid: number, signal: GroupSignal, { members = [], ctrlC = false, timeoutMs = 20000 }: { members?: number[]; ctrlC?: boolean; timeoutMs?: number } = {}): Promise<number[]> {
+export async function signalGroup(pid: number, signal: GroupSignal, { members = [], python, timeoutMs = 20000 }: { members?: number[]; python?: string; timeoutMs?: number } = {}): Promise<number[]> {
   if (process.platform !== 'win32') { try { process.kill(-pid, signal); } catch { /* it has ended */ } return []; }
   if (signal === 'SIGKILL') {
     await run(system32('taskkill.exe'), ['/T', '/F', ...[pid, ...members.filter(m => m !== pid)].flatMap(id => ['/PID', String(id)])], timeoutMs);
     return [];
   }
-  const script = consoleScript(pid, signal === 'SIGINT' && ctrlC ? 0 : 1);
-  const raised = await run(system32('WindowsPowerShell\\v1.0\\powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], timeoutMs);
+  const script = consoleScript(pid, signal === 'SIGINT' && python ? 0 : 1);
+  let raised = await run(system32('WindowsPowerShell\\v1.0\\powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], timeoutMs);
+  if (raised.missing && signal === 'SIGINT' && python) {
+    raised = await run(python, ['-I', '-S', '-c', pythonCtrlC, String(pid)], timeoutMs, system32('.'));
+  }
+  if (!raised.ok && signal === 'SIGINT') throw new Error('Windows interrupt delivery is unconfirmed.');
   return raised.out.split(/\s+/).filter(Boolean).map(Number).filter(Number.isSafeInteger);
 }
 

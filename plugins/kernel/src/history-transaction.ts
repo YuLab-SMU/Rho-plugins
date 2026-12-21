@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { confined, digest, requireThat } from '@rho-workspace/plugin-contracts';
@@ -31,9 +32,34 @@ async function journal(folder: string, filename: string): Promise<Journal | unde
   return body;
 }
 
-async function stage(file: string, bytes: string) {
+// On Darwin, libuv requests a device-wide flush for every sync(). Commit
+// the journal with synchronized file-integrity writes first. Then flush the
+// index on the same volume, before publishing either file. Keep the separate
+// directory sync after all renames. Other systems retain both file syncs.
+const syncJournal = process.platform === 'darwin' && !!constants.O_SYNC;
+async function stageJournal(file: string, bytes: string) {
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
+  let synchronous = syncJournal;
+  let handle;
+  try { handle = await fs.open(file, synchronous ? flags | constants.O_SYNC : flags, 0o600); }
+  catch (error: any) {
+    if (!synchronous || !['ENOTSUP', 'EINVAL', 'EOPNOTSUPP'].includes(error.code)) throw error;
+    synchronous = false;
+    handle = await fs.open(file, flags, 0o600);
+  }
+  try {
+    await handle.writeFile(bytes);
+    if (!synchronous) await handle.sync();
+  } finally { await handle.close(); }
+}
+
+async function stageIndex(file: string, bytes: Buffer, journal: Promise<void>) {
   const h = await fs.open(file, 'wx', 0o600);
-  try { await h.writeFile(bytes); await h.sync(); } finally { await h.close(); }
+  try {
+    await h.writeFile(bytes);
+    if (syncJournal) await journal;
+    await h.sync();
+  } finally { await h.close(); }
 }
 
 async function syncFolder(folder: string) {
@@ -79,8 +105,9 @@ export class HistoryTransaction {
     requireThat(Number.isSafeInteger(keep) && keep >= 1 && keep <= 128, 'limit',
       'Choose 1 to 128 Notebook commit events.', { limit: 'maxHistoryEvents', maximum: 128 });
     const file = path.join(folder, 'state.json');
-    const target = await confined(folder, name, true);
-    const prepared = await confined(folder, pending, true);
+    const [target, prepared] = await Promise.all([
+      confined(folder, name, true), confined(folder, pending, true),
+    ]);
     if (this.uncertain) {
       const bytes = await fs.readFile(await confined(folder, 'state.json', true), 'utf8').catch(e => {
         if (e.code !== 'ENOENT') throw e;
@@ -99,16 +126,17 @@ export class HistoryTransaction {
       this.uncertain = undefined;
     }
     const generation = (this.committed.at(-1)?.generation ?? 0) + 1;
-    const bytes = '{"notebookGeneration":' + generation + ',' + snapshot.slice(1) + '\n';
+    const bytes = Buffer.from('{"notebookGeneration":' + generation + ',' + snapshot.slice(1) + '\n');
     const event: Event = { generation, sha256: digest(bytes), previous: this.previous, ...counts };
     const body: Journal = { version: 1, committed: [...this.committed, event].slice(-keep) };
     const record = JSON.stringify({ body, checksum: digest(JSON.stringify(body)) }) + '\n';
-    // Stage independent files in parallel. The index rename selects old or
-    // new history; acknowledge only after the final directory sync.
+    // The index rename selects the generation. Acknowledge only after
+    // the final directory sync.
     const indexTmp = file + '.' + randomUUID() + '.tmp';
     const logTmp = target + '.' + randomUUID() + '.tmp';
     try {
-      const writes = await Promise.allSettled([stage(indexTmp, bytes), stage(logTmp, record)]);
+      const log = stageJournal(logTmp, record);
+      const writes = await Promise.allSettled([log, stageIndex(indexTmp, bytes, log)]);
       for (const w of writes) if (w.status === 'rejected') throw w.reason;
       this.uncertain = event;
       await fs.rename(logTmp, prepared);
