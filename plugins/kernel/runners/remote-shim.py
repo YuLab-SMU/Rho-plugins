@@ -157,6 +157,9 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
     # yield halfway through a large JSON frame. Serialize the sequence number,
     # replay boundary and wire order, without holding the state lock on I/O.
     output_lock = threading.Lock()
+    # A delayed interrupt (including scancel) must finish before any client,
+    # even a new attachment, can dispatch another cell to this interpreter.
+    dispatch_lock = threading.Lock()
     events = []  # list of (seq, encoded_line_bytes)
     seq_counter = 0
     last_run_id = None
@@ -387,6 +390,8 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
                                 active_client[0] = conn
                                 detach_deadline[0] = float("inf")
                                 accepted_run = last_run_id
+                                first_seq = events[0][0] if events else seq_counter + 1
+                                through_seq = seq_counter
                                 replay = [raw for (s, raw) in events if s > from_seq]
                                 pid = child_holder[0].pid if child_holder[0] else None
                             if prev is not None and prev is not conn:
@@ -394,7 +399,9 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
                                     prev.close()
                                 except OSError:
                                     pass
-                            attached_line = (json.dumps({"seq": 0, "stream": "attached", "pid": pid, "lastRunId": accepted_run}) + "\n").encode("utf-8")
+                            attached_line = (json.dumps({"seq": 0, "stream": "attached", "pid": pid, "lastRunId": accepted_run,
+                                                         "sessionId": session_id, "firstSeq": first_seq,
+                                                         "throughSeq": through_seq, "scopedSignals": True}) + "\n").encode("utf-8")
                             if not send_raw(conn, attached_line):
                                 return
                             for raw in replay:
@@ -402,20 +409,24 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
                                     return
                         continue
 
+                    with lock:
+                        if active_client[0] is not conn:
+                            return
                     op = msg.get("op")
                     if op == "write":
-                        ch = child_holder[0]
-                        if ch and ch.stdin and child_exited[0] is None:
-                            try:
-                                with lock:
-                                    if active_client[0] is not conn:
-                                        return
-                                    if isinstance(msg.get("runId"), str):
-                                        last_run_id = msg["runId"]
-                                ch.stdin.write(str(msg.get("data", "")).encode("utf-8"))
-                                ch.stdin.flush()
-                            except OSError:
-                                pass
+                        with dispatch_lock:
+                            ch = child_holder[0]
+                            if ch and ch.stdin and child_exited[0] is None:
+                                try:
+                                    with lock:
+                                        if active_client[0] is not conn:
+                                            return
+                                        if isinstance(msg.get("runId"), str):
+                                            last_run_id = msg["runId"]
+                                    ch.stdin.write(str(msg.get("data", "")).encode("utf-8"))
+                                    ch.stdin.flush()
+                                except OSError:
+                                    pass
                     elif op == "endStdin":
                         ch = child_holder[0]
                         if ch and ch.stdin:
@@ -424,19 +435,25 @@ def cmd_serve(session_dir: str, runner_path: str, program: str, idle_detach_sec:
                             except OSError:
                                 pass
                     elif op == "signal":
-                        sig = str(msg.get("signal", "SIGINT"))
-                        if slurm and sig == "SIGINT":
-                            # One Ctrl-C to srun prints status. Signal the named
-                            # job's step instead, only on an explicit Interrupt.
-                            job = msg.get("jobId")
-                            if isinstance(job, str) and re.fullmatch(r"[0-9]{1,12}", job):
-                                try:
-                                    subprocess.run(["scancel", "--signal=INT", "--name=rho-" + session_id, job],
-                                                   timeout=3, check=True, stdin=subprocess.DEVNULL)
-                                except (OSError, subprocess.SubprocessError):
-                                    push_event("stdout", "Slurm could not deliver the interrupt.\n")
-                        else:
-                            signal_child(sig)
+                        with dispatch_lock:
+                            sig = str(msg.get("signal", "SIGINT"))
+                            if sig == "SIGINT" and "runId" in msg:
+                                with lock:
+                                    if (active_client[0] is not conn or msg.get("sessionId") != session_id
+                                            or msg["runId"] != last_run_id):
+                                        continue
+                            if slurm and sig == "SIGINT":
+                                # One Ctrl-C to srun prints status. Signal the named
+                                # job's step instead, only on an explicit Interrupt.
+                                job = msg.get("jobId")
+                                if isinstance(job, str) and re.fullmatch(r"[0-9]{1,12}", job):
+                                    try:
+                                        subprocess.run(["scancel", "--signal=INT", "--name=rho-" + session_id, job],
+                                                       timeout=3, check=True, stdin=subprocess.DEVNULL)
+                                    except (OSError, subprocess.SubprocessError):
+                                        push_event("stdout", "Slurm could not deliver the interrupt.\n")
+                            else:
+                                signal_child(sig)
                     elif op == "ack":
                         ack_seq = msg.get("seq", 0)
                         if isinstance(ack_seq, int) and ack_seq > 0:

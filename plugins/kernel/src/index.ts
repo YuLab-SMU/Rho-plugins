@@ -1,3 +1,4 @@
+import { recoverDispatch, replayGap, type Attachment, type DispatchPhase } from './recovery.js';
 import { transferDocument, type ServerFolder, type ServerWrite } from './remote-document.js';
 import { slurmTiming } from './slurm-time.js';
 import { sampleResources } from './session-resources.js';
@@ -253,7 +254,18 @@ export interface KernelProcessEvent {
   detached?: boolean;
 }
 
+type LocalAttachment = Attachment & { socket: net.Socket; initialLines: string[] };
+type RemoteAttachment = Attachment & { ok: true; child: ChildProcess; initialLines: string[] } | { ok: false; gone: boolean };
+interface Frame { seq: number; last?: unknown; complete?: boolean }
 interface Live {
+  frame?: Frame;
+  replayTo?: number;
+  blocked?: string;
+  unconfirmed?: boolean;
+  scopedSignals?: boolean;
+  attempted?: string;
+  signalling?: Promise<unknown>;
+  resultQueued?: string;
   pendingDispatch?: CellRecord;
   startNotice?: boolean;
   awaitingStart?: CellRecord;
@@ -439,6 +451,7 @@ interface PersistedKernelState {
   programs?: Partial<Record<Language, string>>;
   checkpoints?: CheckpointRecord[];
   supervisorSeqs?: Record<string, number>;
+  dispatchPhases?: Record<string, DispatchPhase>;
 }
 
 const runRequestDigest = (input: {
@@ -719,6 +732,9 @@ export class KernelHost {
   private checkpoints: CheckpointRecord[] = [];
   private checkpointReceipts = new Map<string, CheckpointReceipt>();
   private supervisorSeqs: Record<string, number> = {};
+  private durableSeqs: Record<string, number> = {};
+  private dispatchPhases: Record<string, DispatchPhase> = {};
+  private unresolved = new Set<string>();
   private live = new Map<string, Live>();
   private waiters = new Map<string, Array<() => void>>();
   private writing: Promise<void> = Promise.resolve();
@@ -821,22 +837,50 @@ export class KernelHost {
       void fs.rm(live.remoteShim.leaseFile, { force: true }).catch(() => {});
     }
   }
-  // A frame can still be buffered behind an output mark, a partial line or a plot.
-  // Persist a cursor only once its effects are reflected in the corresponding state.
+  // Received, fully applied and durably acknowledged positions have different lifetimes.
+  // A frame can contain several answers, an incomplete line, or only part of an output mark.
+  private beginFrame(live: Live, seq: number) {
+    const channel = live.supervised ?? live.remoteShim;
+    if (!channel || !Number.isSafeInteger(seq) || seq <= 0) return false;
+    if (seq <= channel.seq) return false;
+    if (seq !== channel.seq + 1 && !live.blocked) {
+      this.blockReplay(live, replayGap(channel.seq + 1, seq));
+      live.answers = '';
+      this.changed();
+    }
+    channel.seq = seq;
+    live.frame = { seq };
+    return true;
+  }
+
   private rememberFrame(live: Live, seq: number) {
-    if (live.held.length || live.awaiting || live.answers || live.printed) return;
-    live.order = live.order.then(() => {
-      if (!live.processExited) this.supervisorSeqs[live.record.sessionId] = seq;
+    const frame = live.frame;
+    live.frame = undefined;
+    if (!frame || frame.seq !== seq) return;
+    frame.complete = !live.held.length && !live.awaiting && !live.answers && !live.printed;
+    live.order = live.order.then(async () => {
+      if (live.processExited || live.detaching || live.blocked) return;
+      if (frame.complete) this.supervisorSeqs[live.record.sessionId] = seq;
+      if (live.replayTo && seq >= live.replayTo) {
+        live.replayTo = undefined;
+        if (live.current?.interrupt && !live.attempted && live.startNotice && live.awaitingStart !== live.current) {
+          await this.deliverInterrupt(live, live.current);
+        }
+        await this.pump(live);
+      }
     });
   }
 
-  private async commitAnswer(live: Live) {
-    const seq = live.supervised?.seq ?? live.remoteShim?.seq ?? 0;
-    if (seq && !live.processExited) this.supervisorSeqs[live.record.sessionId] = seq;
-    // On a failed write the supervisor retains its replay. run() waits for a
-    // successful commit (or reports the storage error), even for a timed-out wait.
+  private async commitAnswer(live: Live, msg: unknown, frame?: Frame) {
+    const id = live.record.sessionId;
+    if (frame?.complete && frame.last === msg && !live.processExited && !live.blocked) {
+      this.supervisorSeqs[id] = frame.seq;
+    }
+    const seq = this.supervisorSeqs[id] ?? 0;
+    const channel = live.child;
+    // The replay owner retains unacknowledged frames on any storage failure.
     try { await this.save(); } catch { return; }
-    if (live.detaching) return;
+    if (live.detaching || live.blocked || live.child !== channel) return;
     this.options.onChange?.();
     if (live.supervised && !live.supervised.socket.destroyed && seq > 0) {
       live.supervised.socket.write(JSON.stringify({ op: 'ack', seq }) + '\n');
@@ -914,6 +958,8 @@ export class KernelHost {
       this.checkpointReceipts.set(key, { requestDigest, checkpointId: c.checkpointId, legacyPlace });
     }
     this.supervisorSeqs = state.supervisorSeqs ?? {};
+    this.durableSeqs = { ...this.supervisorSeqs };
+    this.dispatchPhases = state.dispatchPhases ?? {};
     this.sessions = state.sessions; this.cells = state.cells;
     this.receipts = Array.isArray(state.receipts) ? state.receipts : [];
     this.retiredRuns = new Map(Object.entries(state.retiredRuns ?? {}));
@@ -923,13 +969,22 @@ export class KernelHost {
       const leaseFile = path.join(folder, 'leases', `${s.sessionId}.json`);
       const lease = !s.place ? await readJson<LeaseFile | null>(leaseFile, null) : null;
       if (lease && (processExists(lease.supervisorPid) || processExists(lease.pid))) {
+        if (lease.sessionId !== s.sessionId || lease.language && lease.language !== s.language ||
+            lease.notebook !== s.notebook || lease.projectRoot && lease.projectRoot !== root) {
+          this.unresolved.add(s.sessionId);
+          s.problem = 'The retained supervisor lease does not match this session. Check the original project before reconnecting.';
+          continue;
+        }
         const reattached = await this.reattachSupervised(s, state.cells, root, lease, leaseFile, this.supervisorSeqs[s.sessionId] ?? 0);
         if (reattached.ok) {
           if (reattached.changed) changed = true;
           continue;
         }
+        this.unresolved.add(s.sessionId);
+        s.problem = 'The original supervisor could not be reached. Check its status and reopen this project to reconnect.';
+        continue;
       }
-      if (s.place && this.options.keepSessions) {
+      if (s.place && (this.options.keepSessions || s.place.slurm)) {
         const remoteLeaseFile = path.join(folder, 'remote-leases', `${s.sessionId}.json`);
         const remoteLease = await readJson<RemoteLeaseFile | null>(remoteLeaseFile, null);
         const place = remoteLease ? (await this.placeState()).places.find(p => p.placeId === remoteLease.placeId) ?? null : null;
@@ -949,6 +1004,7 @@ export class KernelHost {
           }
           await fs.rm(remoteLeaseFile, { force: true }).catch(() => {});
         } else if (remoteLease) {
+          this.unresolved.add(s.sessionId);
           s.problem = unverifiedRemote;
           continue;
         }
@@ -969,7 +1025,7 @@ export class KernelHost {
       }
       changed = true;
     }
-    for (const c of state.cells) if (!ended(c.state) && ![...this.live.values()].some(l => l.record.sessionId === c.sessionId)) {
+    for (const c of state.cells) if (!ended(c.state) && !this.unresolved.has(c.sessionId) && ![...this.live.values()].some(l => l.record.sessionId === c.sessionId)) {
       Object.assign(c, c.state === 'running' ? { state: 'unknown', endedAt: c.endedAt ?? now(), problem: 'Rho closed while this cell ran; how it ended was not observed.' } : { state: 'not-run', endedAt: c.endedAt ?? now(), problem: 'Rho closed before this cell ran.' });
       this.upsertReceipt(c);
       changed = true;
@@ -980,11 +1036,23 @@ export class KernelHost {
   private save() {
     clearTimeout(this.saveTimer); this.saveTimer = undefined;
     // Keep each caller's failure visible but permit a later write to retain the evidence.
-    this.writing = this.writing.catch(() => {}).then(async () => atomicJson(path.join(await this.folder(), 'state.json'), {
-      retiredRuns: Object.fromEntries(this.retiredRuns), checkpointReceipts: Object.fromEntries(this.checkpointReceipts),
-      sessions: this.sessions ?? [], cells: this.cells, receipts: this.receipts, programs: this.programs,
-      checkpoints: this.checkpoints, supervisorSeqs: this.supervisorSeqs,
-    }));
+    this.writing = this.writing.catch(() => {}).then(async () => {
+      const file = path.join(await this.folder(), 'state.json');
+      for (const live of this.live.values()) {
+        const { sessionId, startedAt, pid, language, notebook } = live.record;
+        if (live.processExited) continue;
+        this.dispatchPhases[sessionId] = { startedAt, pid, language, notebook, startNotice: live.startNotice,
+          awaiting: live.awaitingStart?.cellId, attempted: live.attempted };
+      }
+      for (const s of this.sessions ?? []) if (s.state === 'ended') delete this.dispatchPhases[s.sessionId];
+      const positions = { ...this.supervisorSeqs };
+      await atomicJson(file, {
+        retiredRuns: Object.fromEntries(this.retiredRuns), checkpointReceipts: Object.fromEntries(this.checkpointReceipts),
+        sessions: this.sessions ?? [], cells: this.cells, receipts: this.receipts, programs: this.programs,
+        checkpoints: this.checkpoints, supervisorSeqs: positions, dispatchPhases: this.dispatchPhases,
+      });
+      this.durableSeqs = positions;
+    });
     return this.writing;
   }
   // Output arrives in many small pieces; it is written at most twice a second.
@@ -1179,6 +1247,21 @@ export class KernelHost {
     return { cell };
   }
 
+  private feedAnswers(live: Live, chunk: string) {
+    live.answers += chunk;
+    for (let at = live.answers.indexOf('\n'); at >= 0; at = live.answers.indexOf('\n')) {
+      const line = live.answers.slice(0, at); live.answers = live.answers.slice(at + 1);
+      let msg: any;
+      try { msg = JSON.parse(line); } catch {
+        if (live.frame) this.blockReplay(live, 'An answer was incomplete. Inspect saved output before stopping this session.');
+        continue;
+      }
+      if (!msg || typeof msg !== 'object') continue;
+      if (Number.isInteger(msg.seq) && msg.seq > live.mark) this.hold(live, msg.seq, msg);
+      else this.take(live, msg);
+    }
+  }
+
   private wireSupervisorStreams(live: Live, socket: net.Socket, programName: string) {
     const windows = process.platform === 'win32';
     const out = windows ? newlines() : (text: string) => text, err = windows ? newlines() : (text: string) => text;
@@ -1187,17 +1270,7 @@ export class KernelHost {
       if (live.current) { this.append(live.current, kind, text); this.soon(); }
       else if (live.record.version === null && live.early.length < 2048) live.early += text;
     };
-    const feedAnswers = (chunk: string) => {
-      live.answers += chunk;
-      for (let at = live.answers.indexOf('\n'); at >= 0; at = live.answers.indexOf('\n')) {
-        const line = live.answers.slice(0, at); live.answers = live.answers.slice(at + 1);
-        let msg: any;
-        try { msg = JSON.parse(line); } catch { continue; }
-        if (!msg || typeof msg !== 'object') continue;
-        if (Number.isInteger(msg?.seq) && msg.seq > live.mark) this.hold(live, msg.seq, msg);
-        else this.take(live, msg);
-      }
-    };
+    const feedAnswers = (chunk: string) => this.feedAnswers(live, chunk);
     const finishExit = (code: number | null) => {
       if (live.processExited) return;
       live.processExited = true;
@@ -1212,9 +1285,7 @@ export class KernelHost {
         const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
         let ev: any;
         try { ev = JSON.parse(line); } catch { continue; }
-        if (Number.isInteger(ev?.seq) && ev.seq > 0 && live.supervised) {
-          live.supervised.seq = ev.seq;
-        }
+        if (!this.beginFrame(live, ev?.seq)) continue;
         if (ev.stream === 'stdout') this.printed(live, out(String(ev.data ?? '')), raw('stdout'));
         else if (ev.stream === 'stderr') raw('stderr')(err(String(ev.data ?? '')));
         else if (ev.stream === 'answers') feedAnswers(String(ev.data ?? ''));
@@ -1235,12 +1306,12 @@ export class KernelHost {
     socket.on('error', () => {});
   }
 
-  private connectSupervisor(lease: LeaseFile, fromSeq: number, timeoutMs = 2000): Promise<{ socket: net.Socket; pid: number | null; lastRunId?: string | null; initialLines: string[] } | null> {
+  private connectSupervisor(lease: LeaseFile, fromSeq: number, timeoutMs = 2000): Promise<LocalAttachment | null> {
     return new Promise(resolve => {
       let settled = false, buf = '';
       const socket = net.createConnection(lease.socketPath);
       socket.setEncoding('utf8');
-      const done = (val: { socket: net.Socket; pid: number | null; lastRunId?: string | null; initialLines: string[] } | null) => {
+      const done = (val: LocalAttachment | null) => {
         if (settled) return;
         settled = true; clearTimeout(timer);
         socket.removeAllListeners('data'); socket.removeAllListeners('error'); socket.removeAllListeners('close');
@@ -1259,52 +1330,105 @@ export class KernelHost {
         let msg: any;
         try { msg = JSON.parse(first); } catch { done(null); return; }
         if (msg?.stream !== 'attached') { done(null); return; }
-        done({ socket, pid: Number.isInteger(msg.pid) ? msg.pid : lease.pid, lastRunId: msg.lastRunId, initialLines: rest ? [rest] : [] });
+        socket.pause();
+        done({ ...msg, socket, pid: Number.isInteger(msg.pid) ? msg.pid : null, initialLines: rest ? [rest] : [] });
       });
       socket.once('error', () => done(null));
       socket.once('close', () => done(null));
     });
   }
 
-  // A supervisor from an earlier build omits lastRunId. Its silence cannot disprove a live run.
-  private reconcileDispatch(record: SessionRecord, current: CellRecord | null, lastRunId?: string | null) {
-    if (!current || lastRunId === undefined || lastRunId === current.cellId) return false;
-    Object.assign(current, { state: 'unknown', endedAt: now(), problem: 'The supervisor did not confirm dispatch. The cell was not repeated.' });
-    record.state = 'idle';
-    this.upsertReceipt(current);
-    this.finish(current);
+  private recoveredSession(record: SessionRecord, cells: CellRecord[], root: string, place: Place | null) {
+    let settle = () => {}, resolveReady = () => {};
+    const endedPromise = new Promise<void>(r => { settle = r; });
+    const readySettled = new Promise<void>(r => { resolveReady = r; });
+    if (record.state !== 'starting') resolveReady();
+    const current = cells.find(c => c.sessionId === record.sessionId && c.state === 'running') ?? null;
+    const started = !place && record.program && !path.isAbsolute(record.program) ? path.resolve(root, record.program) : record.program ?? null;
+    const live: Live = {
+      started, root, ended: endedPromise, settle, readySettled, resolveReady, record, child: null,
+      processExited: false, pendingRestore: null, place, remotePid: place ? record.pid : null,
+      answers: '', early: '', order: Promise.resolve(), queue: [], current, stopping: false,
+      printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks: null, forkGone: null,
+    };
+    const phase = this.dispatchPhases[record.sessionId];
+    if (phase && phase.startedAt === record.startedAt && phase.pid === record.pid &&
+        phase.language === record.language && phase.notebook === record.notebook) {
+      live.startNotice = phase.startNotice;
+      if (current && phase.awaiting === current.cellId) live.awaitingStart = current;
+      if (current && phase.attempted === current.cellId) live.attempted = current.cellId;
+    }
+    // Only a host restart abandons queued work. A dropped transport keeps its in-process queue.
+    for (const cell of cells) if (cell.sessionId === record.sessionId && cell.state === 'queued') {
+      Object.assign(cell, { state: 'not-run', endedAt: cell.endedAt ?? now(), problem: 'Rho closed before this cell ran.' });
+      this.upsertReceipt(cell);
+    }
+    return live;
+  }
+
+  private blockReplay(live: Live, problem: string) {
+    live.blocked = problem;
+    live.record.problem = problem;
+    if (live.current) { live.current.problem = problem; this.upsertReceipt(live.current); }
+    for (const cell of live.queue.splice(0)) {
+      Object.assign(cell, { state: 'not-run', endedAt: now(), problem });
+      this.upsertReceipt(cell);
+      this.finish(cell);
+    }
+  }
+
+  private clearCurrent(live: Live) {
+    live.current = null;
+    live.pendingDispatch = undefined;
+    live.awaitingStart = undefined;
+    live.attempted = undefined;
+    live.resultQueued = undefined;
+    if (live.unconfirmed) live.record.problem = null;
+    live.unconfirmed = false;
+  }
+
+  private async acceptAttachment(live: Live, hello: Attachment, fromSeq: number) {
+    const { record, current } = live;
+    const decision = recoverDispatch(record, current?.cellId, hello, fromSeq, id =>
+      this.receipts.some(r => r.sessionId === record.sessionId && r.cellId === id && ended(r.state)) ||
+      this.cells.some(c => c.sessionId === record.sessionId && c.cellId === id && ended(c.state)));
+    if (decision.state === 'blocked') {
+      this.blockReplay(live, decision.problem);
+      return decision.consume;
+    }
+    live.scopedSignals = hello.scopedSignals;
+    live.replayTo = hello.throughSeq && hello.throughSeq > fromSeq ? hello.throughSeq : undefined;
+    live.unconfirmed = decision.state === 'unconfirmed';
+    record.problem = live.unconfirmed ? 'The older supervisor cannot confirm dispatch. Wait for the original result or stop the session.' : null;
+    if (decision.state === 'not-received' && current) {
+      Object.assign(current, { state: 'unknown', endedAt: now(), problem: 'The supervisor did not confirm dispatch. The cell was not repeated.' });
+      this.clearCurrent(live);
+      record.state = 'idle';
+      this.upsertReceipt(current);
+      await this.save();
+      this.finish(current);
+    } else if (current) record.state = 'busy';
+    else if (record.state === 'busy') record.state = 'idle';
     return true;
   }
 
   private async reattachSupervised(record: SessionRecord, cells: CellRecord[], root: string, lease: LeaseFile, leaseFile: string, fromSeq: number): Promise<{ ok: boolean; changed: boolean }> {
     const connected = await this.connectSupervisor(lease, fromSeq, 1500);
     if (!connected) return { ok: false, changed: false };
-    let settle = () => {}, resolveReady = () => {};
-    const endedPromise = new Promise<void>(r => { settle = r; });
-    const readySettled = new Promise<void>(r => { resolveReady = r; });
-    if (record.state !== 'starting') resolveReady();
-    const windows = process.platform === 'win32';
-    const forks = !windows && record.language === 'r' && this.limits.inspectForkShare > 0 ? await fs.mkdtemp(path.join(os.tmpdir(), 'rho-kernel-forks-')).catch(() => null) : null;
-    let current = cells.find(c => c.sessionId === record.sessionId && c.state === 'running') ?? null;
-    const queued = cells.filter(c => c.sessionId === record.sessionId && c.state === 'queued');
-    let reconciled = false;
-    // Undispatched queued cells from a prior host lifetime never entered the runner; settle them
-    // explicitly as not-run so neither reattach nor passive kernel.read can trigger code execution.
-    for (const c of queued) {
-      Object.assign(c, { state: 'not-run', endedAt: c.endedAt ?? now(), problem: 'Rho closed before this cell ran.' });
-      this.upsertReceipt(c);
-      reconciled = true;
-    }
-    if (this.reconcileDispatch(record, current, connected.lastRunId)) { current = null; reconciled = true; }
-    const startedProg = record.program && !path.isAbsolute(record.program) ? path.resolve(root, record.program) : record.program ?? null;
-    const live: Live = {
-      started: startedProg, root, ended: endedPromise, settle, readySettled, resolveReady,
-      record, child: null, supervised: { socket: connected.socket, leaseFile, socketPath: lease.socketPath, supervisorPid: lease.supervisorPid, seq: fromSeq }, processExited: false, pendingRestore: null,
-      place: null, remotePid: null, answers: '', early: '', order: Promise.resolve(), queue: [], current, stopping: false,
-      printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks, forkGone: null,
-    };
-    record.pid = connected.pid ?? record.pid;
+    const live = this.recoveredSession(record, cells, root, null);
+    live.supervised = { socket: connected.socket, leaseFile, socketPath: lease.socketPath, supervisorPid: lease.supervisorPid, seq: fromSeq };
     this.live.set(slot(record.language, record.notebook), live);
+    if (!await this.acceptAttachment(live, connected, fromSeq)) {
+      connected.socket.destroy();
+      live.supervised = undefined;
+      this.live.delete(slot(record.language, record.notebook));
+      this.unresolved.add(record.sessionId);
+      return { ok: true, changed: true };
+    }
+    if (process.platform !== 'win32' && record.language === 'r' && this.limits.inspectForkShare > 0) {
+      live.forks = await fs.mkdtemp(path.join(os.tmpdir(), 'rho-kernel-forks-')).catch(() => null);
+    }
+    record.pid = connected.pid ?? record.pid;
     this.notifyProcess({
       action: 'register', sessionId: record.sessionId, language: record.language,
       ...(record.notebook ? { notebook: record.notebook } : {}),
@@ -1313,7 +1437,9 @@ export class KernelHost {
     });
     this.wireSupervisorStreams(live, connected.socket, record.program ?? (record.language === 'r' ? 'Rscript' : 'python3'));
     for (const chunk of connected.initialLines) connected.socket.emit('data', chunk);
-    return { ok: true, changed: reconciled };
+    connected.socket.resume();
+    await live.order;
+    return { ok: true, changed: true };
   }
 
   private wireRemoteShimChild(live: Live, child: ChildProcess, programName: string, preloadedLines: string[] = [], alreadyAttached = false) {
@@ -1322,17 +1448,7 @@ export class KernelHost {
       if (live.current) { this.append(live.current, kind, text); this.soon(); }
       else if (live.record.version === null && live.early.length < 2048) live.early += text;
     };
-    const feedAnswers = (chunk: string) => {
-      live.answers += chunk;
-      for (let at = live.answers.indexOf('\n'); at >= 0; at = live.answers.indexOf('\n')) {
-        const line = live.answers.slice(0, at); live.answers = live.answers.slice(at + 1);
-        let msg: any;
-        try { msg = JSON.parse(line); } catch { continue; }
-        if (!msg || typeof msg !== 'object') continue;
-        if (Number.isInteger(msg?.seq) && msg.seq > live.mark) this.hold(live, msg.seq, msg);
-        else this.take(live, msg);
-      }
-    };
+    const feedAnswers = (chunk: string) => this.feedAnswers(live, chunk);
     const finishExit = (code: number | null) => {
       if (live.processExited) return;
       live.processExited = true;
@@ -1352,10 +1468,12 @@ export class KernelHost {
       try { ev = JSON.parse(line); } catch { return; }
       if (!ev || typeof ev !== 'object') return;
       if (typeof ev.stream === 'string') {
-        if (Number.isInteger(ev.seq) && ev.seq > 0 && live.remoteShim) {
-          live.remoteShim.seq = Math.max(live.remoteShim.seq, ev.seq);
-        }
+        if (ev.stream !== 'attached' && !this.beginFrame(live, ev.seq)) return;
         if (ev.stream === 'attached') {
+          live.scopedSignals = ev.scopedSignals === true;
+          if (ev.sessionId && ev.sessionId !== live.record.sessionId) {
+            this.blockReplay(live, 'The supervisor returned another session. Verify the connection.'); return;
+          }
           if (!live.record.place?.slurm && Number.isInteger(ev.pid) && ev.pid > 1) {
             live.remotePid = ev.pid;
             live.record.pid = ev.pid;
@@ -1389,10 +1507,9 @@ export class KernelHost {
       }
     };
 
-    for (const line of preloadedLines) handleFrameLine(line);
-
     child.stdout!.setEncoding('utf8');
     child.stdout!.on('data', (chunk: string) => {
+      if (live.child !== child || live.detaching) return;
       if (directFallback) {
         feedAnswers(chunk);
         return;
@@ -1429,8 +1546,11 @@ export class KernelHost {
       }
     });
 
+    for (const chunk of preloadedLines) child.stdout!.emit('data', chunk);
+    child.stdout!.resume();
     child.stderr!.setEncoding('utf8');
     child.stderr!.on('data', (chunk: string) => {
+      if (live.child !== child || live.detaching) return;
       if (directFallback) {
         this.printed(live, chunk, raw('stdout'));
       } else if (live.record.version === null && live.early.length < 2048) {
@@ -1460,14 +1580,14 @@ export class KernelHost {
     });
   }
 
-  private async connectRemoteAttach(place: Place, shimPath: string, sessionId: string, fromSeq: number, root: string, timeoutMs = 15000): Promise<{ ok: true; child: ChildProcess; pid: number | null; lastRunId?: string | null; initialLines: string[] } | { ok: false; gone: boolean }> {
+  private async connectRemoteAttach(place: Place, shimPath: string, sessionId: string, fromSeq: number, root: string, timeoutMs = 15000): Promise<RemoteAttachment> {
     const child = await this.transport(place).spawn(place, remoteShimAttachCommand(place, shimPath, sessionId, fromSeq), root);
     return new Promise(resolve => {
       let done = false;
       let buf = '';
       let markerSeen = false;
       const shimMarker = '\x1eRHO\x1e\n';
-      const finish = (res: { ok: true; child: ChildProcess; pid: number | null; lastRunId?: string | null; initialLines: string[] } | { ok: false; gone: boolean }) => {
+      const finish = (res: RemoteAttachment) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
@@ -1497,8 +1617,9 @@ export class KernelHost {
         let msg: any;
         try { msg = JSON.parse(first); } catch { finish({ ok: false, gone: false }); return; }
         if (msg?.stream !== 'attached') { finish({ ok: false, gone: false }); return; }
-        const initialLines = rest.split('\n').filter(Boolean);
-        finish({ ok: true, child, pid: Number.isInteger(msg.pid) && msg.pid > 1 ? msg.pid : null, lastRunId: msg.lastRunId, initialLines });
+        child.stdout!.pause();
+        finish({ ...msg, ok: true, child, pid: Number.isInteger(msg.pid) && msg.pid > 1 ? msg.pid : null,
+          initialLines: rest ? [rest] : [] });
       };
       child.stdout!.setEncoding('utf8');
       child.stdin!.on('error', () => {});
@@ -1514,7 +1635,8 @@ export class KernelHost {
     if (!rs.detached && live.child && live.child.exitCode === null && live.child.signalCode === null) return true;
     if (rs.reconnecting) return rs.reconnecting;
     const job = (async () => {
-      const res = await this.connectRemoteAttach(rs.place, rs.shimPath, rs.sessionId, rs.seq, live.root, Math.min(15000, this.limits.remoteStartTimeoutMs));
+      const resumeAt = this.durableSeqs[rs.sessionId] ?? 0;
+      const res = await this.connectRemoteAttach(rs.place, rs.shimPath, rs.sessionId, resumeAt, live.root, Math.min(15000, this.limits.remoteStartTimeoutMs));
       if (!res.ok) {
         if (res.gone && !live.processExited) {
           live.processExited = true;
@@ -1525,16 +1647,21 @@ export class KernelHost {
         }
         return false;
       }
-      if (this.reconcileDispatch(live.record, live.current, res.lastRunId)) live.current = null;
+      await live.order;
+      if (live.detaching || live.stopping || live.processExited || this.live.get(slot(live.record.language, live.record.notebook)) !== live ||
+          !await this.acceptAttachment(live, res, rs.seq) || live.detaching || live.stopping || live.processExited) {
+        res.child.stdin?.end(); res.child.kill(); return false;
+      }
       live.child = res.child;
       rs.detached = false;
       if (res.pid && !live.record.place?.slurm) { live.remotePid = res.pid; live.record.pid = res.pid; }
-      live.record.problem = null;
       this.wireRemoteShimChild(live, res.child, live.record.language === 'r' ? 'Rscript' : 'python3', res.initialLines, true);
       await live.order;
       this.armSlurmSave(live);
-      this.changed();
-      return true;
+      await this.save();
+      this.options.onChange?.();
+      await this.pump(live);
+      return !live.blocked;
     })();
     rs.reconnecting = job;
     try { return await job; }
@@ -1542,52 +1669,28 @@ export class KernelHost {
   }
 
   private async reattachRemoteFromLease(record: SessionRecord, cells: CellRecord[], root: string, place: Place, lease: RemoteLeaseFile, leaseFile: string, fromSeq: number): Promise<{ ok: boolean; changed: boolean; gone: boolean }> {
-    let current = cells.find(c => c.sessionId === record.sessionId && c.state === 'running') ?? null;
-    const queued = cells.filter(c => c.sessionId === record.sessionId && c.state === 'queued');
-    let reconciled = false;
-    for (const c of queued) {
-      Object.assign(c, { state: 'not-run', endedAt: c.endedAt ?? now(), problem: 'Rho closed before this cell ran.' });
-      this.upsertReceipt(c);
-      reconciled = true;
-    }
     const res = await this.connectRemoteAttach(place, lease.shimPath, lease.sessionId, fromSeq, root, 10000);
-    if (!res.ok) {
-      if (res.gone) return { ok: false, changed: reconciled, gone: true };
-      record.problem = unverifiedRemote;
-      // Host temporarily unreachable: keep Live entry in detached state so later calls auto-reconnect!
-      let settle = () => {}, resolveReady = () => {};
-      const endedPromise = new Promise<void>(r => { settle = r; });
-      const readySettled = new Promise<void>(r => { resolveReady = r; });
-      if (record.state !== 'starting') resolveReady();
-      const live: Live = {
-        started: null, root, ended: endedPromise, settle, readySettled, resolveReady,
-        record, child: null, remoteShim: { sessionId: lease.sessionId, place, shimPath: lease.shimPath, leaseFile, seq: fromSeq, detached: true },
-        processExited: false, pendingRestore: null, place, remotePid: record.pid ?? null,
-        answers: '', early: '', order: Promise.resolve(), queue: [], current, stopping: false,
-        printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks: null, forkGone: null,
-      };
-      this.live.set(slot(record.language, record.notebook), live);
-      return { ok: false, changed: reconciled, gone: false };
-    }
-    let settle = () => {}, resolveReady = () => {};
-    const endedPromise = new Promise<void>(r => { settle = r; });
-    const readySettled = new Promise<void>(r => { resolveReady = r; });
-    if (record.state !== 'starting') resolveReady();
-    const live: Live = {
-      started: null, root, ended: endedPromise, settle, readySettled, resolveReady,
-      record, child: res.child, remoteShim: { sessionId: lease.sessionId, place, shimPath: lease.shimPath, leaseFile, seq: fromSeq, detached: false },
-      processExited: false, pendingRestore: null, place, remotePid: res.pid ?? record.pid ?? null,
-      answers: '', early: '', order: Promise.resolve(), queue: [], current, stopping: false,
-      printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks: null, forkGone: null,
-    };
-    if (this.reconcileDispatch(record, current, res.lastRunId)) { current = null; reconciled = true; }
-    if (res.pid && !record.place?.slurm) record.pid = res.pid;
-    record.problem = null;
+    if (!res.ok && res.gone) return { ok: false, changed: false, gone: true };
+    const live = this.recoveredSession(record, cells, root, place);
+    live.remoteShim = { sessionId: lease.sessionId, place, shimPath: lease.shimPath, leaseFile, seq: fromSeq, detached: true };
     this.live.set(slot(record.language, record.notebook), live);
+    if (!res.ok) {
+      record.problem = unverifiedRemote;
+      return { ok: false, changed: true, gone: false };
+    }
+    if (!await this.acceptAttachment(live, res, fromSeq)) {
+      res.child.stdin?.end(); res.child.kill();
+      this.live.delete(slot(record.language, record.notebook));
+      this.unresolved.add(record.sessionId);
+      return { ok: true, changed: true, gone: false };
+    }
+    live.child = res.child;
+    live.remoteShim.detached = false;
+    if (res.pid && !record.place?.slurm) live.remotePid = record.pid = res.pid;
     this.wireRemoteShimChild(live, res.child, record.language === 'r' ? 'Rscript' : 'python3', res.initialLines, true);
     await live.order;
     this.armSlurmSave(live);
-    return { ok: true, changed: reconciled || !!record.slurmTime, gone: false };
+    return { ok: true, changed: true, gone: false };
   }
 
   // The notebook's live session of the language, started for this caller when there is none: where
@@ -1598,7 +1701,10 @@ export class KernelHost {
     const where = (live: Live) => live.place ? `on ${live.place.label}` : 'on this machine';
     requireThat(!interpreter || !placeId || placeId === 'local', 'invalid', 'An interpreter names a program in the project on this machine; a session on a server runs that server\'s.');
     const named = interpreter ? await this.program(interpreter) : null;
+    const unresolved = this.sessions?.find(s => this.unresolved.has(s.sessionId) && slot(s.language, s.notebook) === slot(language, notebook));
+    requireThat(!unresolved, 'unavailable', unresolved?.problem ?? 'Verify the original session before continuing.');
     if (running && !running.stopping) {
+      requireThat(!running.blocked && !running.unconfirmed, 'unavailable', running.record.problem ?? 'Verify the original session before continuing.');
       requireThat(!placeId || placeId === (running.place?.placeId ?? 'local'), 'conflict', `The ${which} runs ${where(running)}. Run the cell there, or stop that session first; its values stay until then.`, { place: running.place?.placeId ?? 'local' });
       if (running.place && !running.record.place?.slurm) {
         const current = await this.placeOf(running.place.placeId);
@@ -1709,6 +1815,7 @@ export class KernelHost {
       live.timer = setTimeout(() => { if (record.state === 'starting') { record.problem = `The session did not start within ${Math.round(this.limits.startTimeoutMs / 1000)} s.`; this.stopSupervisor(live); this.signal(live, 'SIGKILL'); } }, this.limits.startTimeoutMs);
       this.wireSupervisorStreams(live, connected.socket, program);
       for (const chunk of connected.initialLines) connected.socket.emit('data', chunk);
+      connected.socket.resume();
       this.changed();
       return live;
     }
@@ -1826,7 +1933,12 @@ export class KernelHost {
       if (looking && looking.id === (msg as any)?.id) looking.done(msg);
       return;
     }
-    live.order = live.order.then(() => this.answer(live, msg)).catch(() => {});
+    const frame = live.frame;
+    if (frame) frame.last = msg;
+    if (kind === 'done' && live.current && (msg as any).id === live.current.cellId) live.resultQueued = live.current.cellId;
+    live.order = live.order.then(() => this.answer(live, msg, frame)).catch(() => {
+      this.blockReplay(live, 'A session answer could not be applied. Reopen the original session to recover retained output.');
+    });
     const seq = (msg as any)?.seq;
     if (!Number.isInteger(seq)) return;
     live.answered = Math.max(live.answered, seq);
@@ -1850,7 +1962,11 @@ export class KernelHost {
     live.printed += chunk;
     if (live.awaiting) return;
     // Printed text joins the answers' queue, so it lands after an answer taken before it.
-    const put = (text: string) => { if (text) live.order = live.order.then(() => place(text)).catch(() => {}); };
+    const put = (text: string) => {
+      if (!text) return;
+      if (live.frame) live.frame.last = text;
+      live.order = live.order.then(() => place(text)).catch(() => {});
+    };
     for (;;) {
       const at = live.printed.indexOf(markStart);
       if (at < 0) {
@@ -1884,16 +2000,18 @@ export class KernelHost {
   // is interrupted with Ctrl+C, which wakes it from a wait as SIGINT does; R takes Ctrl+Break.
   private signal(live: Live, name: GroupSignal) {
     const exited = live.processExited || (!live.remoteShim && !!live.child && (live.child.exitCode !== null || live.child.signalCode !== null));
-    if (!live.place) { if (live.record.pid && !(exited && process.platform === 'win32')) void signalGroup(live.record.pid, name, { ctrlC: live.record.language === 'python' }); return; }
+    if (!live.place) { if (live.record.pid && !(exited && process.platform === 'win32')) return signalGroup(live.record.pid, name, { ctrlC: live.record.language === 'python' }); return; }
     if (exited) return;
     if (live.remoteShim && !live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed) {
-      live.child.stdin.write(JSON.stringify({ op: 'signal', signal: name, jobId: live.record.jobId }) + '\n');
+      live.child.stdin.write(JSON.stringify({ op: 'signal', signal: name, jobId: live.record.jobId,
+        ...(name === 'SIGINT' && live.current ? { sessionId: live.record.sessionId, runId: live.current.cellId } : {}) }) + '\n');
       return;
     }
     // A compute PID has no meaning on the login node. Only its supervisor owns srun.
     if (live.record.place?.slurm) return;
-    if (live.remotePid) void this.transport(live.place).run(live.place, signalCommand(live.remotePid, name), { timeoutMs: this.limits.remoteSignalTimeoutMs, maxBytes: 4096 });
+    const sent = live.remotePid ? this.transport(live.place).run(live.place, signalCommand(live.remotePid, name), { timeoutMs: this.limits.remoteSignalTimeoutMs, maxBytes: 4096 }).catch(() => null) : undefined;
     if (!live.remotePid || name === 'SIGKILL') { if (live.child?.pid) void signalGroup(live.child.pid, 'SIGKILL'); }
+    return sent;
   }
 
   // Bundle only explicitly selected portable describers with the content-addressed runner.
@@ -1911,7 +2029,7 @@ export class KernelHost {
   }
 
   private async pump(live: Live) {
-    if (live.current || live.looking || live.record.state !== 'idle' || !live.queue.length ||
+    if (live.current || live.looking || live.blocked || live.unconfirmed || live.replayTo || live.signalling || live.record.state !== 'idle' || !live.queue.length ||
         live.detaching || live.stopping || live.processExited || live.remoteShim?.detached) return;
     const cell = live.queue.shift()!;
     live.current = cell; cell.state = 'running'; cell.startedAt = now(); live.record.state = 'busy';
@@ -1919,6 +2037,7 @@ export class KernelHost {
     this.upsertReceipt(cell);
     // Recovery must allow for a dispatch from the moment the running receipt commits.
     live.pendingDispatch = cell;
+    live.awaitingStart = live.startNotice ? cell : undefined;
     let plots: string | null;
     try {
       plots = live.place ? null : await this.plots();
@@ -1936,7 +2055,6 @@ export class KernelHost {
     // A session on a server draws in its own temporary folder and sends each plot with its answer.
     // An interrupt before Python enters its handler can be consumed by
     // readline or setup, leaving the original cell waiting without a reply.
-    live.awaitingStart = live.startNotice ? cell : undefined;
     this.writeRunner(live, JSON.stringify({ op: 'run', notifyStart: live.startNotice, id: cell.cellId, number: cell.number, code: cell.code, plots, inline: !!live.place, maxFigureBytes: this.limits.maxFigureBytes, maxPlots: this.limits.maxPlots, maxVariables: this.limits.maxVariables,
       ...(live.forks ? { fork: { dir: live.forks, maxBytes: Math.floor(os.totalmem() * this.limits.inspectForkShare) } } : {}) }) + '\n', cell.cellId);
     this.options.onChange?.();
@@ -1945,7 +2063,7 @@ export class KernelHost {
   private cancelDispatch(live: Live, cell: CellRecord, problem: string) {
     if (live.current !== cell || ended(cell.state)) return;
     Object.assign(cell, { state: 'not-run', endedAt: now(), problem });
-    live.current = null; live.record.state = 'idle';
+    this.clearCurrent(live); live.record.state = 'idle';
     this.upsertReceipt(cell);
     this.changed();
     this.finish(cell);
@@ -1964,7 +2082,7 @@ export class KernelHost {
     if (last && last.kind === kind) last.text += kept; else cell.outputs.push({ kind, text: kept });
   }
 
-  private async answer(live: Live, msg: any) {
+  private async answer(live: Live, msg: any, frame?: Frame) {
     const record = live.record, cell = live.current;
     if (record.place?.slurm && msg.kind === 'allocation' && !record.jobId && record.state === 'starting' &&
         typeof msg.jobId === 'string' && /^\d{1,12}$/.test(msg.jobId) && typeof msg.host === 'string' &&
@@ -1975,6 +2093,7 @@ export class KernelHost {
       return;
     }
     if (msg.kind === 'ready') {
+      if (record.version !== null && record.state !== 'starting') return;
       clearTimeout(live.timer);
       live.startNotice = record.language === 'python' && msg.startNotice === true;
       if (record.place?.slurm && (!live.remoteShim || !record.jobId || record.host !== msg.host || !Number.isInteger(msg.pid) || msg.pid <= 1)) {
@@ -2018,7 +2137,7 @@ export class KernelHost {
         if (!live.stopping && !live.processExited && record.state !== 'ended') record.state = 'idle';
         live.resolveReady();
         this.armSlurmSave(live);
-        await this.commitAnswer(live);
+        await this.commitAnswer(live, msg, frame);
         await this.pump(live);
       };
       if (restoreTarget) { void finishReady(); return; }
@@ -2029,7 +2148,7 @@ export class KernelHost {
     if (msg.kind === 'interruptible') {
       if (live.awaitingStart !== cell) return;
       live.awaitingStart = undefined;
-      if (cell.interrupt && !live.stopping && !live.detaching && !live.processExited) this.signal(live, 'SIGINT');
+      if (cell.interrupt) await this.deliverInterrupt(live, cell);
       return;
     }
     if (['stdout', 'stderr', 'warning', 'error'].includes(msg.kind)) { this.append(cell, msg.kind, String(msg.text ?? '')); this.soon(); return; }
@@ -2107,9 +2226,9 @@ export class KernelHost {
       live.previews?.clear();
       for (const [name, picture] of live.drawings ?? []) if (picture.number !== cell.number) live.drawings!.delete(name);
       Object.assign(record, { state: 'idle', variables: after, variablesOmitted: msg.variables?.omitted ?? 0, variablesAt: now() });
-      live.current = null;
+      this.clearCurrent(live);
       this.upsertReceipt(cell);
-      try { await this.commitAnswer(live); }
+      try { await this.commitAnswer(live, msg, frame); }
       finally { this.finish(cell); }
       this.armSlurmSave(live, true);
       await this.pump(live);
@@ -2139,7 +2258,7 @@ export class KernelHost {
         (saved?.autoRestore ? 'A saved checkpoint is available.' : 'Unsaved values are gone.');
     }
     if (live.current) {
-      Object.assign(live.current, lost ? { state: 'unknown', endedAt: now(), problem: `The connection to ${live.place!.label} was lost while this cell ran; whether it finished there was not observed.` }
+      Object.assign(live.current, lost || (!live.stopping && code === null) ? { state: 'unknown', endedAt: now(), problem: lost ? `The connection to ${live.place!.label} was lost while this cell ran; whether it finished there was not observed.` : 'The process ended without confirming this cell’s outcome.' }
         : { state: 'error', endedAt: now(), problem: live.stopping ? 'The session was stopped while this cell ran.' : 'The session ended while this cell ran.' });
       this.upsertReceipt(live.current);
       this.finish(live.current);
@@ -2164,23 +2283,56 @@ export class KernelHost {
   // cell that has ended is returned as it is, so a repeated request changes nothing.
   async interrupt(cellId: string, by: string) {
     await this.load();
+    // The first dispatch can hold the host serializer while its receipt is being flushed.
+    // This synchronous flag only cancels that specific, still unsent cell.
+    if ([...this.live.values()].some(l => l.pendingDispatch?.cellId === cellId)) return this.interrupting(cellId, by);
     return this.exclusive(async () => this.interrupting(cellId, by));
   }
-  private interrupting(cellId: string, by: string) {
+  private async deliverInterrupt(live: Live, cell: CellRecord) {
+    const connection = live.child;
+    const active = () => (!live.remoteShim || live.scopedSignals) && (cell.language !== 'python' || live.startNotice) && live.current === cell && !live.processExited && !live.stopping && !live.detaching &&
+      live.resultQueued !== cell.cellId && !live.blocked && !live.unconfirmed && !live.remoteShim?.detached &&
+      !live.replayTo && !live.pendingDispatch && !live.awaitingStart && live.child === connection;
+    if (!active() || live.attempted === cell.cellId || !cell.interrupt) return;
+    live.attempted = cell.cellId;
+    // A restarted service cannot prove whether a signal in flight was delivered.
+    // Persist the attempt before sending and never chase another connection or cell.
+    const sending = (async () => {
+      await this.save();
+      if (active()) await this.signal(live, 'SIGINT');
+    })();
+    live.signalling = sending;
+    try { await sending; }
+    catch (error) {
+      if (live.current === cell) cell.problem = 'Interrupt delivery is unconfirmed. Inspect the cell before stopping this session.';
+      throw error;
+    } finally {
+      if (live.signalling === sending) live.signalling = undefined;
+      if (!live.current) await this.pump(live);
+    }
+  }
+
+  private async interrupting(cellId: string, by: string) {
     const cell = this.cells.find(c => c.cellId === cellId);
     requireThat(cell, 'not_found', 'This cell is not in the session record.');
     const live = [...this.live.values()].find(l => l.record.sessionId === cell.sessionId);
     if (live && cell.state === 'running' && live.current === cell && !cell.interrupt) {
+      requireThat(!live.blocked && !live.unconfirmed && !live.remoteShim?.detached &&
+        (!live.remoteShim || live.scopedSignals) && (cell.language !== 'python' || live.startNotice),
+        'unavailable', 'The current connection cannot target this cell safely. Observe its result or stop the session explicitly.');
       cell.interrupt = { by, at: now() };
-      // During the dispatch write the interpreter is still idle. pump() will cancel the send.
-      // Once sent, keep an early request on this cell until its own notice.
-      if (live.pendingDispatch !== cell && live.awaitingStart !== cell) this.signal(live, 'SIGINT');
-      this.changed();
+      this.upsertReceipt(cell);
+      // The dispatch write may itself be waiting for cancellation. Its continuation
+      // sees this flag and saves the not-run receipt without touching the interpreter.
+      if (live.pendingDispatch === cell) this.changed();
+      else if (live.awaitingStart || live.replayTo) await this.save();
+      else await this.deliverInterrupt(live, cell);
+      this.options.onChange?.();
     } else if (live && cell.state === 'queued') {
       live.queue.splice(live.queue.indexOf(cell), 1);
       Object.assign(cell, { state: 'not-run', endedAt: now(), interrupt: { by, at: now() } });
       this.upsertReceipt(cell);
-      this.changed(); this.finish(cell);
+      await this.save(); this.options.onChange?.(); this.finish(cell);
     }
     return { cell: structuredClone(cell) };
   }
@@ -2447,7 +2599,7 @@ export class KernelHost {
       const live = this.live.get(slot(input.language, input.notebook));
       requireThat(live && !live.stopping && live.record.state !== 'ended', 'condition', `There is no live ${which} to checkpoint.`);
       requireThat(!input.place || input.place === (live.place?.placeId ?? 'local'), 'conflict', 'The selected place differs from the running session.');
-      requireThat(!live.remoteShim?.detached, 'unavailable', 'Reconnect the remote session before saving a checkpoint.');
+      requireThat(!live.remoteShim?.detached && !live.blocked && !live.replayTo && !live.signalling, 'unavailable', live.record.problem ?? 'Reconnect the remote session before saving a checkpoint.');
       requireThat(live.record.state === 'idle' && !live.current && !live.queue.length, 'conflict', `Wait for the running cell in the ${which} to finish before saving a checkpoint.`);
       const saving = live.lookups.then(() => this.captureCheckpoint(live, {
         by, forkTo, requestDigest, purpose: input.purpose?.trim().slice(0, 200) || null, changeId: input.changeId ?? null, auto: false,
@@ -2510,7 +2662,13 @@ export class KernelHost {
     const live = this.live.get(slot(input.language, input.notebook));
     const answer = (state: string, extra: { problem?: string | null; object?: unknown; runningCell?: number | null } = {}) => ({ state, sessionId: live?.record.sessionId ?? null, afterCell: live?.record.cells ?? 0, runningCell: extra.runningCell ?? null, readAt: now(), problem: extra.problem ?? null, object: extra.object ?? null });
     if (!live || live.stopping || live.record.state === 'ended') return answer('none', { problem: `There is no live ${sessionName(input.language, input.notebook)}.` });
-    if (live.remoteShim?.detached) return answer('busy', { problem: live.record.problem ?? 'Reconnect to the remote session before inspecting it.' });
+    if (live.remoteShim?.detached || live.blocked || live.replayTo || live.signalling) return answer('busy', { problem: live.record.problem ?? 'Reconnect to the remote session before inspecting it.' });
+    // Between saving a result and pumping its successor there is no interpreter
+    // snapshot for the queued cell yet. Observe the same ordered transition.
+    if (!live.current && live.queue.length && live.record.state === 'idle' && !live.looking && tries < 3) {
+      await live.order;
+      return this.inspect(input, tries + 1);
+    }
     const cell = live.current;
     const page = JSON.stringify(this.question(input));
     if (cell && live.forks && tries < 3) {
@@ -2594,7 +2752,7 @@ export class KernelHost {
     requireThat(input.line.length <= limits.completeLineChars, 'invalid', `A line of at most ${limits.completeLineChars} characters is completed.`, { limit: 'completeLineChars' });
     const answer = (state: string, extra: { from?: number; items?: Completion[]; omitted?: number; problem?: string | null } = {}) => ({ state, sessionId: live?.record.sessionId ?? null, from: extra.from ?? input.line.length, items: extra.items ?? [], omitted: extra.omitted ?? 0, problem: extra.problem ?? null });
     if (!live || live.stopping) return answer('none');
-    const busy = () => !!live.remoteShim?.detached || live.record.state !== 'idle' || !!live.current || live.queue.length > 0;
+    const busy = () => !!live.remoteShim?.detached || !!live.blocked || !!live.replayTo || !!live.signalling || live.record.state !== 'idle' || !!live.current || live.queue.length > 0;
     if (busy()) return answer('busy');
     const reading = live.lookups.then(() => {
       if (busy() || live.stopping) return answer(live.record.state === 'ended' ? 'ended' : 'busy');
@@ -3186,7 +3344,7 @@ const viewProps: Record<keyof typeof viewPresentations, Record<string, unknown>>
   'rho.servers': {},
   'rho.object': { language: { enum: ['r', 'python'] }, name: { type: 'string', minLength: 1 }, notebook: notebookPropSchema },
 };
-export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.1', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
+export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.2', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })),
   skills: [{ id: 'kernel.session', version: '1.0', content, digest: digest(content), presentation: { displayName: 'Live session', description: 'Explains how to run code in the project\'s live R and Python sessions.' },
     intent: 'Run code in the live session and read what it printed.', requires: ['kernel.run', 'kernel.read'],

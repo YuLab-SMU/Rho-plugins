@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -163,3 +165,78 @@ test('Episode 5A: zero-Node POSIX remote shim survives abrupt SSH disconnect mid
   assert.equal(finalSess?.state, 'ended');
   assert.equal(finalSess?.ending, 'stopped');
 });
+
+const by = 'browser:local', language = 'python';
+async function persistent(t) {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'rho-resume-')));
+  const root = path.join(dir, 'local'), home = path.join(dir, 'remote'), ssh = path.join(dir, 'ssh');
+  await fs.mkdir(root);
+  await fs.mkdir(path.join(home, 'proj'), { recursive: true });
+  await fs.writeFile(ssh, fakeSsh, { mode: 0o755 });
+  const prev = process.env.RHO_TEST_HOME;
+  process.env.RHO_TEST_HOME = home;
+  let host;
+  t.after(async () => {
+    await host?.close({ detach: false });
+    if (prev === undefined) delete process.env.RHO_TEST_HOME;
+    else process.env.RHO_TEST_HOME = prev;
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  return { root, home, ssh, open() { return host = new KernelHost(root, { ssh, keepSessions: true }); } };
+}
+const run = (host, changeId, code) => host.run({ language, by, changeId, code, waitMs: 15000 });
+
+test('an unreceived remote intent cannot occupy the original idle interpreter after restart', stand, async t => {
+  const { root, home, ssh, open } = await persistent(t);
+  const child = spawn(process.execPath, [path.join(import.meta.dirname, 'fixtures/exit-remote-intent.mjs'), root, ssh], { stdio: 'inherit' });
+  assert.equal((await once(child, 'exit'))[0], 42);
+  const before = JSON.parse(await fs.readFile(path.join(root, '.rho/plugins/kernel/state.json'), 'utf8'));
+  assert.equal(before.cells.at(-1).state, 'running');
+  const host = open();
+  await host.reattach();
+  const original = (await host.read()).cells.find(c => c.changeId === 'intent');
+  assert.equal(original.state, 'unknown');
+  const retry = await run(host, 'intent', "open('old','a').write('x')");
+  assert.equal(retry.cell.cellId, original.cellId);
+  assert.equal(retry.cell.state, 'unknown');
+  const next = await run(host, 'next', "n=open('new','a').write('y')\nprint(v+1)");
+  assert.equal(next.cell.state, 'done');
+  assert.equal(next.session.sessionId, original.sessionId);
+  assert.equal(next.session.pid, before.sessions[0].pid);
+  await assert.rejects(fs.stat(path.join(home, 'proj/old')), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(path.join(home, 'proj/new'), 'utf8'), 'y');
+  assert.ok((await host.checkpoint({ language, place: 'hpc', changeId: 'save' }, by)).checkpoint.checkpointId);
+});
+
+for (const remote of [false, true]) test('the retained Python start notice gates one interrupt ' + (remote ? 'on SSH' : 'locally'),
+  remote ? stand : {}, async t => {
+    const { open } = await persistent(t);
+    let host = open();
+    if (remote) await host.setPlace({ place: { placeId: 'hpc', label: 'Test', destination: 'hpc', folder: '~/proj' }, use: { python: 'hpc' } }, by);
+    const warm = await run(host, 'warm', 'v=41');
+    await host.close({ detach: true });
+    host = open();
+    await host.reattach();
+    const write = host.writeRunner.bind(host), signal = host.signal.bind(host);
+    const sent = Promise.withResolvers(), signals = [];
+    host.signal = (live, name) => {
+      if (name === 'SIGINT') signals.push(live.current?.cellId);
+      return signal(live, name);
+    };
+    host.writeRunner = (live, data, id) => {
+      host.writeRunner = write;
+      sent.resolve({ id, notice: JSON.parse(data).notifyStart, release: () => write(live, data, id) });
+    };
+    const slow = run(host, 'slow', 'import time\ntime.sleep(3)');
+    const { id, notice, release } = await sent.promise;
+    await host.interrupt(id, by);
+    await host.interrupt(id, by);
+    assert.equal(notice, true);
+    assert.deepEqual(signals, []);
+    release();
+    assert.equal((await slow).cell.state, 'interrupted');
+    const next = await run(host, 'after', 'print(v+1)');
+    assert.equal(next.cell.outputs[0].text, '42\n');
+    assert.equal(next.session.sessionId, warm.session.sessionId);
+    assert.deepEqual(signals, [id]);
+  });

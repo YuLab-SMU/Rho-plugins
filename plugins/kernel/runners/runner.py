@@ -812,6 +812,7 @@ def completion_value(name):
     return value, bound
 
 def argument_names(line):
+    if '(' not in line: return None
     import inspect, tokenize
     tokens = []
     try:
@@ -865,9 +866,9 @@ def argument_names(line):
 # Enumerate names from the session's import paths without importing packages. In particular,
 # walk_packages() would execute __init__.py while the person is only typing an import.
 def import_names(line):
-    import pkgutil
     found = re.search(r'(?:^|;)\s*(?:from\s+([\w.]+)\s+import\s+(?:\w+\s*,\s*)*([\w]*)|import\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*([\w.]*)|from\s+([\w.]*))$', line)
     if not found: return None
+    import pkgutil
     parent, child, imported, source = found.groups()
     token = child if parent else imported if imported is not None else source
     if parent: head, prefix = parent, token
@@ -894,7 +895,7 @@ def import_names(line):
 # never run, and a property is named without being read. Each name comes without what was typed
 # before it, with how many characters of the line it replaces (back).
 def completions(line):
-    import rlcompleter, keyword
+    import keyword
     imported = import_names(line)
     if imported is not None: return imported
     arguments = argument_names(line)
@@ -915,6 +916,19 @@ def completions(line):
     found = re.search(dotted + r'\.?$', line)
     token = found.group(0) if found else ''
     if not token: return 0, []
+    # Completing ordinary names needs only the live namespace and Python's
+    # existing names. Loading the interactive line editor can block on startup.
+    if '.' not in token:
+        import builtins
+        seen, items = {'__builtins__'}, []
+        for names, kind in ((keyword.kwlist, 'keyword'), (namespace, None), (vars(builtins), None)):
+            for name in names:
+                if not isinstance(name, str) or name in seen or not name.startswith(token): continue
+                seen.add(name)
+                items.append({'label': name, 'type': kind or ('function' if callable(names[name]) else 'variable')})
+                if len(items) >= 5000: return len(token), items
+        return len(token), items
+    import rlcompleter
     completer, texts, i = rlcompleter.Completer(namespace), [], 0
     while i < 5000:
         try: text = completer.complete(token, i)

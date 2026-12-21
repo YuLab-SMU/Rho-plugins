@@ -178,14 +178,15 @@ const server = net.createServer(socket => {
         activeClient = socket;
         if (!terminating && fs.existsSync(leaseFile)) writeLease(null);
         const fromSeq = Number.isInteger(msg.fromSeq) ? msg.fromSeq : 0;
-        socket.write(JSON.stringify({ seq: 0, stream: 'attached', lastRunId, pid: child?.pid ?? null }) + '\n');
+        socket.write(JSON.stringify({ seq: 0, stream: 'attached', sessionId, lastRunId, pid: child?.pid ?? null,
+          firstSeq: seqEvents[0]?.entry.seq ?? seqCounter + 1, throughSeq: seqCounter }) + '\n');
         for (const item of seqEvents) {
           if (item.entry.seq > fromSeq) socket.write(JSON.stringify(item.entry) + '\n');
         }
         continue;
       }
+      if (activeClient !== socket) continue;
       if (msg.op === 'write' && typeof msg.data === 'string' && child && !childExited) {
-        if (activeClient !== socket) continue;
         if (typeof msg.runId === 'string') lastRunId = msg.runId;
         child.stdin.write(msg.data);
       } else if (msg.op === 'ack' && Number.isInteger(msg.seq)) {

@@ -90,3 +90,44 @@ test('cancelling during the dispatch write leaves the idle interpreter alone', {
     assert.equal(next.cell.outputs[0].text.trim(), '42');
   } finally { resume.resolve(); await host.close(); }
 });
+
+test('a first dispatch can be cancelled while it owns the request serializer', { timeout: 15000 }, async t => {
+  const writing = Promise.withResolvers(), resume = Promise.withResolvers();
+  const { root } = await interceptWrite(t, 'kernel/state.json', async s => {
+    const current = s.receipts.find(r => r.changeId === 'held' && r.state === 'running');
+    if (current) { writing.resolve(current.cellId); await resume.promise; }
+    return false;
+  });
+  const host = new KernelHost(root), by = 'agent:a', language = 'python';
+  try {
+    await host.run({ language, by, code: 'v=42', changeId: 'init', waitMs: 5000 });
+    const dispatch = host.run({ language, by, code: 'v=0', changeId: 'held', waitMs: 5000 });
+    const id = await writing.promise;
+    const signal = t.mock.method(host, 'signal');
+    await host.interrupt(id, by);
+    resume.resolve();
+    assert.equal((await dispatch).cell.state, 'not-run');
+    assert.equal(signal.mock.callCount(), 0);
+    const after = await host.run({ language, by, code: 'print(v)', changeId: 'after', waitMs: 5000 });
+    assert.equal(after.cell.outputs[0].text, '42\n');
+  } finally { resume.resolve(); await host.close(); }
+});
+
+test('ordinary namespace completion does not wait for a cold interactive line editor', async t => {
+  const { root } = await interceptWrite(t, 'kernel/state.json', () => false);
+  const host = new KernelHost(root, { keepSessions: true });
+  try {
+    const code = `shared = 41
+import sys
+class ColdCompleter:
+    def find_spec(self, fullname, path, target=None):
+        if fullname == 'rlcompleter':
+            open('imported','w').close()
+            raise ImportError('cold line editor')
+sys.meta_path.insert(0,ColdCompleter())`;
+    await host.run({ language: 'python', changeId: 'init', code, by: 'me', waitMs: 10000 });
+    const got = await host.complete({ language: 'python', line: 'x = sha' });
+    assert.deepEqual([got.state, got.from, got.items], ['shown', 4, [{ label: 'shared', type: 'variable' }]]);
+    await assert.rejects(fs.stat(path.join(root, 'imported')), { code: 'ENOENT' });
+  } finally { await host.close({ detach: false }); }
+});
