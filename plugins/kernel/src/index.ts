@@ -177,7 +177,11 @@ export const lineageLimits = { files: 32 };
 // kernel state. At maxRetiredRequests refuse new work rather than forget a retry.
 // Flush large closed outputs together. Until the count or 4 MiB is
 // reached they remain inline and durable under the same output/cell limits.
-export const kernelLimits = { outputBatchCells: 32, maxHistoryEvents: 16, maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxCheckpointRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
+// Bound repeated inline output in the three durable snapshots per cell.
+// Shorter batches cut write volume on Linux. More frequent page syncs
+// raise tail latency on macOS. Retain the existing Windows default.
+const outputBatchCells: number = process.platform === 'linux' ? 8 : process.platform === 'darwin' ? 16 : 32;
+export const kernelLimits = { outputBatchCells, maxHistoryEvents: 16, maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxCheckpointRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
   // Completing a line: a line of at most completeLineChars is asked of the session, which gives
   // at most completeItems names and counts the rest; one that has not answered within
   // completeTimeoutMs is interrupted and the answer is timeout.

@@ -6,7 +6,7 @@ import childProcess from 'node:child_process';
 import { signalGroup } from '../plugins/kernel/dist/process-group.js';
 import { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
-import { KernelHost, exportInlineKernelState, readKernelHistory } from '@rho-workspace/plugin-kernel';
+import { KernelHost, kernelLimits, exportInlineKernelState, readKernelHistory } from '@rho-workspace/plugin-kernel';
 import { KernelStateFile } from '../plugins/kernel/dist/output-store.js';
 
 const cell = id => ({ cellId: id, changeId: id, sessionId: 's', state: 'done', kept: 8192, bytes: 8192,
@@ -475,4 +475,34 @@ test('only a missing PowerShell allows one isolated Python interrupt attempt', {
   failure = 'ENOENT';
   await assert.rejects(signalGroup(201, 'SIGINT'), /unconfirmed/);
   assert.equal(attempts.length, 1);
+});
+
+test('a 32-cell page, two current batches and an inline tail survive a restart and a repair', async t => {
+  const { folder, store, file, dir, read } = await fixture(t);
+  const batch = kernelLimits.outputBatchCells;
+  const original = state(...Array.from({ length: 32 }, (_, i) => 'old-' + i));
+  await store.save(folder, original, 32);
+  const [first] = await fs.readdir(dir);
+  const next = new KernelStateFile();
+  const mixed = await next.read(folder);
+  for (let i = 0; i < 2 * batch; i++) mixed.cells.push(cell('new-' + i));
+  await next.save(folder, mixed, batch);
+  mixed.cells.push(cell('tail'));
+  await next.save(folder, mixed, batch);
+  const names = await fs.readdir(dir);
+  assert.equal(names.length, 3);
+  assert.ok(names.includes(first));
+  const rows = JSON.parse(await fs.readFile(file)).cells.records;
+  assert.equal(rows[0].outputRef.sha256 + '.json', first);
+  assert.equal(rows[31].outputRef.sha256, rows[0].outputRef.sha256);
+  assert.notEqual(rows[32].outputRef.sha256, rows[32 + batch].outputRef.sha256);
+  assert.deepEqual(rows.at(-1).outputs, mixed.cells.at(-1).outputs);
+  assert.deepEqual(await read(), mixed);
+  const page = path.join(dir, rows[32].outputRef.sha256 + '.json');
+  const bytes = await fs.readFile(page);
+  await fs.unlink(page);
+  await assert.rejects(read(), /missing or damaged/);
+  await assert.rejects(next.save(folder, mixed, batch), { code: 'ENOENT' });
+  await fs.writeFile(page, bytes);
+  assert.deepEqual(await read(), mixed);
 });

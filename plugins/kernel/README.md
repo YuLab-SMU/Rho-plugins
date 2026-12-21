@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.30 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.31 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -430,8 +430,11 @@ copy with a known stopping point. Do not delete pending files to force
 an upgrade or submit missing requests again.
 
 **Large output and older versions.** Closed cells with at least 4 KiB of
-retained text stay inline until `outputBatchCells` (default 32) eligible
-cells accumulate or their text reaches 4 MiB. The writer then stores
+retained text stay inline until `outputBatchCells` eligible cells accumulate
+or their text reaches 4 MiB. The default is 8 cells on Linux, 16 on macOS
+and 32 elsewhere, including Windows. The limit applies to newly sealed
+outputs. Existing pages keep their references and can coexist with new
+batches. The writer then stores
 immutable output pages of at most 4 MiB each before replacing the index.
 A record too large for a page stays inline. Cold readers check the byte
 length, SHA-256 and cell ID. Missing or damaged pages stop recovery.
