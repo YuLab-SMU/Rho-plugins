@@ -131,3 +131,28 @@ sys.meta_path.insert(0,ColdCompleter())`;
     await assert.rejects(fs.stat(path.join(root, 'imported')), { code: 'ENOENT' });
   } finally { await host.close({ detach: false }); }
 });
+
+test('a prefixed import does not inspect unrelated package contents or lose archive modules', async t => {
+  const { root } = await interceptWrite(t, 'kernel/state.json', () => false);
+  const host = new KernelHost(root, { keepSessions: true });
+  try {
+    const code = `import os, sys, zipfile
+os.mkdir("unrelated_package")
+with zipfile.ZipFile("extra.zip", "w") as archive:
+    archive.writestr("zip_probe.py", "raise RuntimeError('not an import')")
+sys.path.insert(0, os.path.abspath("extra.zip"))
+original_listdir = os.listdir
+def observed_listdir(folder):
+    if str(folder).endswith('unrelated_package'):
+        raise RuntimeError('unrelated package scanned')
+    return original_listdir(folder)
+os.listdir = observed_listdir`;
+    const result = await host.run({ language: 'python', changeId: 'init', code, by: 'me', waitMs: 10000 });
+    assert.equal(result.cell.state, 'done');
+    for (const [line, name] of [['import jso', 'json'], ['import zip_pro', 'zip_probe']]) {
+      const got = await host.complete({ language: 'python', line });
+      assert.equal(got.state, 'shown', got.problem);
+      assert.ok(got.items.some(i => i.label === name));
+    }
+  } finally { await host.close({ detach: false }); }
+});

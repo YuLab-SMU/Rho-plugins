@@ -868,7 +868,7 @@ def argument_names(line):
 def import_names(line):
     found = re.search(r'(?:^|;)\s*(?:from\s+([\w.]+)\s+import\s+(?:\w+\s*,\s*)*([\w]*)|import\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*([\w.]*)|from\s+([\w.]*))$', line)
     if not found: return None
-    import pkgutil
+    import inspect, pkgutil
     parent, child, imported, source = found.groups()
     token = child if parent else imported if imported is not None else source
     if parent: head, prefix = parent, token
@@ -879,12 +879,34 @@ def import_names(line):
             if not part.isidentifier(): return len(prefix), []
             paths = [os.path.join(p or os.getcwd(), part) for p in paths if os.path.isdir(os.path.join(p or os.getcwd(), part))]
     names = set(sys.builtin_module_names) if not head else set()
-    names.update(info.name for info in pkgutil.iter_modules(paths))
+    # pkgutil walks inside every package on a normal directory path.
+    # Filter by the typed prefix before touching an entry's metadata.
+    for folder in paths:
+        if not isinstance(folder, str): continue
+        folder = folder or os.getcwd()
+        try:
+            if not os.path.isdir(folder):
+                # Keep support for zip imports and other non-directory finders.
+                names.update(info.name for info in pkgutil.iter_modules([folder]))
+                continue
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if not entry.name.startswith(prefix): continue
+                    module = inspect.getmodulename(entry.name)
+                    if module and module != '__init__' and '.' not in module:
+                        names.add(module)
+                    elif entry.name.isidentifier() and entry.is_dir():
+                        # Nested namespace-package folders need no __init__.
+                        if head:
+                            names.add(entry.name)
+                        else:
+                            try:
+                                with os.scandir(entry.path) as children:
+                                    if any(inspect.getmodulename(c.name) == '__init__' for c in children):
+                                        names.add(entry.name)
+                            except OSError: pass
+        except OSError: pass
     if head:
-        # Namespace-package folders have no __init__.py and pkgutil does not list them.
-        for folder in paths:
-            try: names.update(n for n in os.listdir(folder) if n.isidentifier() and os.path.isdir(os.path.join(folder, n)))
-            except OSError: pass
         loaded = sys.modules.get(head)
         if parent and loaded is not None: names.update(vars(loaded))
     return len(prefix), [{'label': n, 'type': 'property' if parent else 'variable'} for n in sorted(names) if n.startswith(prefix) and (prefix.startswith('_') or not n.startswith('_'))]

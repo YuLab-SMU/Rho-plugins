@@ -1,0 +1,208 @@
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import { atomicBytes, confined, digest, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
+import type { CellRecord, Output, PersistedKernelState } from './index.js';
+
+type Ref = { sha256: string; length: number };
+type RecordWithRef = Omit<CellRecord, 'outputs'> & { outputRef: Ref };
+type StoredCell = CellRecord | RecordWithRef;
+type Index = Omit<PersistedKernelState, 'cells'> & {
+  // Older readers iterate .cells before recovery. An envelope stops them
+  // before they can interpret an externalized output as empty or run a cell.
+  cells: CellRecord[] | { format: 2; records: StoredCell[] };
+};
+const blobName = /^[0-9a-f]{64}$/;
+const maxBlob = 4 * 1024 * 1024;
+const directory = 'outputs';
+const filename = (key: string) => directory + '/' + key + '.json';
+const closed = (c: StoredCell) => ['done', 'error', 'interrupted'].includes(c.state);
+const invalid = 'Notebook output is missing or damaged. Keep the index and restore its matching output files before resuming.';
+
+type Page = Array<[id: string, outputs: Output[]]>;
+const stamp = (stat: import('node:fs').Stats) => [stat.dev, stat.ino, stat.ctimeMs, stat.size].join(':');
+
+async function loadOutput(folder: string, ref: Ref): Promise<{ page: Map<string, Output[]>; signature: string }> {
+  requireThat(ref && typeof ref.sha256 === 'string' && blobName.test(ref.sha256) &&
+    Number.isSafeInteger(ref.length) && ref.length > 0 && ref.length <= maxBlob, 'invalid', invalid);
+  const file = await confined(folder, filename(ref.sha256));
+  const stat = await fs.lstat(file);
+  requireThat(stat.isFile() && stat.size === ref.length, 'invalid', invalid);
+  const data = await fs.readFile(file);
+  requireThat(data.length === ref.length && digest(data) === ref.sha256, 'invalid', invalid);
+  const rows: Page = JSON.parse(data.toString('utf8'));
+  requireThat(Array.isArray(rows) && rows.every(pair => Array.isArray(pair) &&
+    typeof pair[0] === 'string' && Array.isArray(pair[1])), 'invalid', invalid);
+  const page = new Map(rows);
+  requireThat(page.size === rows.length, 'invalid', invalid);
+  return { page, signature: stamp(stat) };
+}
+
+// Bound open descriptors. A failed write cannot outlive its batch and race the next cleanup.
+async function each<T>(items: T[], visit: (item: T) => Promise<void>) {
+  for (let start = 0; start < items.length; start += 8) {
+    const done = await Promise.allSettled(items.slice(start, start + 8).map(visit));
+    const error = done.find(r => r.status === 'rejected');
+    if (error) throw error.reason;
+  }
+}
+
+export class KernelStateFile {
+  private sealed = new WeakMap<CellRecord, Ref>();
+  private previous = new Set<string>();
+  private sweep = true;
+  private signatures = new Map<string, string>();
+
+  async read(folder: string, retry = true): Promise<PersistedKernelState | null> {
+    const file = await confined(folder, 'state.json', true);
+    let state: Index;
+    try { state = JSON.parse(await fs.readFile(file, 'utf8')); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && retry) return null;
+      throw error;
+    }
+    requireThat(state && Array.isArray(state.sessions), 'invalid', 'Invalid Notebook session index.');
+    if (Array.isArray(state.cells)) {
+      requireThat(state.cells.every(c => Array.isArray(c.outputs)), 'invalid', invalid);
+      return { ...state, cells: state.cells };
+    }
+    requireThat(state.cells?.format === 2 && Array.isArray(state.cells.records), 'invalid', 'Unsupported Notebook history format.');
+    const cells: CellRecord[] = [];
+    const reads = new Map<string, { ref: Ref; cells: CellRecord[] }>();
+    for (const row of state.cells.records) {
+      if (!('outputRef' in row)) {
+        requireThat(Array.isArray(row.outputs), 'invalid', invalid);
+        cells.push(row);
+        continue;
+      }
+      const { outputRef: ref, ...rest } = row;
+      requireThat(closed(row) && ref && !('outputs' in row), 'invalid', invalid);
+      const cell = { ...rest, outputs: [] as Output[] };
+      const group = reads.get(ref.sha256) ?? { ref, cells: [] };
+      requireThat(group.ref.length === ref.length, 'invalid', invalid);
+      group.cells.push(cell);
+      reads.set(ref.sha256, group);
+      cells.push(cell);
+      this.sealed.set(cell, ref);
+    }
+    try {
+      await each([...reads.values()], async group => {
+        const { page, signature } = await loadOutput(folder, group.ref);
+        this.signatures.set(group.ref.sha256, signature);
+        for (const cell of group.cells) {
+          const outputs = page.get(cell.cellId);
+          requireThat(outputs, 'invalid', invalid);
+          cell.outputs = outputs;
+        }
+      });
+    } catch (error) {
+      // A cold reader may have pinned a generation just before eviction.
+      if (retry && (error as NodeJS.ErrnoException).code === 'ENOENT') return this.read(folder, false);
+      requireThat(false, 'invalid', invalid);
+    }
+    this.previous = new Set(reads.keys());
+    return { ...state, cells };
+  }
+
+  async save(folder: string, state: PersistedKernelState, batch: number) {
+    // Freeze the complete index before yielding. Waiters arriving during I/O
+    // belong to a later generation, even when their cell shares a session.
+    requireThat(Number.isSafeInteger(batch) && batch > 0, 'limit', 'Choose at least one cell per output batch.');
+    const candidates = state.cells.filter(c => closed(c) && c.kept >= 4096 && !this.sealed.has(c));
+    const seal = candidates.length >= batch || candidates.reduce((n, c) => n + c.kept, 0) >= maxBlob;
+    const fresh = new Map<string, string>();
+    const bindings = new Map<CellRecord, Ref>();
+    const references = new Map<string, Ref>();
+    // Seal a bounded page in one file sync. Every entry carries the cell
+    // identity, so an incorrect reference cannot substitute another result.
+    if (seal) {
+      let parts: string[] = [], members: CellRecord[] = [], size = 2;
+      const flush = () => {
+        if (!members.length) return;
+        const text = '[' + parts.join(',') + ']';
+        const ref = { sha256: digest(text), length: Buffer.byteLength(text) };
+        fresh.set(ref.sha256, text);
+        for (const cell of members) bindings.set(cell, ref);
+        parts = []; members = []; size = 2;
+      };
+      for (const cell of candidates) {
+        const part = JSON.stringify([cell.cellId, cell.outputs]);
+        const length = Buffer.byteLength(part);
+        if (length + 2 > maxBlob) continue;
+        if (size + length + 1 > maxBlob || members.length >= batch) flush();
+        parts.push(part); members.push(cell); size += length + 1;
+      }
+      flush();
+    }
+    const records = state.cells.map((cell): StoredCell => {
+      const ref = this.sealed.get(cell) ?? bindings.get(cell);
+      if (!ref) return cell;
+      references.set(ref.sha256, ref);
+      const { outputs: _outputs, ...rest } = cell;
+      return { ...rest, outputRef: ref };
+    });
+    const keep = new Set(references.keys());
+    const index: Index = { ...state, cells: keep.size ? { format: 2, records } : state.cells };
+    const bytes = JSON.stringify(index) + '\n';
+    if (fresh.size) {
+      this.sweep = true;
+      await stateDirectory(folder, directory);
+      if (!this.previous.size && process.platform !== 'win32') {
+        const parent = await fs.open(folder, 'r');
+        try { await parent.sync(); } finally { await parent.close(); }
+      }
+      await each([...fresh], async ([key, data]) => {
+        const file = await confined(folder, filename(key), true);
+        await atomicBytes(file, data);
+      });
+    }
+    if (keep.size) {
+      const dir = await confined(folder, directory);
+      await each([...references], async ([key, ref]) => {
+        const stat = await fs.lstat(path.join(dir, key + '.json'));
+        requireThat(stat.isFile() && stat.size === ref.length, 'invalid', invalid);
+        if (fresh.has(key)) this.signatures.set(key, stamp(stat));
+        else if (this.signatures.get(key) !== stamp(stat)) {
+          const { signature } = await loadOutput(folder, ref);
+          this.signatures.set(key, signature);
+        }
+      });
+    }
+    await atomicBytes(path.join(folder, 'state.json'), bytes);
+    for (const key of this.signatures.keys()) if (!keep.has(key)) this.signatures.delete(key);
+    for (const [cell, ref] of bindings) this.sealed.set(cell, ref);
+    if ([...this.previous].some(key => !keep.has(key))) this.sweep = true;
+    this.previous = keep;
+    if (this.sweep) {
+      // Only published references decide retention. A crash before the
+      // index replacement leaves unreferenced bytes until a successful save.
+      try {
+        await this.collect(folder, keep);
+        this.sweep = false;
+      } catch { /* Retry collection on the next successful commit. */ }
+    }
+  }
+
+  private async collect(folder: string, keep: Set<string>) {
+    const dir = await confined(folder, directory, true);
+    const names = await fs.readdir(dir).catch(e => {
+      if (e.code === 'ENOENT') return [];
+      throw e;
+    });
+    for (const name of names) {
+      const match = /^([0-9a-f]{64})\.json(\.[0-9a-f-]{36}\.tmp)?$/.exec(name);
+      if (match && (match[2] || !keep.has(match[1]!))) await fs.unlink(path.join(dir, name));
+    }
+  }
+}
+
+// A fully hydrated copy for offline backups and rollback on a separate
+// project copy. Preserve exact identities and cursors, unlike a display read.
+export async function exportInlineKernelState(projectRoot: string) {
+  const folder = await confined(projectRoot, '.rho/plugins/kernel', true);
+  try { await fs.lstat(folder); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  return new KernelStateFile().read(folder);
+}

@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.24 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.26 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -397,6 +397,30 @@ position before acknowledging it to the supervisor or returning completion to
 dispatch, recovery marks it `unknown` and sends no code. Older supervisors
 cannot resolve that gap. These checks cover service exit with intact project
 storage and a surviving supervisor.
+
+The queued request, running intent and final result keep separate commit
+points. Saves share a write only if they precede the same captured state.
+A local retry resolves its session by ID. Evicting a session preserves
+the final summary in its remaining receipts.
+
+**Large output and older versions.** Closed cells with at least 4 KiB of
+retained text stay inline until `outputBatchCells` (default 32) eligible
+cells accumulate or their text reaches 4 MiB. The writer then stores
+immutable output pages of at most 4 MiB each before replacing the index.
+A record too large for a page stays inline. Cold readers check the byte
+length, SHA-256 and cell ID. Missing or damaged pages stop recovery.
+Evicted cells are inaccessible. A shared page remains on disk until its
+last reference retires. A successful write collects unreferenced pages,
+including those staged before an interrupted index replacement.
+
+Back up the entire stopped project, including the kernel's `outputs`
+directory, plots and checkpoints. Readers predating 0.5.26 of this plugin
+cannot open a paged index. To prepare a separate copy for an older reader,
+stop the writer and use `exportInlineKernelState(projectRoot)` from the
+current plugin. It validates the pages and returns the full state, including
+request identities and replay cursors. Write that JSON atomically to the
+copy's `.rho/plugins/kernel/state.json` and verify retained results before
+switching. Keep the original backup. Never mix writers across versions.
 
 A checkpoint request with a `changeId` keeps its caller, request digest and
 outcome even when the snapshot is replaced. Retrying an expired save returns

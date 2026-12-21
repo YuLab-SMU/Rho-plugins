@@ -1,3 +1,5 @@
+import { KernelStateFile, exportInlineKernelState } from './output-store.js';
+export { exportInlineKernelState };
 import { recoverDispatch, replayGap, type Attachment, type DispatchPhase } from './recovery.js';
 import { transferDocument, type ServerFolder, type ServerWrite } from './remote-document.js';
 import { slurmTiming } from './slurm-time.js';
@@ -173,7 +175,9 @@ export const lineageLimits = { files: 32 };
 // serverSkillBytes.
 // After maxReceipts detailed replies, keep compact identities in the project's
 // kernel state. At maxRetiredRequests refuse new work rather than forget a retry.
-export const kernelLimits = { maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxCheckpointRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
+// Flush large closed outputs together. Until the count or 4 MiB is
+// reached they remain inline and durable under the same output/cell limits.
+export const kernelLimits = { outputBatchCells: 32, maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxCheckpointRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
   // Completing a line: a line of at most completeLineChars is asked of the session, which gives
   // at most completeItems names and counts the rest; one that has not answered within
   // completeTimeoutMs is interrupted and the answer is timeout.
@@ -442,7 +446,7 @@ const checkpointDigest = (input: CheckpointInput, legacyPlace?: string) => diges
   forkTo: input.forkTo ?? null, fromCheckpointId: input.fromCheckpointId ?? null,
 }));
 
-interface PersistedKernelState {
+export interface PersistedKernelState {
   checkpointReceipts?: Record<string, CheckpointReceipt>;
   retiredRuns?: Record<string, RetiredRun>;
   sessions: SessionRecord[];
@@ -532,8 +536,7 @@ export async function readKernelHistory(projectRoot: string): Promise<{
   omitted: number;
 }> {
   const resolvedRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
-  const stateFile = path.join(resolvedRoot, '.rho', 'plugins', 'kernel', 'state.json');
-  const state = await readJson<PersistedKernelState | null>(stateFile, null);
+  const state = await exportInlineKernelState(resolvedRoot);
   if (!state) return { sessions: [], cells: [], checkpoints: [], omitted: 0 };
   inheritCellPlaces(state);
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
@@ -738,6 +741,9 @@ export class KernelHost {
   private live = new Map<string, Live>();
   private waiters = new Map<string, Array<() => void>>();
   private writing: Promise<void> = Promise.resolve();
+  // Only requests that arrive before the next immutable snapshot share its result.
+  private pendingSave?: Promise<void>;
+  private stateFile = new KernelStateFile();
   private saveTimer?: NodeJS.Timeout;
   // Requests arrive together (a person and an Agent, a repeated request): the record is read
   // once, and what changes it (queueing, interrupting, stopping) is done one at a time.
@@ -917,7 +923,10 @@ export class KernelHost {
       problem: cell.problem,
       ...(cell.program !== undefined ? { program: cell.program } : {}),
       ...(cell.version !== undefined ? { version: cell.version } : {}),
-      ...(session ? { session: sessionSummarySnapshot(session) } : existing?.session ? { session: existing.session } : {}),
+      // sessionFor resolves retained sessions directly. A remote receipt also needs
+      // its place for a compact retry. Preserve legacy snapshots on upgrade.
+      ...(session && (session.place || existing?.session) ? { session: sessionSummarySnapshot(session) }
+        : existing?.session ? { session: existing.session } : {}),
     };
     if (existing) Object.assign(existing, next);
     else this.receipts.push(next);
@@ -942,7 +951,7 @@ export class KernelHost {
   private load() { return this.loading ??= this.readRecord(); }
   private async readRecord() {
     const folder = await this.folder();
-    const state = await readJson<PersistedKernelState>(path.join(folder, 'state.json'), { sessions: [], cells: [] });
+    const state: PersistedKernelState = await this.stateFile.read(folder) ?? { sessions: [], cells: [] };
     inheritCellPlaces(state);
     this.programs = state.programs ?? {};
     this.checkpoints = state.checkpoints ?? [];
@@ -1035,9 +1044,12 @@ export class KernelHost {
   }
   private save() {
     clearTimeout(this.saveTimer); this.saveTimer = undefined;
+    if (this.pendingSave) return this.pendingSave;
     // Keep each caller's failure visible but permit a later write to retain the evidence.
     this.writing = this.writing.catch(() => {}).then(async () => {
-      const file = path.join(await this.folder(), 'state.json');
+      let folder: string;
+      try { folder = await this.folder(); }
+      finally { this.pendingSave = undefined; }
       for (const live of this.live.values()) {
         const { sessionId, startedAt, pid, language, notebook } = live.record;
         if (live.processExited) continue;
@@ -1046,13 +1058,14 @@ export class KernelHost {
       }
       for (const s of this.sessions ?? []) if (s.state === 'ended') delete this.dispatchPhases[s.sessionId];
       const positions = { ...this.supervisorSeqs };
-      await atomicJson(file, {
+      await this.stateFile.save(folder, {
         retiredRuns: Object.fromEntries(this.retiredRuns), checkpointReceipts: Object.fromEntries(this.checkpointReceipts),
         sessions: this.sessions ?? [], cells: this.cells, receipts: this.receipts, programs: this.programs,
         checkpoints: this.checkpoints, supervisorSeqs: positions, dispatchPhases: this.dispatchPhases,
-      });
+      }, this.limits.outputBatchCells);
       this.durableSeqs = positions;
     });
+    this.pendingSave = this.writing;
     return this.writing;
   }
   // Output arrives in many small pieces; it is written at most twice a second.
@@ -2265,7 +2278,7 @@ export class KernelHost {
     }
     for (const cell of live.queue) { Object.assign(cell, { state: 'not-run', endedAt: now(), problem: record.problem ?? (record.version === null ? 'The session did not start.' : 'The session ended before this cell ran.') }); this.upsertReceipt(cell); this.finish(cell); }
     const endedSnap = sessionSummarySnapshot(record);
-    for (const r of this.receipts) if (r.sessionId === record.sessionId) r.session = endedSnap;
+    for (const r of this.receipts) if (r.session && r.sessionId === record.sessionId) r.session = endedSnap;
     if (this.live.get(slot(record.language, record.notebook)) === live) this.live.delete(slot(record.language, record.notebook));
     if (live.supervised) {
       this.notifyProcess({
@@ -3302,7 +3315,7 @@ export class KernelHost {
       if (live.current) { Object.assign(live.current, { state: 'unknown', endedAt: now(), problem: 'Rho closed while this cell ran.' }); this.upsertReceipt(live.current); }
       for (const cell of live.queue) { Object.assign(cell, { state: 'not-run', endedAt: now(), problem: 'Rho closed before this cell ran.' }); this.upsertReceipt(cell); }
       const stoppedSnap = sessionSummarySnapshot(live.record);
-      for (const r of this.receipts) if (r.sessionId === live.record.sessionId) r.session = stoppedSnap;
+      for (const r of this.receipts) if (r.session && r.sessionId === live.record.sessionId) r.session = stoppedSnap;
       clearTimeout(live.timer); clearTimeout(live.release);
       if (live.child) {
         for (const stream of live.child.stdio) { stream?.removeAllListeners('data'); }
@@ -3344,7 +3357,7 @@ const viewProps: Record<keyof typeof viewPresentations, Record<string, unknown>>
   'rho.servers': {},
   'rho.object': { language: { enum: ['r', 'python'] }, name: { type: 'string', minLength: 1 }, notebook: notebookPropSchema },
 };
-export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.2', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
+export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.3', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })),
   skills: [{ id: 'kernel.session', version: '1.0', content, digest: digest(content), presentation: { displayName: 'Live session', description: 'Explains how to run code in the project\'s live R and Python sessions.' },
     intent: 'Run code in the live session and read what it printed.', requires: ['kernel.run', 'kernel.read'],
