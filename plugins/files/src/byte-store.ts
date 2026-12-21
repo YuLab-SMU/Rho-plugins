@@ -4,10 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { requireThat } from '@rho-workspace/plugin-contracts';
 
-// Only fingerprints and digests are cached, never file contents or open handles.
-// This process-local bound also applies across short-lived project service ports.
-const verified = new Map<string, { fingerprint: string; digest: string }>();
-const maxVerifiedFiles = 128;
+// Equal metadata can span multiple writes. Fingerprints can reject changes
+// during a scan, but every claim about bytes needs its own digest.
 const chunkBytes = 64 * 1024;
 const fingerprint = (s: BigIntStats) => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
 
@@ -20,13 +18,8 @@ async function opened(file: string, maximum: number) {
   } catch (error) { await handle.close(); throw error; }
 }
 
-function remember(file: string, stamp: string, digest: string) {
-  verified.delete(file);
-  while (verified.size >= maxVerifiedFiles) verified.delete(verified.keys().next().value!);
-  verified.set(file, { fingerprint: stamp, digest });
-}
-
-async function scan(handle: fs.FileHandle, maximum: number, target?: fs.FileHandle) {
+async function scan(handle: fs.FileHandle, maximum: number, target?: fs.FileHandle,
+  page?: { offset: number; data: Buffer }) {
   const hash = createHash('sha256'), buffer = Buffer.alloc(Math.min(chunkBytes, maximum + 1));
   let bytes = 0;
   for (;;) {
@@ -35,6 +28,13 @@ async function scan(handle: fs.FileHandle, maximum: number, target?: fs.FileHand
     bytes += bytesRead;
     requireThat(bytes <= maximum, 'limit', 'File grew beyond the configured byte budget.', { limit: 'maxFileBytes', maximum });
     const part = buffer.subarray(0, bytesRead); hash.update(part);
+    if (page) {
+      // Return bytes from the very stream that was hashed, including when
+      // a page straddles chunks or damage is outside the requested interval.
+      const start = bytes - bytesRead;
+      const left = Math.max(start, page.offset), right = Math.min(bytes, page.offset + page.data.length);
+      if (left < right) part.copy(page.data, left - page.offset, left - start, right - start);
+    }
     if (target) {
       let written = 0;
       while (written < bytesRead) {
@@ -50,13 +50,9 @@ async function scan(handle: fs.FileHandle, maximum: number, target?: fs.FileHand
 export async function verifyFile(file: string, maximum: number, expected?: string) {
   const openedFile = await opened(file, maximum);
   try {
-    const known = verified.get(file);
-    const value = known?.fingerprint === openedFile.fingerprint
-      ? { digest: known.digest, bytes: Number(openedFile.stat.size) }
-      : await scan(openedFile.handle, maximum);
+    const value = await scan(openedFile.handle, maximum);
     requireThat(fingerprint(await openedFile.handle.stat({ bigint: true })) === openedFile.fingerprint, 'stale', 'File changed while its bytes were checked.');
     requireThat(!expected || value.digest === expected, 'stale', 'File bytes differ from the selected resource version.');
-    remember(file, openedFile.fingerprint, value.digest);
     return value;
   } finally { await openedFile.handle.close(); }
 }
@@ -79,20 +75,15 @@ export async function snapshotFile(source: string, directory: string, maximum: n
 }
 
 export async function readRange(file: string, maximum: number, version: string, offset: number, length: number) {
-  await verifyFile(file, maximum, version);
   const source = await opened(file, maximum);
   try {
-    requireThat(verified.get(file)?.fingerprint === source.fingerprint, 'stale', 'Resource changed before the page was read.');
     const total = Number(source.stat.size);
     requireThat(offset <= total, 'invalid', 'Offset is beyond the resource.');
     const data = Buffer.alloc(Math.min(length, total - offset));
-    let used = 0;
-    while (used < data.length) {
-      const { bytesRead } = await source.handle.read(data, used, data.length - used, offset + used);
-      requireThat(bytesRead > 0, 'stale', 'Resource ended before the selected page.');
-      used += bytesRead;
-    }
-    requireThat(fingerprint(await source.handle.stat({ bigint: true })) === source.fingerprint, 'stale', 'Resource changed while the page was read.');
+    const value = await scan(source.handle, maximum, undefined, { offset, data });
+    requireThat(value.bytes === total && value.digest === version &&
+      fingerprint(await source.handle.stat({ bigint: true })) === source.fingerprint,
+      'stale', 'Stored bytes differ from the selected resource version.');
     return { data, total };
   } finally { await source.handle.close(); }
 }

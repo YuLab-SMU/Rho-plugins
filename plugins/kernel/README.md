@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.26 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.27 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -402,6 +402,11 @@ The queued request, running intent and final result keep separate commit
 points. Saves share a write only if they precede the same captured state.
 A local retry resolves its session by ID. Evicting a session preserves
 the final summary in its remaining receipts.
+
+For external history with only an inline cell array, `readKernelHistory`
+reports the cells without a session. Recovery, backup export and paged
+indexes require the complete session list. Reading the earlier format
+leaves the original file unchanged.
 
 **Large output and older versions.** Closed cells with at least 4 KiB of
 retained text stay inline until `outputBatchCells` (default 32) eligible

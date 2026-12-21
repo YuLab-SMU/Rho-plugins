@@ -52,7 +52,7 @@ export class KernelStateFile {
   private sweep = true;
   private signatures = new Map<string, string>();
 
-  async read(folder: string, retry = true): Promise<PersistedKernelState | null> {
+  async read(folder: string, retry = true, observation = false): Promise<PersistedKernelState | null> {
     const file = await confined(folder, 'state.json', true);
     let state: Index;
     try { state = JSON.parse(await fs.readFile(file, 'utf8')); }
@@ -60,6 +60,9 @@ export class KernelStateFile {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT' && retry) return null;
       throw error;
     }
+    // External Notebook history predates the session index. Project its cells
+    // without manufacturing a recoverable session or permitting a writer.
+    if (observation && state?.sessions === undefined && Array.isArray(state?.cells)) state = { ...state, sessions: [] };
     requireThat(state && Array.isArray(state.sessions), 'invalid', 'Invalid Notebook session index.');
     if (Array.isArray(state.cells)) {
       requireThat(state.cells.every(c => Array.isArray(c.outputs)), 'invalid', invalid);
@@ -96,7 +99,7 @@ export class KernelStateFile {
       });
     } catch (error) {
       // A cold reader may have pinned a generation just before eviction.
-      if (retry && (error as NodeJS.ErrnoException).code === 'ENOENT') return this.read(folder, false);
+      if (retry && (error as NodeJS.ErrnoException).code === 'ENOENT') return this.read(folder, false, observation);
       requireThat(false, 'invalid', invalid);
     }
     this.previous = new Set(reads.keys());
@@ -197,12 +200,16 @@ export class KernelStateFile {
 
 // A fully hydrated copy for offline backups and rollback on a separate
 // project copy. Preserve exact identities and cursors, unlike a display read.
-export async function exportInlineKernelState(projectRoot: string) {
+export function exportInlineKernelState(projectRoot: string) {
+  return readProjectState(projectRoot, false);
+}
+
+export async function readProjectState(projectRoot: string, observation: boolean) {
   const folder = await confined(projectRoot, '.rho/plugins/kernel', true);
   try { await fs.lstat(folder); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
-  return new KernelStateFile().read(folder);
+  return new KernelStateFile().read(folder, true, observation);
 }

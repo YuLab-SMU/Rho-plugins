@@ -417,7 +417,7 @@ const filesSkill = {
 };
 export const plugin = {
   entryVersion: '1.0',
-  id: 'files', package: '@rho-workspace/plugin-files', version: '0.5.2', requires: [], capabilities: ['files'], presentation,
+  id: 'files', package: '@rho-workspace/plugin-files', version: '0.5.3', requires: [], capabilities: ['files'], presentation,
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })),
   skills: [{ ...filesSkill, presentation: skillPresentation }]
 };

@@ -1,4 +1,4 @@
-import { KernelStateFile, exportInlineKernelState } from './output-store.js';
+import { KernelStateFile, exportInlineKernelState, readProjectState } from './output-store.js';
 export { exportInlineKernelState };
 import { recoverDispatch, replayGap, type Attachment, type DispatchPhase } from './recovery.js';
 import { transferDocument, type ServerFolder, type ServerWrite } from './remote-document.js';
@@ -536,7 +536,7 @@ export async function readKernelHistory(projectRoot: string): Promise<{
   omitted: number;
 }> {
   const resolvedRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
-  const state = await exportInlineKernelState(resolvedRoot);
+  const state = await readProjectState(resolvedRoot, true);
   if (!state) return { sessions: [], cells: [], checkpoints: [], omitted: 0 };
   inheritCellPlaces(state);
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
@@ -3357,7 +3357,7 @@ const viewProps: Record<keyof typeof viewPresentations, Record<string, unknown>>
   'rho.servers': {},
   'rho.object': { language: { enum: ['r', 'python'] }, name: { type: 'string', minLength: 1 }, notebook: notebookPropSchema },
 };
-export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.3', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
+export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.4', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })),
   skills: [{ id: 'kernel.session', version: '1.0', content, digest: digest(content), presentation: { displayName: 'Live session', description: 'Explains how to run code in the project\'s live R and Python sessions.' },
     intent: 'Run code in the live session and read what it printed.', requires: ['kernel.run', 'kernel.read'],

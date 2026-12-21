@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { digest } from '@rho-workspace/plugin-contracts';
@@ -85,4 +86,42 @@ test('a parallel capture and registration survive publication and interrupted cl
   await save('.rho/plugins/pending-snapshots.json', JSON.stringify([digest('abc')]));
   await check();
   assert.equal(await fs.readFile(path.join(root, '.rho/plugins/snapshots', digest('abc')), 'utf8'), 'abc');
+});
+
+test('identical file metadata cannot transfer a verified version to other bytes', async t => {
+  // Model a filesystem where two equal-size writes share the same timestamps.
+  const { root, run, files, check, save } = await setup(t, ['abc']);
+  const stamps = new Map();
+  const open = fs.open;
+  fs.open = async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (typeof file === 'string' && file.startsWith(root + path.sep)) {
+      const stat = handle.stat.bind(handle);
+      handle.stat = async options => {
+        const current = await stat(options);
+        if (options?.bigint && current.isFile() && current.size === 3n) {
+          if (!stamps.has(file)) stamps.set(file, current);
+          return stamps.get(file);
+        }
+        return current;
+      };
+    }
+    return handle;
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.open = open; syncBuiltinESMExports(); });
+  const original = await check();
+  const [stored] = await files.list();
+  const page = await files.read(stored, 1, 1);
+  assert.equal(Buffer.from(page.data, 'base64').toString(), 'b');
+  await save('0.txt', 'def');
+  await assert.rejects(files.register('0.txt', stored.provenance, 'available', {}, run.plan.source.artifacts[0]), { kind: 'condition' });
+  await assert.rejects(check(), { kind: 'condition' });
+  await assert.rejects(files.read(stored, 1, 1), { kind: 'stale' });
+  await save('0.txt', 'abc');
+  // Corruption outside the requested page must invalidate it too.
+  await save(stored.storage, 'abz');
+  await assert.rejects(files.read(stored, 1, 1), { kind: 'stale' });
+  await assert.rejects(check(), { kind: 'stale' });
+  assert.equal((await files.list())[0].version, original.resources[0].version);
 });

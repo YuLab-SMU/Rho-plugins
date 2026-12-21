@@ -174,3 +174,18 @@ test('a retained local session supplies its receipt until eviction, including af
   assert.ok(retired.cell.cut);
   assert.equal(await fs.readFile(path.join(root, 'count'), 'utf8'), '1234');
 });
+
+test('a cells-only legacy observation is readable but cannot replace full session state', async t => {
+  const { root, file, read } = await fixture(t);
+  const legacy = JSON.stringify({ cells: [cell('external')] });
+  await fs.writeFile(file, legacy);
+  const history = await readKernelHistory(root);
+  assert.equal(history.cells[0].cellId, 'external');
+  assert.deepEqual(history.sessions, []);
+  await assert.rejects(read(), { kind: 'invalid' });
+  assert.equal(await fs.readFile(file, 'utf8'), legacy);
+  for (const broken of [{ cells: { format: 2, records: [cell('paged')] } }, { sessions: null, cells: [] }]) {
+    await fs.writeFile(file, JSON.stringify(broken));
+    await assert.rejects(readKernelHistory(root), { kind: 'invalid' });
+  }
+});

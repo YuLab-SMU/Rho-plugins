@@ -1,10 +1,19 @@
 # Files and artifacts plugin
 
-`@rho-workspace/plugin-files` 0.5.0 is an independently packed npm plugin.
+`@rho-workspace/plugin-files` 0.5.4 is an independently packed npm plugin.
 
 Public entries: `Files`, `fileLimits`, `collectArtifacts`, `verifyArtifacts`.
 
 Scoped byte snapshots, digests, declared resource storage, bounded reads, completion inventory verification and restore.
+
+A file's timestamps and length can stay the same across different contents.
+Each check hashes the bytes again. A page comes from the same stream that
+produced its digest. This detects damage outside the page, including on
+filesystems with coarse timestamps. Each page can require scanning the
+source and snapshot up to `maxFileBytes` each (64 MiB by default). A scan
+uses at most 64 KiB per chunk. `maxReadBytes` limits the page to 64 KiB by
+default. Oversized requests fail with `limit`. A digest mismatch returns
+`stale` without returning page bytes.
 
 The pure `./contract` entry exports this owner's JSON schema without importing
 its implementation or native/parser dependencies.
