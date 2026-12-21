@@ -101,13 +101,20 @@ export class HistoryTransaction {
     this.uncertain = undefined;
   }
 
-  async commit(folder: string, snapshot: string, counts: Pick<Event, 'cells'|'receipts'|'retired'|'pages'>, keep: number) {
+  async commit(folder: string, snapshot: string, counts: Pick<Event, 'cells'|'receipts'|'retired'|'pages'>,
+    keep: number, verifyPages?: () => Promise<void>) {
     requireThat(Number.isSafeInteger(keep) && keep >= 1 && keep <= 128, 'limit',
       'Choose 1 to 128 Notebook commit events.', { limit: 'maxHistoryEvents', maximum: 128 });
     const file = path.join(folder, 'state.json');
     const [target, prepared] = await Promise.all([
       confined(folder, name, true), confined(folder, pending, true),
     ]);
+    // Recovery can publish a previous pending history. Keep its preflight
+    // ahead of reconciliation, just as for an ordinary index replacement.
+    if (verifyPages && (this.uncertain || this.needsPromotion)) {
+      await verifyPages();
+      verifyPages = undefined;
+    }
     if (this.uncertain) {
       const bytes = await fs.readFile(await confined(folder, 'state.json', true), 'utf8').catch(e => {
         if (e.code !== 'ENOENT') throw e;
@@ -136,7 +143,9 @@ export class HistoryTransaction {
     const logTmp = target + '.' + randomUUID() + '.tmp';
     try {
       const log = stageJournal(logTmp, record);
-      const writes = await Promise.allSettled([log, stageIndex(indexTmp, bytes, log)]);
+      // Only private staging overlaps the page checks. Drain all work on
+      // error before cleanup or a later writer can reuse the directory.
+      const writes = await Promise.allSettled([log, stageIndex(indexTmp, bytes, log), verifyPages?.()]);
       for (const w of writes) if (w.status === 'rejected') throw w.reason;
       this.uncertain = event;
       await fs.rename(logTmp, prepared);

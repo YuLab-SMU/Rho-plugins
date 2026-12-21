@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.31 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.32 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -446,7 +446,9 @@ including those staged before an interrupted index replacement.
 history in the same directory. On macOS it writes the history with
 `O_SYNC` and waits for the close before syncing the index. If the filesystem
 rejects that flag, it explicitly syncs both files, as on Linux and Windows.
-Only then can the pending history and index replace their predecessors.
+The writer can check referenced pages while staging the two private files.
+Both writes and all page checks must finish successfully before a rename.
+A pending recovery still checks the pages before promotion.
 The index replacement selects the generation. Before acknowledging, the writer
 publishes the matching history and syncs the directory on POSIX systems.
 Windows retains file syncs and renames without a directory sync.

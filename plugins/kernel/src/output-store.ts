@@ -206,7 +206,7 @@ export class KernelStateFile {
         await atomicBytes(file, data);
       });
     }
-    if (keep.size) {
+    const verifyPages = async () => {
       const dir = await confined(folder, directory);
       await each([...references], async ([key, ref]) => {
         const stat = await fs.lstat(path.join(dir, key + '.json'));
@@ -217,8 +217,8 @@ export class KernelStateFile {
           this.signatures.set(key, signature);
         }
       });
-    }
-    await this.transaction.commit(folder, snapshot, counts, historyEvents);
+    };
+    await this.transaction.commit(folder, snapshot, counts, historyEvents, keep.size ? verifyPages : undefined);
     for (const key of this.signatures.keys()) if (!keep.has(key)) this.signatures.delete(key);
     for (const [cell, ref] of bindings) this.sealed.set(cell, ref);
     if ([...this.previous].some(key => !keep.has(key))) this.sweep = true;

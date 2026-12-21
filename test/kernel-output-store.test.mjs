@@ -373,7 +373,7 @@ test('commit history bounds, torn finalization, missing journal and mixed backup
   assert.deepEqual(await read(), state('e'));
 });
 
-function observeCommit(t, folder, { fail, noSyncOpen = false } = {}) {
+function observeCommit(t, folder, { fail, noSyncOpen = false, staged } = {}) {
   const trace = [];
   const open = fs.open;
   fs.open = async (name, flags, ...args) => {
@@ -394,6 +394,7 @@ function observeCommit(t, folder, { fail, noSyncOpen = false } = {}) {
         if (entry === fail) { fail = null; throw Object.assign(Error('commit failure'), { code: 'EIO' }); }
         const result = await method(...values);
         trace.push(entry);
+        if (staged && trace.includes('index.close') && trace.includes('history.close')) staged.resolve();
         return result;
       };
     }
@@ -505,4 +506,66 @@ test('a 32-cell page, two current batches and an inline tail survive a restart a
   await assert.rejects(next.save(folder, mixed, batch), { code: 'ENOENT' });
   await fs.writeFile(page, bytes);
   assert.deepEqual(await read(), mixed);
+});
+
+test('a late page failure holds publication even after both private files close', { timeout: 15000 }, async t => {
+  const { folder, file, dir, store, read } = await fixture(t);
+  const original = state('A', 'B');
+  await store.save(folder, original, 2);
+  const index = await fs.readFile(file);
+  const journal = await fs.readFile(path.join(folder, 'history.json'));
+  const staged = Promise.withResolvers();
+  const trace = observeCommit(t, folder, { staged });
+  const lstat = fs.lstat;
+  let checked = false;
+  fs.lstat = async (page, ...args) => {
+    if (!checked && path.dirname(page) === dir) {
+      checked = true;
+      await staged.promise;
+      assert.equal((await fs.readdir(folder)).filter(f => f.endsWith('.tmp')).length, 2);
+      throw Object.assign(new Error('late page check failed'), { code: 'EIO' });
+    }
+    return lstat(page, ...args);
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.lstat = lstat; syncBuiltinESMExports(); });
+  const newer = { ...original, cells: [...original.cells, cell('C')] };
+  await assert.rejects(store.save(folder, newer, 2), { code: 'EIO' });
+  assert.ok(checked);
+  assert.ok(!trace.some(s => s.startsWith('publish.')));
+  assert.ok(!(await fs.readdir(folder)).some(f => f.endsWith('.tmp')));
+  assert.deepEqual(await fs.readFile(file), index);
+  assert.deepEqual(await fs.readFile(path.join(folder, 'history.json')), journal);
+  assert.deepEqual(await read(), original);
+  await store.save(folder, newer, 2);
+  assert.deepEqual(await read(), newer);
+});
+
+test('missing pages prevent promotion after an interrupted history rename', async t => {
+  const { folder, dir, store, read } = await fixture(t);
+  const original = state('a');
+  await store.save(folder, original, 1);
+  const pending = path.join(folder, 'history.pending.json');
+  let once = true;
+  replaceRename(t, async (from, _to, rename) => {
+    if (once && from === pending) {
+      once = false;
+      throw new Error('history promotion interrupted');
+    }
+    return rename();
+  });
+  const newer = { ...original, cells: [...original.cells, cell('b')] };
+  await assert.rejects(store.save(folder, newer, 1), /promotion interrupted/);
+  const saved = await fs.readFile(pending);
+  const restarted = new KernelStateFile();
+  const hydrated = await restarted.read(folder);
+  const page = path.join(dir, (await fs.readdir(dir))[0]);
+  const bytes = await fs.readFile(page);
+  await fs.unlink(page);
+  await assert.rejects(restarted.save(folder, hydrated, 1), { code: 'ENOENT' });
+  assert.deepEqual(await fs.readFile(pending), saved);
+  await fs.writeFile(page, bytes);
+  await restarted.save(folder, hydrated, 1);
+  assert.deepEqual(await read(), newer);
+  await assert.rejects(fs.stat(pending), { code: 'ENOENT' });
 });
