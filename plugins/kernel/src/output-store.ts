@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicBytes, confined, digest, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
+import { HistoryTransaction } from './history-transaction.js';
 import type { CellRecord, Output, PersistedKernelState } from './index.js';
 
 type Ref = { sha256: string; length: number };
@@ -63,6 +64,12 @@ async function hasEntry(folder: string, pattern: RegExp) {
 // introduced checkpointReceipts also made queue persistence mandatory.
 // A pending replacement can veto takeover but can never supply a request.
 export async function upgradeProblem(folder: string, state: PersistedKernelState | null): Promise<string | null> {
+  if (!state) {
+    if (await hasEntry(folder, /^history(?:\.pending)?\.json(?:\..*\.tmp)?$/)) return missingIndex;
+    for (const name of [directory, 'checkpoints', 'plots']) {
+      if (await hasEntry(await confined(folder, name, true), /./)) return missingIndex;
+    }
+  }
   if (state?.checkpointReceipts && typeof state.checkpointReceipts === 'object' && !Array.isArray(state.checkpointReceipts)) return null;
   if (state?.sessions.some(s => s.state !== 'ended') ||
     state?.cells.some(c => c.state === 'running' || c.state === 'queued')) return unfinished;
@@ -74,6 +81,7 @@ export async function upgradeProblem(folder: string, state: PersistedKernelState
 }
 
 export class KernelStateFile {
+  private transaction = new HistoryTransaction();
   private sealed = new WeakMap<CellRecord, Ref>();
   private previous = new Set<string>();
   private sweep = true;
@@ -81,10 +89,20 @@ export class KernelStateFile {
 
   async read(folder: string, retry = true, observation = false): Promise<PersistedKernelState | null> {
     const file = await confined(folder, 'state.json', true);
-    let state: Index;
-    try { state = JSON.parse(await fs.readFile(file, 'utf8')); }
+    let raw: string;
+    try { raw = await fs.readFile(file, 'utf8'); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && retry) return null;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !retry) throw error;
+      const problem = await upgradeProblem(folder, null);
+      requireThat(!problem, 'unavailable', problem ?? missingIndex);
+      return null;
+    }
+    const { notebookGeneration, ...parsed } = JSON.parse(raw);
+    let state: Index = parsed;
+    try { await this.transaction.observe(folder, raw, notebookGeneration); }
+    catch (error) {
+      // The journal may already be one generation ahead of this cold read.
+      if (retry) return this.read(folder, false, observation);
       throw error;
     }
     // External Notebook history predates the session index. Project its cells
@@ -133,7 +151,7 @@ export class KernelStateFile {
     return { ...state, cells };
   }
 
-  async save(folder: string, state: PersistedKernelState, batch: number) {
+  async save(folder: string, state: PersistedKernelState, batch: number, historyEvents = 16) {
     // Freeze the complete index before yielding. Waiters arriving during I/O
     // belong to a later generation, even when their cell shares a session.
     requireThat(Number.isSafeInteger(batch) && batch > 0, 'limit', 'Choose at least one cell per output batch.');
@@ -172,7 +190,10 @@ export class KernelStateFile {
     });
     const keep = new Set(references.keys());
     const index: Index = { ...state, cells: keep.size ? { format: 2, records } : state.cells };
-    const bytes = JSON.stringify(index) + '\n';
+    // The host can receive frames during page I/O. Capture the index now.
+    const snapshot = JSON.stringify(index);
+    const counts = { cells: records.length, receipts: state.receipts?.length ?? 0,
+      retired: Object.keys(state.retiredRuns ?? {}).length, pages: keep.size };
     if (fresh.size) {
       this.sweep = true;
       await stateDirectory(folder, directory);
@@ -197,7 +218,7 @@ export class KernelStateFile {
         }
       });
     }
-    await atomicBytes(path.join(folder, 'state.json'), bytes);
+    await this.transaction.commit(folder, snapshot, counts, historyEvents);
     for (const key of this.signatures.keys()) if (!keep.has(key)) this.signatures.delete(key);
     for (const [cell, ref] of bindings) this.sealed.set(cell, ref);
     if ([...this.previous].some(key => !keep.has(key))) this.sweep = true;

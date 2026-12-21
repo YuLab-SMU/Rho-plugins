@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.28 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.29 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -436,14 +436,30 @@ Evicted cells are inaccessible. A shared page remains on disk until its
 last reference retires. A successful write collects unreferenced pages,
 including those staged before an interrupted index replacement.
 
-Back up the entire stopped project, including the kernel's `outputs`
-directory, plots and checkpoints. Readers predating 0.5.26 of this plugin
+**Commit history.** A writer stages and syncs the new index and checksummed
+history together. The index replacement selects the generation. The writer
+publishes the matching history and syncs the directory before acknowledging.
+`maxHistoryEvents` keeps the last 16 transitions by default (1–128). Older
+summaries fall off independently of cell and request retention. A cold read
+can match the index with a pending commit. Only a writer finishes that rename.
+A mismatch or a missing index with remaining history, pages, plots, checkpoints
+or leases blocks recovery. Restore the matching set and retry the original
+identity. No code runs during an observation. An evicted cell's receipt can
+identify an acknowledged terminal result on reattachment without replaying it.
+
+While a dispatch intent is being saved the live view still shows a queued
+cell. A Python run on a reattached runner requests its own interrupt readiness
+notice. An unconfirmed runner cannot be interrupted based on a PID alone.
+
+Back up the entire stopped project, including `state.json`, `history.json`,
+any `history.pending.json`, `outputs`, plots and checkpoints. Readers predating 0.5.26 of this plugin
 cannot open a paged index. To prepare a separate copy for an older reader,
 stop the writer and use `exportInlineKernelState(projectRoot)` from the
 current plugin. It validates the pages and returns the full state, including
 request identities and replay cursors. Write that JSON atomically to the
-copy's `.rho/plugins/kernel/state.json` and verify retained results before
-switching. Keep the original backup. Never mix writers across versions.
+copy's `.rho/plugins/kernel/state.json`. Only in that separate, converted
+copy, remove the two generation-specific history files and verify retained
+results before switching. Keep the original backup. Never mix writers across versions.
 
 A checkpoint request with a `changeId` keeps its caller, request digest and
 outcome even when the snapshot is replaced. Retrying an expired save returns

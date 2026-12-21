@@ -1,7 +1,13 @@
 # Console
 
-`@rho-workspace/plugin-console` 0.3.8 records the commands a person runs in a
+`@rho-workspace/plugin-console` 0.3.9 records the commands a person runs in a
 project folder and keeps what they print, and gives the person a terminal there.
+
+Terminal command lists and retained history wait for the save covering the
+observed commands. `commandCommitWaitMs` bounds that wait to 2,000 ms by
+default. A timeout or failed save reports `unavailable`. The next successful
+save permits observation again. Closing a shell without seeing its command
+finish records an unknown outcome. A known nonzero exit keeps its exit code.
 
 `ConsoleRunner` runs a typed command with the person's shell in the project folder
 (or a folder inside it), in its own process group. A command keeps its `changeId`:

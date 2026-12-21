@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { KernelHost } from '@rho-workspace/plugin-kernel';
-import { ConsoleRunner } from '@rho-workspace/plugin-console';
+import { ConsoleRunner, TerminalHost } from '@rho-workspace/plugin-console';
 
 // This test file has its own process. Intercept only a selected replace in the owned project.
 async function interceptWrite(t, relative, matches) {
@@ -103,6 +103,9 @@ test('a first dispatch can be cancelled while it owns the request serializer', {
     await host.run({ language, by, code: 'v=42', changeId: 'init', waitMs: 5000 });
     const dispatch = host.run({ language, by, code: 'v=0', changeId: 'held', waitMs: 5000 });
     const id = await writing.promise;
+    const observed = (await host.read(1, id)).cells[0];
+    assert.deepEqual([observed.state, observed.startedAt], ['queued', null]);
+    assert.equal((await host.retainedCells()).cells.at(-1).state, 'queued');
     const signal = t.mock.method(host, 'signal');
     await host.interrupt(id, by);
     resume.resolve();
@@ -155,4 +158,25 @@ os.listdir = observed_listdir`;
       assert.ok(got.items.some(i => i.label === name));
     }
   } finally { await host.close({ detach: false }); }
+});
+
+test('terminal reads are bounded by the save they observe and recover after a failed write', async t => {
+  const release = Promise.withResolvers();
+  const { root, recover } = await interceptWrite(t, 'console/terminal-commands.json', async () => {
+    await release.promise;
+    return true;
+  });
+  const host = new TerminalHost(root, { limits: { commandCommitWaitMs: 50 } });
+  try {
+    await host.log.load();
+    const saving = host.log.save();
+    await assert.rejects(host.commandList(), { kind: 'unavailable' });
+    release.resolve();
+    assert.equal(await saving, false);
+    await assert.rejects(host.retainedCommands(), { kind: 'unavailable' });
+    await assert.rejects(host.shutdown(), { kind: 'unavailable' });
+    recover();
+    await host.shutdown();
+    assert.deepEqual(await host.retainedCommands(), []);
+  } finally { release.resolve(); }
 });

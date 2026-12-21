@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation } from './presentation.js';
 import { operationContracts } from './operations.js';
-import { verifyFile, snapshotFile, readRange } from './byte-store.js';
+import { verifyFile, snapshotFile, readRange, PageVerifier } from './byte-store.js';
+export { PageVerifier };
 import type { FilePaths } from './paths.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 export { ProjectPaths, type FilePaths, type SourceFolder } from './paths.js';
@@ -12,7 +13,7 @@ import { atomicBytes, atomicJson, canonical, confined, digest, Fault, now, readJ
 import { validateDeclarationEnvelope, publicResource, type Resource, type ResourceStore, type Declaration } from '@rho-workspace/plugin-contracts';
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
-export const fileLimits = { maxCsvSnapshotBytes: 16 * 1024 * 1024, maxFileBytes: 64 * 1024 * 1024, maxResources: 1024, maxArtifactBytes: 512 * 1024 * 1024, maxReadBytes: 65536 };
+export const fileLimits = { maxCsvSnapshotBytes: 16 * 1024 * 1024, maxFileBytes: 64 * 1024 * 1024, maxResources: 1024, maxArtifactBytes: 512 * 1024 * 1024, maxReadBytes: 65536, maxReadCacheBytes: 16 * 1024 * 1024, maxSnapshotReads: 8, snapshotReadMs: 30000 };
 
 // Cold, zero-wakeup, zero-mutation UTF-8 reader for captured or snapshotted file resources.
 // Encapsulates Files' internal storage layout under .rho/plugins/.
@@ -42,7 +43,7 @@ export async function readCapturedText(
 // Every project can have several short-lived Files instances under its application
 // writer. Keep the read/modify/replace section common to restore, register and check.
 const writes = new Map<string, Promise<void>>();
-export type CatalogProjection = (ordinary: Resource[]) => Promise<Resource[]>;
+export type CatalogProjection = (ordinary: Resource[], issues?: string[]) => Promise<Resource[]>;
 export interface VerifiedInventory {
   manifestDigest: string;
   outputs: Array<{ path: string; bytes: number; sha256: string }>;
@@ -54,7 +55,7 @@ export interface VerifiedBatch extends VerifiedInventory {
 }
 export class Files {
   limits: typeof fileLimits;
-  constructor(public root: string, public projectId: string, limits: Partial<typeof fileLimits> = {}, public validators: DeclarationValidator[] = [], private paths?: FilePaths, private projectCatalog?: CatalogProjection) { this.limits = { ...fileLimits, ...limits }; }
+  constructor(public root: string, public projectId: string, limits: Partial<typeof fileLimits> = {}, public validators: DeclarationValidator[] = [], private paths?: FilePaths, private projectCatalog?: CatalogProjection, private verifier = new PageVerifier()) { this.limits = { ...fileLimits, ...limits }; }
   async sourceFile(relative: string, missing = false) { return this.paths ? this.paths.resolve(relative, missing) : { file: await confined(this.root, relative, missing), relative }; }
   validateDeclaration(declaration: Declaration) {
     validateDeclarationEnvelope(declaration);
@@ -67,10 +68,45 @@ export class Files {
     validator.validate(declaration);
   }
   private async registryFile() { this.root = await fs.realpath(this.root); return path.join(await stateDirectory(this.root, '.rho/plugins'), 'resources.json'); }
-  private async ordinary() { return readJson<Resource[]>(await this.registryFile(), []); }
-  async list() {
+  private async ordinary() {
+    return readJson<Resource[]>(await confined(this.root, '.rho/plugins/resources.json', true), []);
+  }
+  // Without a diagnostic sink the catalog must be complete. In particular,
+  // partial observations cannot authorize allocation, publication or cleanup.
+  async list(issues?: string[]) {
     const ordinary = await this.ordinary();
-    return this.projectCatalog ? this.projectCatalog(ordinary) : ordinary;
+    return this.projectCatalog ? this.projectCatalog(ordinary, issues) : ordinary;
+  }
+  async observeCatalog(select: (row: Resource) => boolean = () => true, mode: 'content' | 'presence' = 'content') {
+    const issues: string[] = [];
+    const rows = (await this.list(issues)).filter(select);
+    const resources: Resource[] = [];
+    const observed = new Map<string, Resource['availability']>();
+    let remaining = this.limits.maxArtifactBytes;
+    for (const row of rows) {
+      if (row.availability !== 'available') { resources.push(row); continue; }
+      const key = JSON.stringify([row.storage, row.version, row.bytes]);
+      let availability = observed.get(key);
+      if (!availability) {
+        try {
+          const file = await confined(this.root, row.storage);
+          const stat = await fs.lstat(file);
+          if (!stat.isFile() || stat.size !== row.bytes) availability = 'unknown';
+          else if (mode === 'presence') availability = 'available';
+          else if (stat.size > remaining) availability = 'unknown';
+          else {
+            remaining -= stat.size;
+            await verifyFile(file, Math.min(this.limits.maxFileBytes, stat.size), row.version);
+            availability = 'available';
+          }
+        } catch (error: any) { availability = error.code === 'ENOENT' ? 'missing' : 'unknown'; }
+        observed.set(key, availability);
+      }
+      resources.push({ ...row, availability });
+      if (availability !== 'available') issues.push('Stored resource ' + row.id + ' is ' +
+        (availability === 'missing' ? 'missing.' : 'unconfirmed. Check its bytes and storage limits.'));
+    }
+    return { resources, ...(issues.length ? { observationIssues: [...new Set(issues)] } : {}) };
   }
   private async writing<T>(job: () => Promise<T>): Promise<T> {
     const key = await fs.realpath(this.root);
@@ -182,10 +218,20 @@ export class Files {
     }
     return { resource: { id: r.id, version: r.version }, state: 'available' };
   }
-  async resolve(ref: ResourceRef) {
-    const r = (await this.list()).find(x => x.id === ref.id);
+  private async lookup(ref: ResourceRef) {
+    // An unrelated damaged operation cannot hide an independently registered
+    // file. Original managed outputs still require their operation's binding.
+    const ordinary = await this.ordinary();
+    const independent = ordinary.find(x => x.id === ref.id && (!x.provenance.core || x.provenance.restoredFrom));
+    const issues: string[] = [];
+    const r = independent ?? (this.projectCatalog ? await this.projectCatalog(ordinary, issues) : ordinary).find(x => x.id === ref.id);
+    requireThat(r || !issues.length, 'unavailable', 'The selected resource cannot be confirmed from the retained catalog.');
     requireThat(r, 'not_found', 'Resource is not registered in this project.', { resource: ref });
     requireThat(r.version === ref.version, 'stale', 'Resource version has changed.', { resource: ref, actualVersion: r.version });
+    return r;
+  }
+  async resolve(ref: ResourceRef) {
+    const r = await this.lookup(ref);
     const { file: original } = await this.sourceFile(r.path);
     await verifyFile(original, this.limits.maxFileBytes, r.version);
     return r;
@@ -259,12 +305,18 @@ export class Files {
       return { resources: batch.resources.map(publicResource), integrity: batch.integrity, domain: batch.domain };
     });
   }
-  async read(ref: ResourceRef, offset: number, maxBytes = this.limits.maxReadBytes) {
+  async read(ref: ResourceRef, offset: number, maxBytes = this.limits.maxReadBytes, snapshotCursor?: string, caller = '') {
     requireThat(Number.isSafeInteger(maxBytes) && maxBytes > 0 && maxBytes <= this.limits.maxReadBytes && Number.isSafeInteger(offset) && offset >= 0, 'limit', 'Resource read exceeds the configured byte page.', { limit: 'maxReadBytes', maximum: this.limits.maxReadBytes });
-    const r = await this.resolve(ref);
-    const { data, total } = await readRange(await confined(this.root, r.storage), this.limits.maxFileBytes, r.version, offset, maxBytes);
+    const r = await this.lookup(ref);
+    const [{ file }, snapshot] = await Promise.all([this.sourceFile(r.path), confined(this.root, r.storage)]);
+    const view = snapshotCursor ? await this.verifier.snapshots.page(
+      JSON.stringify([this.root, this.projectId, caller, ref.id, ref.version, file, snapshot]), snapshotCursor,
+      file, snapshot, r.version, r.bytes, offset, maxBytes, this.limits) : undefined;
+    const { data, total } = view ?? await this.verifier.page(file, snapshot, r.version, r.bytes,
+      this.limits.maxFileBytes, this.limits.maxReadCacheBytes, offset, maxBytes);
     const nextOffset = offset + data.length;
-    return { resource: publicResource(r), encoding: 'base64', data: data.toString('base64'), offset, nextOffset, more: nextOffset < total, maxReadBytes: this.limits.maxReadBytes };
+    return { resource: publicResource(r), encoding: 'base64', data: data.toString('base64'), offset, nextOffset,
+      more: nextOffset < total, maxReadBytes: this.limits.maxReadBytes, ...(view ? { nextSnapshotCursor: view.nextSnapshotCursor } : {}) };
   }
 }
 

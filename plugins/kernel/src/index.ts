@@ -177,7 +177,7 @@ export const lineageLimits = { files: 32 };
 // kernel state. At maxRetiredRequests refuse new work rather than forget a retry.
 // Flush large closed outputs together. Until the count or 4 MiB is
 // reached they remain inline and durable under the same output/cell limits.
-export const kernelLimits = { outputBatchCells: 32, maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxCheckpointRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
+export const kernelLimits = { outputBatchCells: 32, maxHistoryEvents: 16, maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxCheckpointRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
   // Completing a line: a line of at most completeLineChars is asked of the session, which gives
   // at most completeItems names and counts the rest; one that has not answered within
   // completeTimeoutMs is interrupted and the answer is timeout.
@@ -953,14 +953,18 @@ export class KernelHost {
   }
   private load() { return this.loading ??= this.readRecord(); }
   private async readRecord() {
-    const folder = await this.folder();
-    const savedState = await this.stateFile.read(folder);
-    const problem = await upgradeProblem(folder, savedState);
-    if (problem) {
-      // No lease or process was acquired. Reads and shutdown stay passive,
-      // and another attempt must recheck the original disk evidence.
+    let folder: string, savedState: PersistedKernelState | null;
+    try {
+      folder = await this.folder();
+      const reader = new KernelStateFile();
+      savedState = await reader.read(folder);
+      const problem = await upgradeProblem(folder, savedState);
+      if (problem) requireThat(false, 'unavailable', problem);
+      this.stateFile = reader;
+    } catch (error) {
+      // Only the passive preflight may be retried. Never replay a failed adoption.
       this.loading = undefined;
-      requireThat(false, 'unavailable', problem);
+      throw error;
     }
     const state: PersistedKernelState = savedState ?? { sessions: [], cells: [] };
     inheritCellPlaces(state);
@@ -1073,7 +1077,7 @@ export class KernelHost {
         retiredRuns: Object.fromEntries(this.retiredRuns), checkpointReceipts: Object.fromEntries(this.checkpointReceipts),
         sessions: this.sessions ?? [], cells: this.cells, receipts: this.receipts, programs: this.programs,
         checkpoints: this.checkpoints, supervisorSeqs: positions, dispatchPhases: this.dispatchPhases,
-      }, this.limits.outputBatchCells);
+      }, this.limits.outputBatchCells, this.limits.maxHistoryEvents);
       this.durableSeqs = positions;
     });
     this.pendingSave = this.writing;
@@ -1119,6 +1123,14 @@ export class KernelHost {
     return this.cells;
   }
 
+  // The durable intent precedes dispatch. While it is being saved the host
+  // can still cancel without ever writing a request to the runner.
+  private visibleCells(cells: CellRecord[]) {
+    const pending = new Set([...this.live.values()].map(l => l.pendingDispatch));
+    return structuredClone(cells.map(cell => pending.has(cell)
+      ? { ...cell, state: 'queued' as const, startedAt: null } : cell));
+  }
+
   async retainedCells() {
     if (!this.loading) {
       const { cells, omitted } = await readKernelHistory(this.root);
@@ -1126,7 +1138,7 @@ export class KernelHost {
     }
     await this.loading;
     return {
-      cells: structuredClone(this.cells),
+      cells: this.visibleCells(this.cells),
       omitted: Math.max(0, this.receipts.length - this.cells.length),
     };
   }
@@ -1137,7 +1149,7 @@ export class KernelHost {
     const cells = cellId ? this.cells.filter(c => c.cellId === cellId) : this.cells.slice(-limit);
     return {
       sessions: structuredClone([...sessions].reverse()),
-      cells: structuredClone(cells),
+      cells: this.visibleCells(cells),
       omitted: cellId ? 0 : Math.max(0, this.cells.length - limit),
       checkpoints: structuredClone(this.checkpoints),
     };
@@ -1411,11 +1423,19 @@ export class KernelHost {
     live.unconfirmed = false;
   }
 
+  private retiredCompletion(sessionId: string, cellId: string) {
+    for (const run of this.retiredRuns.values()) {
+      if (run.sessionId === sessionId && run.cellId === cellId && ended(run.state)) return true;
+    }
+    return false;
+  }
+
   private async acceptAttachment(live: Live, hello: Attachment, fromSeq: number) {
     const { record, current } = live;
     const decision = recoverDispatch(record, current?.cellId, hello, fromSeq, id =>
       this.receipts.some(r => r.sessionId === record.sessionId && r.cellId === id && ended(r.state)) ||
-      this.cells.some(c => c.sessionId === record.sessionId && c.cellId === id && ended(c.state)));
+      this.cells.some(c => c.sessionId === record.sessionId && c.cellId === id && ended(c.state)) ||
+      this.retiredCompletion(record.sessionId, id));
     if (decision.state === 'blocked') {
       this.blockReplay(live, decision.problem);
       return decision.consume;
@@ -2061,7 +2081,9 @@ export class KernelHost {
     this.upsertReceipt(cell);
     // Recovery must allow for a dispatch from the moment the running receipt commits.
     live.pendingDispatch = cell;
-    live.awaitingStart = live.startNotice ? cell : undefined;
+    // A 0.5.32 runner supports the notice but its former host did not retain
+    // that capability. Request proof for this new cell, never infer it from a PID.
+    live.awaitingStart = cell.language === 'python' ? cell : undefined;
     let plots: string | null;
     try {
       plots = live.place ? null : await this.plots();
@@ -2079,7 +2101,7 @@ export class KernelHost {
     // A session on a server draws in its own temporary folder and sends each plot with its answer.
     // An interrupt before Python enters its handler can be consumed by
     // readline or setup, leaving the original cell waiting without a reply.
-    this.writeRunner(live, JSON.stringify({ op: 'run', notifyStart: live.startNotice, id: cell.cellId, number: cell.number, code: cell.code, plots, inline: !!live.place, maxFigureBytes: this.limits.maxFigureBytes, maxPlots: this.limits.maxPlots, maxVariables: this.limits.maxVariables,
+    this.writeRunner(live, JSON.stringify({ op: 'run', notifyStart: live.awaitingStart === cell, id: cell.cellId, number: cell.number, code: cell.code, plots, inline: !!live.place, maxFigureBytes: this.limits.maxFigureBytes, maxPlots: this.limits.maxPlots, maxVariables: this.limits.maxVariables,
       ...(live.forks ? { fork: { dir: live.forks, maxBytes: Math.floor(os.totalmem() * this.limits.inspectForkShare) } } : {}) }) + '\n', cell.cellId);
     this.options.onChange?.();
   }
@@ -2171,6 +2193,7 @@ export class KernelHost {
     if (!cell || msg.id !== cell.cellId) return;
     if (msg.kind === 'interruptible') {
       if (live.awaitingStart !== cell) return;
+      live.startNotice = true;
       live.awaitingStart = undefined;
       if (cell.interrupt) await this.deliverInterrupt(live, cell);
       return;

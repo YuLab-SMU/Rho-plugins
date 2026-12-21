@@ -66,6 +66,10 @@ test('legacy history stays inline until sealed. Backup, eviction and orphan coll
   assert.equal(index.cells.records[0].outputRef.sha256, index.cells.records[1].outputRef.sha256);
   assert.deepEqual(await read(), old);
   const backup = await read();
+  const paired = await fs.readFile(path.join(folder, 'history.json'));
+  const backedIndex = await fs.readFile(file);
+  const firstPage = path.join(dir, index.cells.records[0].outputRef.sha256 + '.json');
+  const backedPage = await fs.readFile(firstPage);
   loaded.cells.shift();
   await store.save(folder, loaded, 2);
   assert.deepEqual(await read(), loaded);
@@ -74,7 +78,11 @@ test('legacy history stays inline until sealed. Backup, eviction and orphan coll
   await store.save(folder, loaded, 2);
   assert.deepEqual(await fs.readdir(dir), []);
   assert.deepEqual(await read(), loaded);
-  await fs.writeFile(file, JSON.stringify(backup));
+  assert.deepEqual(backup, old);
+  await fs.writeFile(file, backedIndex);
+  await fs.writeFile(firstPage, backedPage);
+  await assert.rejects(read(), /commit record/);
+  await fs.writeFile(path.join(folder, 'history.json'), paired);
   assert.deepEqual(await read(), old);
 });
 
@@ -124,7 +132,7 @@ test('lost, altered, misplaced or oversized pages block reopening and never beco
     const altered = JSON.parse(index);
     corrupt(altered.cells.records[0]);
     await fs.writeFile(file, JSON.stringify(altered));
-    await assert.rejects(read(), /missing or damaged/);
+    await assert.rejects(read(), /commit record/);
   }
 });
 
@@ -239,4 +247,126 @@ test('a missing Notebook index with a residual lease cannot be treated as a new 
     await assert.rejects(fs.stat(file), { code: 'ENOENT' });
     await fs.unlink(lease);
   }
+});
+
+test('a missing index is not an empty Notebook, even after a clean shutdown with no lease', async t => {
+  for (const batch of [1, 32]) {
+    const { root, folder, file, dir } = await fixture(t);
+    const host = new KernelHost(root, { limits: { outputBatchCells: batch } });
+    const input = { language: 'python', by: 'owner', changeId: 'once', waitMs: 10000,
+      code: "with open('count','a') as f: f.write('x')\nprint('x'*8192)" };
+    const first = await host.run(input);
+    await host.close();
+    const saved = await fs.readFile(file);
+    const before = await fs.readdir(dir).catch(() => []);
+    assert.equal(before.length, batch === 1 ? 1 : 0);
+    await fs.unlink(file);
+    const retry = new KernelHost(root);
+    try {
+      await assert.rejects(readKernelHistory(root), { kind: 'unavailable' });
+      await assert.rejects(retry.run(input), { kind: 'unavailable' });
+      assert.deepEqual(await fs.readdir(dir).catch(() => []), before);
+      assert.equal(retry.live.size, 0);
+      await fs.writeFile(file, saved);
+      assert.equal((await retry.run(input)).cell.cellId, first.cell.cellId);
+      assert.equal(await fs.readFile(path.join(root, 'count'), 'utf8'), 'x');
+    } finally { await retry.close(); }
+  }
+  for (const name of ['outputs', 'checkpoints']) {
+    const { root, folder } = await fixture(t);
+    await fs.mkdir(path.join(folder, name));
+    await fs.writeFile(path.join(folder, name, 'a'.repeat(64)+'.json'), 'legacy');
+    await assert.rejects(readKernelHistory(root), { kind: 'unavailable' });
+    await assert.rejects(new KernelHost(root).reattach(), { kind: 'unavailable' });
+  }
+});
+
+test('a restored page is readable in the same host and a rejected preflight does not poison shutdown', async t => {
+  const { root, folder, dir, store } = await fixture(t);
+  await store.save(folder, state('A'), 1);
+  const page = path.join(dir, (await fs.readdir(dir))[0]), data = await fs.readFile(page);
+  await fs.unlink(page);
+  const bad = new KernelHost(root), retry = new KernelHost(root);
+  for (const h of [bad, retry]) await assert.rejects(h.reattach(), /missing or damaged/);
+  await bad.close();
+  await fs.writeFile(page, data);
+  await retry.reattach();
+  assert.equal((await retry.read()).cells[0].cellId, 'A');
+  await retry.close();
+});
+
+test('a surviving A supervisor can prove its last completed cell after B evicts the receipt', async t => {
+  let host;
+  t.after(() => host?.close({ detach: false }));
+  const { root } = await fixture(t);
+  const options = { keepSessions: true, limits: { maxCells: 1, maxReceipts: 1, idleDetachMs: 60000 } };
+  host = new KernelHost(root, options);
+  const run = (notebook, code) => host.run({ language: 'python', by: 'owner', notebook, changeId: code, code, waitMs: 10000 });
+  const a = await run('A','42');
+  await run('B','43');
+  assert.equal([...host.retiredRuns.values()][0].cellId, a.cell.cellId);
+  await host.close({ detach: true });
+  host = new KernelHost(root, options);
+  assert.equal((await run('A','42')).cell.cellId, a.cell.cellId);
+  const continued = await run('A','44');
+  assert.equal(continued.session.pid, a.session.pid);
+  assert.equal(continued.cell.state, 'done');
+  assert.equal((await run('B','45')).cell.state, 'done');
+});
+
+test('a new Python cell negotiates interruptibility on an attached pre-phase interpreter', async t => {
+  let host;
+  t.after(() => host?.close({ detach: false }));
+  const { root, file, folder } = await fixture(t);
+  const options = { keepSessions: true };
+  const run = (changeId, code, waitMs = 8000) => host.run({ language: 'python', by: 'owner', changeId, code, waitMs });
+  host = new KernelHost(root, options);
+  const warm = await run('warm', 'x=41');
+  await host.close({ detach: true });
+  const legacy = JSON.parse(await fs.readFile(file));
+  delete legacy.dispatchPhases;
+  delete legacy.notebookGeneration;
+  await fs.unlink(path.join(folder, 'history.json'));
+  await fs.writeFile(file, JSON.stringify(legacy));
+  host = new KernelHost(root, options);
+  const slow = 'import time\ntime.sleep(4)';
+  const active = await run('slow', slow, 350);
+  assert.equal(active.session.pid, warm.session.pid);
+  assert.equal(active.cell.state, 'running');
+  await host.interrupt(active.cell.cellId, 'owner');
+  assert.equal((await run('slow', slow)).cell.state, 'interrupted');
+  assert.equal((await run('after', 'x+1')).cell.outputs[0].text.trim(), '42');
+});
+
+test('commit history bounds, torn finalization, missing journal and mixed backups', async t => {
+  const { folder, file, store, read } = await fixture(t);
+  const journal = path.join(folder, 'history.json');
+  for (const id of ['a','b','c']) await store.save(folder, state(id), 1, 2);
+  const oldIndex = await fs.readFile(file);
+  const old = await fs.readFile(journal);
+  assert.equal(JSON.parse(old).body.committed.length, 2);
+  let fail = true;
+  replaceRename(t, async (from, to, rename) => {
+    if (fail && to === journal && path.basename(from) === 'history.pending.json') {
+      fail = false;
+      throw Error('lost finalization');
+    }
+    await rename();
+  });
+  await assert.rejects(store.save(folder, state('d'), 1, 2), /lost finalization/);
+  assert.deepEqual(await read(), state('d'));
+  const next = new KernelStateFile();
+  await next.read(folder);
+  await next.save(folder, state('e'), 1, 2);
+  const index = await fs.readFile(file), current = await fs.readFile(journal);
+  assert.equal(JSON.parse(current).body.committed.at(-1).generation, 5);
+  await fs.writeFile(file, oldIndex);
+  await assert.rejects(read(), /commit record/);
+  await fs.writeFile(file, index);
+  await fs.unlink(journal);
+  await assert.rejects(read(), /commit record/);
+  await fs.writeFile(journal, old);
+  await assert.rejects(read(), /commit record/);
+  await fs.writeFile(journal, current);
+  assert.deepEqual(await read(), state('e'));
 });

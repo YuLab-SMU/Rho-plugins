@@ -1,6 +1,6 @@
 {
   "name": "@rho-workspace/plugin-files",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "type": "module",
   "description": "Rho files plugin",
   "license": "AGPL-3.0-only",

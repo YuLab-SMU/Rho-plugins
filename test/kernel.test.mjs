@@ -1530,6 +1530,9 @@ test('a legacy checkpoint keeps its caller identity when a later save replaces i
   await host.close();
   const file = path.join(root, '.rho/plugins/kernel/state.json');
   const before = JSON.parse(await fs.readFile(file, 'utf8'));
+  // Recreate the pre-journal wire format, including its lack of a generation.
+  await fs.unlink(path.join(root, '.rho/plugins/kernel/history.json'));
+  delete before.notebookGeneration;
   delete before.checkpointReceipts;
   await fs.writeFile(file, JSON.stringify(before));
   host = new KernelHost(root);

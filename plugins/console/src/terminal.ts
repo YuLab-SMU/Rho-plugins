@@ -494,6 +494,6 @@ export class TerminalHost {
     }
     this.live.clear();
     await Promise.all(ending);
-    await this.log.save();
+    requireThat(await this.log.save(), 'unavailable', 'The terminal command record could not be saved.');
   }
 }

@@ -1,19 +1,38 @@
 # Files and artifacts plugin
 
-`@rho-workspace/plugin-files` 0.5.4 is an independently packed npm plugin.
+`@rho-workspace/plugin-files` 0.5.5 is an independently packed npm plugin.
 
-Public entries: `Files`, `fileLimits`, `collectArtifacts`, `verifyArtifacts`.
+Public entries: `Files`, `fileLimits`, `PageVerifier`, `collectArtifacts`, `verifyArtifacts`.
 
 Scoped byte snapshots, digests, declared resource storage, bounded reads, completion inventory verification and restore.
 
-A file's timestamps and length can stay the same across different contents.
-Each check hashes the bytes again. A page comes from the same stream that
-produced its digest. This detects damage outside the page, including on
-filesystems with coarse timestamps. Each page can require scanning the
-source and snapshot up to `maxFileBytes` each (64 MiB by default). A scan
-uses at most 64 KiB per chunk. `maxReadBytes` limits the page to 64 KiB by
-default. Oversized requests fail with `limit`. A digest mismatch returns
-`stale` without returning page bytes.
+Each independent page checks the entire live file and stored snapshot against
+the selected SHA-256 version. Equal timestamps and lengths cannot prove
+equality. Each file is bounded by `maxFileBytes` (64 MiB). `maxReadBytes`
+limits each response to 64 KiB. Oversized requests fail with `limit` and
+changed bytes with `stale`.
+
+A shared verifier keeps one checked file up to `maxReadCacheBytes` (16 MiB)
+and two 1 MiB comparison buffers for 30 seconds of inactivity. It compares
+both fresh streams byte for byte with the checked copy on subsequent pages.
+Larger files, concurrent requests and a zero budget use streaming SHA-256.
+
+For a sequential read, pass `snapshotCursor` set to `start` at offset zero,
+then use the returned `nextSnapshotCursor` and `nextOffset`. First and last
+pages verify both files in full. Between them every touched 64 KiB block of
+both files must match the opening digest for that block. Unrelated changes
+may first be detected at the final check. Finish the read before treating
+it as confirmed. A cursor is single-use and scoped to the caller, project,
+resource, version, paths and offset. The verifier holds up to
+`maxSnapshotReads` (8) block indexes, each expiring after `snapshotReadMs`
+(30,000 ms) of inactivity. Expired or unmatched cursors and a full pool
+fall back to independent checks. Each response needs normal authorization.
+
+Catalog observations keep historical verification separate from current
+snapshot availability. Presence checks use file type and size. Content
+checks cover up to `maxArtifactBytes` (512 MiB) across distinct stored
+files. Missing snapshots are marked missing. Unconfirmed content is unknown.
+Mutations and cleanup require the complete catalog.
 
 The pure `./contract` entry exports this owner's JSON schema without importing
 its implementation or native/parser dependencies.

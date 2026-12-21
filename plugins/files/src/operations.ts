@@ -140,6 +140,11 @@ const legacyContracts = {
         "maxBytes": {
           "type": "integer",
           "minimum": 1
+        },
+        "snapshotCursor": {
+          "type": "string",
+          "pattern": "^(start|[a-f0-9-]{36})$",
+          "description": "Optional. Use start at offset zero and pass nextSnapshotCursor when assembling the same snapshot. Check the final page before accepting the whole file."
         }
       },
       "required": [
@@ -226,6 +231,7 @@ const legacyContracts = {
             "availability"
           ]
         },
+        "nextSnapshotCursor": { "type": "string", "pattern": "^[a-f0-9-]{36}$" },
         "encoding": {
           "const": "base64"
         },

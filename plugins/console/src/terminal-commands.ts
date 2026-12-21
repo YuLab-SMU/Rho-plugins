@@ -36,7 +36,7 @@ import { markCode, unescapeMark } from './shell-marks.js';
 // outputStoreBytes: the oldest are let go first, and their records say so. A listing returns at
 // most maxCommandsListed records, a read of output at most maxOutputChars characters.
 export const commandLimits = { maxCommands: 500, commandChars: 4096, commandOutputBytes: 16 * 1024, commandHeadBytes: 512 * 1024, commandTailBytes: 64 * 1024,
-  maxScreens: 4, outputStoreBytes: 64 * 1024 * 1024, maxCommandsListed: 200, maxOutputChars: 64 * 1024 };
+  maxScreens: 4, outputStoreBytes: 64 * 1024 * 1024, maxCommandsListed: 200, commandCommitWaitMs: 2000, maxOutputChars: 64 * 1024 };
 export type CommandLimits = typeof commandLimits;
 
 // `unknown` is a command whose end was not seen: its terminal or Rho closed while it ran.
@@ -99,7 +99,7 @@ function withoutEndMark(rows: Line[], line: string) {
 
 export class CommandLog {
   private commands: TerminalCommand[] | null = null;
-  private writing: Promise<void> = Promise.resolve();
+  private writing: Promise<boolean> = Promise.resolve(true);
   private realRoot: string | null = null;
   constructor(private root: string, private folder: () => Promise<string>, private limits: () => CommandLimits, private changed: () => void) {}
 
@@ -120,24 +120,40 @@ export class CommandLog {
     return commands;
   }
   save() {
-    this.writing = this.writing.then(async () => atomicJson(path.join(await this.folder(), 'terminal-commands.json'), this.commands ?? [])).catch(() => {});
+    if (!this.commands) return this.writing;
+    this.writing = this.writing.then(async () => atomicJson(path.join(await this.folder(), 'terminal-commands.json'), this.commands ?? [])).then(() => true, () => false);
     return this.writing;
   }
   private async outputs() { const dir = path.join(await this.folder(), 'terminal-output'); await fs.mkdir(dir, { recursive: true, mode: 0o700 }); return dir; }
   private outputFile = async (commandId: string) => path.join(await this.outputs(), commandId + '.json');
 
-  // All retained terminal commands in chronological order (up to maxCommands), without display paging.
-  async retained(): Promise<TerminalCommand[]> {
-    return (await this.load()).map(c => ({ ...c, by: [...c.by] }));
+  // Copy before awaiting the matching save. New shell output must not
+  // extend the reader's wait or publish a later, still uncommitted exit.
+  private async snapshot() {
+    await this.load();
+    const rows = this.commands!.map(c => ({ ...c, by: [...c.by] }));
+    const wait = this.limits().commandCommitWaitMs;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const saved = await Promise.race([this.writing, new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(false), wait);
+      })]);
+      requireThat(saved, 'unavailable', 'The terminal command record has not been confirmed on disk.',
+        { limit: 'commandCommitWaitMs', maximum: wait });
+      return rows;
+    } finally { clearTimeout(timer); }
   }
+
+  // All retained terminal commands in chronological order (up to maxCommands), without display paging.
+  async retained(): Promise<TerminalCommand[]> { return this.snapshot(); }
 
   // The newest first, from `offset` on.
   async list(limit = 50, offset = 0) {
     const limits = this.limits();
     requireThat(Number.isInteger(limit) && limit >= 1 && limit <= limits.maxCommandsListed, 'limit', `List at most ${limits.maxCommandsListed} commands at a time.`, { limit: 'maxCommandsListed', maximum: limits.maxCommandsListed });
     requireThat(Number.isInteger(offset) && offset >= 0, 'invalid', 'Start the listing at a whole number of commands.');
-    const ordered = [...await this.load()].reverse();
-    return { commands: ordered.slice(offset, offset + limit).map(c => ({ ...c, by: [...c.by] })), omitted: Math.max(0, ordered.length - offset - limit) };
+    const ordered = (await this.snapshot()).reverse();
+    return { commands: ordered.slice(offset, offset + limit), omitted: Math.max(0, ordered.length - offset - limit) };
   }
 
   // What a command printed, from a character offset: the kept start, then (after `gap`, the
