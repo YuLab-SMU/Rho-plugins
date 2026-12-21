@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.27 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.28 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -407,6 +407,24 @@ For external history with only an inline cell array, `readKernelHistory`
 reports the cells without a session. Recovery, backup export and paged
 indexes require the complete session list. Reading the earlier format
 leaves the original file unchanged.
+
+**Upgrading an interrupted Notebook.** Some earlier writers, including the
+ones in Rho 0.5.24 and 0.5.25, could return a result before saving even
+the request. The change in [98acb03](https://github.com/YuLab-SMU/Rho-plugins/commit/98acb0357dccb32f630a0151ab876320df4afa35)
+introduced checkpoint receipts together with durable queueing. Older
+indexes with an open session, unfinished cell, pending replacement or
+remaining lease allow observation only. A missing index with a pending
+replacement or lease also blocks execution. Temporary files can signal
+a problem but cannot prove which code ran. The host refuses reattachment,
+new cells and retries without connecting to the interpreter.
+
+Keep the original project and client replies. Inspect the files and
+compare the results with an independently preserved copy. If the earlier
+service is still running normally, let it finish, close its sessions and
+make a complete backup before switching. If the old process already
+failed, keep the interrupted project read-only. Use a separate, verified
+copy with a known stopping point. Do not delete pending files to force
+an upgrade or submit missing requests again.
 
 **Large output and older versions.** Closed cells with at least 4 KiB of
 retained text stay inline until `outputBatchCells` (default 32) eligible

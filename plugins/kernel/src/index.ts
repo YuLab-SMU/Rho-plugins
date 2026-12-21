@@ -1,4 +1,4 @@
-import { KernelStateFile, exportInlineKernelState, readProjectState } from './output-store.js';
+import { KernelStateFile, exportInlineKernelState, readProjectState, upgradeProblem } from './output-store.js';
 export { exportInlineKernelState };
 import { recoverDispatch, replayGap, type Attachment, type DispatchPhase } from './recovery.js';
 import { transferDocument, type ServerFolder, type ServerWrite } from './remote-document.js';
@@ -538,6 +538,7 @@ export async function readKernelHistory(projectRoot: string): Promise<{
   const resolvedRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
   const state = await readProjectState(resolvedRoot, true);
   if (!state) return { sessions: [], cells: [], checkpoints: [], omitted: 0 };
+  const problem = await upgradeProblem(path.join(resolvedRoot, '.rho/plugins/kernel'), state);
   inheritCellPlaces(state);
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   const cells = Array.isArray(state.cells) ? state.cells : [];
@@ -547,6 +548,7 @@ export async function readKernelHistory(projectRoot: string): Promise<{
   const liveLeaseIds = new Set(leases.filter(l => l.supervisorAlive || l.runnerAlive).map(l => l.sessionId));
   const remoteIds = new Set(await remoteKernelLeaseIds(resolvedRoot));
   const projectedSessions = sessions.map(s => {
+    if (problem) return { ...structuredClone(s), problem };
     if (s.place && remoteIds.has(s.sessionId) && s.state !== 'ended') {
       return { ...structuredClone(s), problem: unverifiedRemote };
     }
@@ -566,6 +568,7 @@ export async function readKernelHistory(projectRoot: string): Promise<{
   });
   const projectedCells = cells.map(c => {
     if (ended(c.state)) return structuredClone(c);
+    if (problem) return { ...structuredClone(c), state: 'unknown' as const, endedAt: c.endedAt ?? now(), problem };
     if (c.state === 'queued') {
       return {
         ...structuredClone(c),
@@ -951,7 +954,15 @@ export class KernelHost {
   private load() { return this.loading ??= this.readRecord(); }
   private async readRecord() {
     const folder = await this.folder();
-    const state: PersistedKernelState = await this.stateFile.read(folder) ?? { sessions: [], cells: [] };
+    const savedState = await this.stateFile.read(folder);
+    const problem = await upgradeProblem(folder, savedState);
+    if (problem) {
+      // No lease or process was acquired. Reads and shutdown stay passive,
+      // and another attempt must recheck the original disk evidence.
+      this.loading = undefined;
+      requireThat(false, 'unavailable', problem);
+    }
+    const state: PersistedKernelState = savedState ?? { sessions: [], cells: [] };
     inheritCellPlaces(state);
     this.programs = state.programs ?? {};
     this.checkpoints = state.checkpoints ?? [];
@@ -3357,7 +3368,7 @@ const viewProps: Record<keyof typeof viewPresentations, Record<string, unknown>>
   'rho.servers': {},
   'rho.object': { language: { enum: ['r', 'python'] }, name: { type: 'string', minLength: 1 }, notebook: notebookPropSchema },
 };
-export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.4', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
+export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.5', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })),
   skills: [{ id: 'kernel.session', version: '1.0', content, digest: digest(content), presentation: { displayName: 'Live session', description: 'Explains how to run code in the project\'s live R and Python sessions.' },
     intent: 'Run code in the live session and read what it printed.', requires: ['kernel.run', 'kernel.read'],

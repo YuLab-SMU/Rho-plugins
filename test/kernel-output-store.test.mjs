@@ -189,3 +189,54 @@ test('a cells-only legacy observation is readable but cannot replace full sessio
     await assert.rejects(readKernelHistory(root), { kind: 'invalid' });
   }
 });
+
+test('an unfinished older writer cannot silently lose an unknown request during upgrade', async t => {
+  const { root, folder, file } = await fixture(t);
+  const host = new KernelHost(root);
+  const before = state('prior');
+  before.sessions = [{ sessionId: 's', language: 'python', state: 'idle', pid: null }];
+  const input = { language: 'python', changeId: 'missing', by: 'operator', code: 'pass' };
+  const text = JSON.stringify(before);
+  await fs.writeFile(file, text);
+  const unsafe = e => e.kind === 'unavailable' && /older Notebook/.test(e.message);
+  await assert.rejects(host.reattach(), unsafe);
+  assert.equal(host.live.size, 0);
+  assert.match((await host.read()).sessions[0].problem, /older Notebook/);
+  await Promise.all(Array.from({ length: 8 }, () => assert.rejects(host.run(input), unsafe)));
+  assert.equal(await fs.readFile(file, 'utf8'), text);
+  before.sessions[0].state = 'ended';
+  before.cells[0].state = 'queued';
+  await fs.writeFile(file, JSON.stringify(before));
+  assert.equal((await cold()).cells[0].state, 'unknown');
+  await assert.rejects(host.reattach(), unsafe);
+  before.cells[0].state = 'done';
+  await fs.writeFile(file, JSON.stringify(before));
+  const pending = path.join(folder, 'state.json.11111111-2222-3333-4444-555555555555.tmp');
+  await fs.writeFile(pending, 'incomplete');
+  await assert.rejects(host.reattach(), unsafe);
+  assert.equal(await fs.readFile(pending, 'utf8'), 'incomplete');
+  await host.close();
+  assert.equal((await cold()).cells[0].cellId, 'prior');
+  await fs.unlink(pending);
+  const clean = new KernelHost(root);
+  await clean.reattach();
+  assert.equal((await clean.read()).cells[0].cellId, 'prior');
+  await clean.close();
+  function cold() { return readKernelHistory(root); }
+});
+
+test('a missing Notebook index with a residual lease cannot be treated as a new project', async t => {
+  const { root, folder, file } = await fixture(t);
+  for (const name of ['leases', 'remote-leases']) {
+    const dir = path.join(folder, name);
+    await fs.mkdir(dir);
+    const lease = path.join(dir, 's-a.json');
+    await fs.writeFile(lease, '{}');
+    const host = new KernelHost(root);
+    await assert.rejects(host.reattach(), { kind: 'unavailable' });
+    assert.equal(host.live.size, 0);
+    await host.close();
+    await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+    await fs.unlink(lease);
+  }
+});

@@ -46,6 +46,33 @@ async function each<T>(items: T[], visit: (item: T) => Promise<void>) {
   }
 }
 
+const unfinished = 'An older Notebook may have sent code without recording its request. Keep the project and its state files. Do not retry missing cells. Check original replies and outputs on a copy before switching versions.';
+const missingIndex = 'Notebook session files remain without a saved index. Restore the matching project backup before running cells.';
+
+async function hasEntry(folder: string, pattern: RegExp) {
+  const dir = await fs.opendir(folder).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (dir) for await (const entry of dir) if (pattern.test(entry.name)) return true;
+  return false;
+}
+
+// 0.5.24/25 saved the first request asynchronously, even after sending code.
+// Their supervisors cannot identify a missing dispatch. The writer which
+// introduced checkpointReceipts also made queue persistence mandatory.
+// A pending replacement can veto takeover but can never supply a request.
+export async function upgradeProblem(folder: string, state: PersistedKernelState | null): Promise<string | null> {
+  if (state?.checkpointReceipts && typeof state.checkpointReceipts === 'object' && !Array.isArray(state.checkpointReceipts)) return null;
+  if (state?.sessions.some(s => s.state !== 'ended') ||
+    state?.cells.some(c => c.state === 'running' || c.state === 'queued')) return unfinished;
+  if (await hasEntry(folder, /^state\.json\.[a-f0-9-]{36}\.tmp$/)) return state ? unfinished : missingIndex;
+  for (const name of ['leases', 'remote-leases']) {
+    if (await hasEntry(await confined(folder, name, true), /\.json$/)) return state ? unfinished : missingIndex;
+  }
+  return null;
+}
+
 export class KernelStateFile {
   private sealed = new WeakMap<CellRecord, Ref>();
   private previous = new Set<string>();
