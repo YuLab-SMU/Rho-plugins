@@ -1811,7 +1811,7 @@ export class KernelHost {
         windowsR: windows && language === 'r', language, ...(notebook ? { notebook } : {}), projectRoot: root,
         ...(this.options.ownerStateDir ? { ownerStateDir: this.options.ownerStateDir } : {}),
         ...(this.options.ephemeralOwnerState ? { ephemeralOwnerState: true } : {}),
-        idleDetachMs: this.limits.idleDetachMs,
+        idleDetachMs: this.limits.idleDetachMs, stopGraceMs: this.limits.stopGraceMs,
       });
       const sup = spawn(process.execPath, [supervisorRunner, cfgFile], { cwd: root, detached: true, windowsHide: true, stdio: 'ignore' });
       sup.unref();
@@ -2025,6 +2025,9 @@ export class KernelHost {
   // soon, so a session here that has ended is not signalled there either. There a Python session
   // is interrupted with Ctrl+C, which wakes it from a wait as SIGINT does; R takes Ctrl+Break.
   private signal(live: Live, name: GroupSignal) {
+    // The Windows supervisor handles stop for the whole tree. A concurrent Ctrl+Break
+    // could end the runner before taskkill enumerates it. Python interrupts still use Ctrl+C.
+    if (process.platform === 'win32' && name === 'SIGTERM' && live.supervised && !live.supervised.socket.destroyed) return;
     const exited = live.processExited || (!live.remoteShim && !!live.child && (live.child.exitCode !== null || live.child.signalCode !== null));
     if (!live.place) { if (live.record.pid && !(exited && process.platform === 'win32')) return signalGroup(live.record.pid, name, { ctrlC: live.record.language === 'python' }); return; }
     if (exited) return;
@@ -3372,7 +3375,7 @@ const viewProps: Record<keyof typeof viewPresentations, Record<string, unknown>>
   'rho.servers': {},
   'rho.object': { language: { enum: ['r', 'python'] }, name: { type: 'string', minLength: 1 }, notebook: notebookPropSchema },
 };
-export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.5', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
+export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.6', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })),
   skills: [{ id: 'kernel.session', version: '1.0', content, digest: digest(content), presentation: { displayName: 'Live session', description: 'Explains how to run code in the project\'s live R and Python sessions.' },
     intent: 'Run code in the live session and read what it printed.', requires: ['kernel.run', 'kernel.read'],

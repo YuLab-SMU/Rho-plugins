@@ -2,7 +2,7 @@
 // runner's standard streams and answers on a local socket authenticated by a random token, buffers
 // recent events while Rho is away, and ends the runner when told to, when its lease file, project
 // folder or ephemeral owner state is removed while detached, or after idleDetachMs without a client.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -17,7 +17,7 @@ const {
   sessionId, token, socketPath, leaseFile, program, args, cwd, env,
   windowsR, language = null, notebook = null, projectRoot = cwd,
   ownerStateDir = null, ephemeralOwnerState = false,
-  maxBufferBytes = 2 * 1024 * 1024, idleDetachMs = 24 * 3600 * 1000,
+  maxBufferBytes = 2 * 1024 * 1024, idleDetachMs = 24 * 3600 * 1000, stopGraceMs = 3000,
 } = config;
 const tokenBuf = Buffer.from(String(token), 'utf8');
 const ownGroup = process.platform === 'win32' ? { windowsHide: true } : { detached: true };
@@ -91,11 +91,24 @@ function terminateChild() {
     cleanupAndExit();
     return;
   }
-  try { child.stdin.end(); } catch {}
-  try {
-    if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGTERM');
-    else child.kill();
-  } catch {}
+  let treeStopped = false;
+  // Windows needs a live root to find descendants. Finish taskkill in this one-runner
+  // supervisor before an endStdin message or a disconnect can end the runner first.
+  if (process.platform === 'win32' && child.pid && child.exitCode === null && child.signalCode === null) {
+    const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+    const result = spawnSync(taskkill, ['/T', '/F', '/PID', String(child.pid)], {
+      windowsHide: true, stdio: 'ignore', timeout: Math.max(1, stopGraceMs),
+    });
+    treeStopped = result.status === 0;
+  }
+  // Keep the direct stop as a fallback when the system tool is unavailable or times out.
+  if (!treeStopped) {
+    try { child.stdin.end(); } catch {}
+    try {
+      if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGTERM');
+      else child.kill();
+    } catch {}
+  }
   setTimeout(() => {
     try {
       if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL');

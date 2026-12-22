@@ -1127,6 +1127,37 @@ test('checkpoints save serializable R and Python values per notebook, record ski
   assert.equal(text(pyClean.cell), 'False\n');
 });
 
+for (const action of ['stop', 'close']) {
+  test(`Windows supervised ${action} ends the runner and its subprocess`, { skip: process.platform !== 'win32' }, async t => {
+    const root = await project(), host = new KernelHost(root, { keepSessions: true });
+    let closed = false;
+    t.after(async () => {
+      if (!closed) await host.close({ detach: false, save: false });
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+    });
+    const { cell, session } = await host.run({
+      language: 'python', by: 'browser:local', changeId: 'subprocess', waitMs: 15000,
+      code: 'import subprocess, sys\nchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nprint(child.pid)',
+    });
+    assert.equal(cell.state, 'done');
+    const pids = [session.pid, Number(text(cell))];
+    for (const pid of pids) {
+      assert.ok(Number.isSafeInteger(pid) && pid > 0);
+      process.kill(pid, 0);
+    }
+    if (action === 'stop') await host.stop(session.sessionId, 'browser:local', { save: false });
+    else { await host.close({ detach: false, save: false }); closed = true; }
+    const deadline = Date.now() + 5000;
+    for (const pid of pids) {
+      for (;;) {
+        try { process.kill(pid, 0); } catch (e) { if (e.code === 'ESRCH') break; throw e; }
+        assert.ok(Date.now() < deadline, `process ${pid} survived ${action}`);
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+    }
+  });
+}
+
 test('with keepSessions, local supervised sessions survive host close and reattach with values and running cells intact', async () => {
   const root = await project();
   const first = new KernelHost(root, { rscript, keepSessions: true });

@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.28 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.29 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -158,7 +158,11 @@ period); the running cell ends with an error and waiting cells are not run.
 On Windows a session on this machine runs `Rscript` or `python` on a console of its own
 without a window. Windows has no signals: interrupt raises Ctrl+Break on that console for R
 and Ctrl+C for Python, whose runner turns its Ctrl+C handling back on so that a wait ends at
-once; Stop raises Ctrl+Break and then ends the process tree. R there cannot open descriptor 3,
+once. When Stop or shutdown ends a supervised session, the supervisor calls the
+system `taskkill /T /F` while the runner still identifies its process tree. If the
+tool fails or exceeds `stopGraceMs` (3 seconds by default), the supervisor tries
+to end the runner directly. Descendants may then survive. Detaching keeps the
+session alive. Direct sessions still use Ctrl+Break on Stop. R cannot open descriptor 3,
 so its answers come on a named pipe the host serves and names in `RHO_KERNEL_ANSWERS`. R and
 Python end printed lines with `\r\n` there; a cell keeps them as `\n`, as elsewhere.
 
