@@ -128,6 +128,23 @@ test('lost, altered, misplaced or oversized pages block reopening and never beco
   }
 });
 
+test('a missing output page refuses execution without breaking shutdown or replacing the index', async t => {
+  const { root, file, dir, read, store, folder } = await fixture(t);
+  const original = state('A');
+  await store.save(folder, original, 1);
+  const index = await fs.readFile(file, 'utf8');
+  const page = path.join(dir, (await fs.readdir(dir))[0]);
+  const bytes = await fs.readFile(page);
+  await fs.unlink(page);
+  const host = new KernelHost(root);
+  await assert.rejects(host.run({ language: 'python', by: 'me', changeId: 'refused', code: '1' }), /missing or damaged/);
+  assert.equal(host.live.size, 0);
+  await host.close();
+  assert.equal(await fs.readFile(file, 'utf8'), index);
+  await fs.writeFile(page, bytes);
+  assert.deepEqual(await read(), original);
+});
+
 test('a cold read interrupted by eviction retries the new complete index', async t => {
   const { folder, dir, read, store } = await fixture(t);
   await store.save(folder, state('A', 'B'), 2);

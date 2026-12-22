@@ -416,6 +416,37 @@ test('requests that arrive together queue one cell per identity and lose none', 
   await host.close();
 });
 
+test('detaching after the Python start notice keeps the running cell interruptible', async t => {
+  const root = await project(), options = { keepSessions: true };
+  const first = new KernelHost(root, options), second = new KernelHost(root, options);
+  let owner = first;
+  t.after(async () => {
+    await owner.close({ detach: false });
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const run = (host, changeId, code, waitMs = 10000) =>
+    host.run({ language: 'python', changeId, code, by: 'browser:local', waitMs });
+  const warm = await run(first, 'warm', 'import time\nkept = 41');
+  const { cell } = await run(first, 'long', 'print("started", flush=True)\ntime.sleep(60)', 0);
+  // Detach before the periodic output save. The next host will not see the start notice again.
+  for (const end = Date.now() + 10000; ; ) {
+    const [current] = (await first.read(1, cell.cellId)).cells;
+    if (text(current).includes('started')) break;
+    assert.ok(Date.now() < end, 'the long cell started');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  await first.close();
+  owner = second;
+  await second.reattach();
+  await second.interrupt(cell.cellId, 'browser:local');
+  await second.interrupt(cell.cellId, 'browser:local');
+  assert.equal((await settled(second, cell.cellId, 10000)).state, 'interrupted');
+  const next = await run(second, 'next', 'kept + 2');
+  assert.equal(next.session.sessionId, warm.session.sessionId);
+  assert.equal(next.session.pid, warm.session.pid);
+  assert.equal(text(next.cell), '43\n');
+});
+
 test('an interrupt after dispatch waits for Python to enter that cell and leaves the next cell alone', async t => {
   const root = await project(), host = new KernelHost(root, { rscript });
   t.after(async () => { await host.close(); await fs.rm(root, { recursive: true, force: true }); });

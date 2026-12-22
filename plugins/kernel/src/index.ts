@@ -951,17 +951,19 @@ export class KernelHost {
     if (receipt?.session) return structuredClone(receipt.session);
     return fallbackSessionRecord(cell);
   }
-  private load() { return this.loading ??= this.readRecord(); }
+  private load() {
+    return this.loading ??= this.readRecord().catch(error => {
+      // Before accepting the index we own no session. Shutdown must stay passive,
+      // and a later attempt must check the original files again.
+      if (this.sessions === null) this.loading = undefined;
+      throw error;
+    });
+  }
   private async readRecord() {
     const folder = await this.folder();
     const savedState = await this.stateFile.read(folder);
     const problem = await upgradeProblem(folder, savedState);
-    if (problem) {
-      // No lease or process was acquired. Reads and shutdown stay passive,
-      // and another attempt must recheck the original disk evidence.
-      this.loading = undefined;
-      requireThat(false, 'unavailable', problem);
-    }
+    if (problem) requireThat(false, 'unavailable', problem);
     const state: PersistedKernelState = savedState ?? { sessions: [], cells: [] };
     inheritCellPlaces(state);
     this.programs = state.programs ?? {};
@@ -3348,10 +3350,12 @@ export class KernelHost {
       live.resolveReady();
       live.settle();
     }
-    this.live.clear();
     await Promise.all(exits);
     clearTimeout(this.saveTimer); this.saveTimer = undefined;
-    await this.save();
+    // The final snapshot needs each detached session's interrupt phase together
+    // with its processed frame position. A consumed start notice will not replay.
+    try { await this.save(); }
+    finally { this.live.clear(); }
   }
 }
 
