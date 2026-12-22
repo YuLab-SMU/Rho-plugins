@@ -487,8 +487,10 @@ test('interrupt stops the running cell and keeps the session; stop ends it and w
   const long = await host.run({ language: 'python', code: 'import time\nwhile True: time.sleep(0.05)', changeId: 'b', by: 'agent:a' });
   await new Promise(r => setTimeout(r, 300));
   const waiting = await host.run({ language: 'python', code: 'kept = 0', changeId: 'b2', by: 'agent:a' });
-  await host.interrupt(long.cell.cellId, 'browser:local');
+  // Once the running cell is interrupted, the next one may already have run.
+  assert.equal(waiting.cell.state, 'queued');
   await host.interrupt(waiting.cell.cellId, 'browser:local');
+  await host.interrupt(long.cell.cellId, 'browser:local');
   const stopped = await settled(host, long.cell.cellId);
   assert.equal((await settled(host, waiting.cell.cellId)).state, 'not-run', 'a waiting cell that is interrupted does not run');
   await host.interrupt(long.cell.cellId, 'browser:local');
@@ -1129,10 +1131,19 @@ test('with keepSessions, local supervised sessions survive host close and reatta
   const root = await project();
   const first = new KernelHost(root, { rscript, keepSessions: true });
   const r1 = await first.run({ language: 'r', code: 'kept_r <- 123', changeId: 'k-r1', by: 'browser:local', waitMs: 30000 });
-  const pyFlight = await first.run({ language: 'python', code: 'import time\nkept_py = 77\ntime.sleep(0.8)\nprint("finished-detached", kept_py)', changeId: 'k-py1', by: 'agent:a' });
+  const pyFlight = await first.run({ language: 'python', code: 'import time\nkept_py = 77\nprint("started", flush=True)\ntime.sleep(0.8)\nprint("finished-detached", kept_py)', changeId: 'k-py1', by: 'agent:a' });
   const rPid = r1.session.pid;
   assert.ok(rPid > 0);
-  await new Promise(r => setTimeout(r, 150));
+  // Python can still be starting after 150 ms. Only a dispatched cell can finish detached.
+  for (const end = Date.now() + 15000; ; ) {
+    const [cell] = (await first.read(1, pyFlight.cell.cellId)).cells;
+    if (text(cell).includes('started')) {
+      assert.equal(cell.state, 'running');
+      break;
+    }
+    assert.ok(Date.now() < end, 'Python did not enter the cell');
+    await new Promise(r => setTimeout(r, 20));
+  }
   await first.close();
 
   const second = new KernelHost(root, { rscript, keepSessions: true });
