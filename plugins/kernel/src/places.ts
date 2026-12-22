@@ -9,8 +9,8 @@ export { destinationPattern, folderPattern, placeIdPattern, serverPattern } from
 // holds its login, its host keys and its shared connection (servers.ts). Another is reached with
 // ssh as the person's own ssh setup reaches it (their config, keys and agent), in batch mode, so
 // it never asks for a password or a new host key. When either cannot log in it says why, and
-// that is what is shown. Connections to one server are shared, so listing its files or
-// interrupting a cell does not log in again. Login banners are not answers. For Slurm places
+// that is what is shown. Hoploom shares connections. Direct ssh also shares them on Unix.
+// Windows ssh opens a connection for each request. Login banners are not answers. For Slurm places
 // the login host relays the session and the compute node runs the environment setup.
 export interface SlurmRequest { partition: string; cpus: number; memoryMiB: number; minutes: number }
 export interface Place { slurm?: SlurmRequest; placeId: string; label: string; via: 'ssh' | 'hoploom' | 'serverctl'; destination: string; folder: string; setup: string; by: string; at: string; check: PlaceCheck | null }
@@ -78,8 +78,12 @@ export class Ssh implements Transport {
   // ssh hands the command to the account's shell there as one line.
   async args(place: Pick<Place, 'destination'>, command: Remote) {
     const o = this.options;
+    // Windows OpenSSH has no Unix control socket. Keep batch mode and the
+    // connection limits, and let each request open its own connection.
+    const sharing = process.platform === 'win32' ? [] :
+      ['-o', 'ControlMaster=auto', '-o', `ControlPath=${await this.control()}/%C`, '-o', 'ControlPersist=60'];
     return ['-T', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${o.connectTimeoutS}`, '-o', `ServerAliveInterval=${o.aliveIntervalS}`, '-o', `ServerAliveCountMax=${o.aliveCountMax}`,
-      '-o', 'ControlMaster=auto', '-o', `ControlPath=${await this.control()}/%C`, '-o', 'ControlPersist=60', '--', place.destination, command.map(w => /^[A-Za-z0-9_.\/-]+$/.test(w) ? w : quote(w)).join(' ')];
+      ...sharing, '--', place.destination, command.map(w => /^[A-Za-z0-9_.\/-]+$/.test(w) ? w : quote(w)).join(' ')];
   }
   async spawn(place: Pick<Place, 'destination'>, command: Remote, cwd: string): Promise<ChildProcess> {
     return spawn(this.program, await this.args(place, command), { cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });

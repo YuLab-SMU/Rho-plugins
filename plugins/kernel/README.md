@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.29 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.30 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -202,8 +202,11 @@ live yet, and a cell naming another place than the live session's is refused, si
 its values stay where they are. ssh runs as the person's own setup has it (their
 config, keys and agent) in batch mode, so it never asks for a password or accepts a
 new host key; when it or Hoploom cannot log in, what it said is the session's
-problem. One connection per server is shared (`ControlMaster`, sockets in
-`/tmp/rho-ssh-<uid>`, or Hoploom's own with `--reuse 60`).
+problem. On macOS and Linux, direct SSH shares a connection per server using
+`ControlMaster` and sockets in `/tmp/rho-ssh-<uid>`. On Windows, each direct
+SSH request opens a separate connection, including a listing or an interrupt.
+Batch mode, connection timeouts and keepalives still apply. Hoploom manages
+its own connection reuse with `--reuse 60`.
 The session runs in a login shell (`bash -lc`), so module systems and conda set up R
 and Python as the person's terminal there has them, and what that shell prints on the
 way in is not taken as an answer. A login whose character set is not UTF-8 (no locale,
@@ -213,7 +216,7 @@ kept in `~/.cache/rho/kernel/` under its digest; nothing else is installed. Its 
 come on ssh's standard output and what the code prints on its standard error, so a
 server session's printed standard output and error are one stream. Plots are drawn in
 the session's temporary folder there and sent with their answers. Interrupt and stop
-signal the session's process group on the server through the shared connection. Without supervision, when
+signal the session's process group on the server through the selected transport. Without supervision, when
 the connection is lost (ssh ends with 255), the session ends as `disconnected`: the
 running cell is `unknown` and its process on the server was not seen to end; nothing
 is run again. Through Hoploom, a session lasts at most Hoploom's limit for one
