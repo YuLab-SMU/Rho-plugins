@@ -468,6 +468,61 @@ test('an interrupt after dispatch waits for Python to enter that cell and leaves
   assert.equal(text(next.cell), '42\n');
 });
 
+test('Windows Rscript selection leaves other launchers and linked folders alone', { skip: process.platform !== 'win32' }, async t => {
+  const { windowsRscript } = await import('../plugins/kernel/dist/windows-rscript.js');
+  const root = await project(), bin = path.join(root, 'bin'), elsewhere = path.join(root, 'elsewhere');
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  await fs.mkdir(bin);
+  await fs.mkdir(elsewhere);
+  const launcher = path.join(bin, 'Rscript.exe'), arch = path.join(bin, 'x64');
+  await fs.writeFile(launcher, '');
+  assert.equal(await windowsRscript(launcher), launcher);
+  for (const name of ['Rscript.exe', 'R.dll']) await fs.writeFile(path.join(elsewhere, name), '');
+  await fs.symlink(elsewhere, arch, 'junction');
+  assert.equal(await windowsRscript(launcher), launcher);
+  await fs.unlink(arch);
+  await fs.mkdir(arch);
+  await fs.writeFile(path.join(arch, 'Rscript.exe'), '');
+  assert.equal(await windowsRscript(launcher), launcher);
+  await fs.writeFile(path.join(arch, 'R.dll'), '');
+  assert.equal(await windowsRscript(launcher), path.join(arch, 'Rscript.exe'));
+  const other = path.join(bin, 'custom.exe');
+  await fs.writeFile(other, '');
+  assert.equal(await windowsRscript(other), other);
+});
+
+for (const keepSessions of [false, true]) {
+  test('Windows Rscript launcher keeps the same ' + (keepSessions ? 'supervised' : 'direct') + ' R session after interrupt',
+    { skip: process.platform !== 'win32' }, async t => {
+      // Exercise the bin launcher even if PATH normally finds bin/x64 first.
+      const probe = spawnSync(rscript, ['--vanilla', '-e', 'cat(file.path(R.home(), "bin", "Rscript.exe"))'],
+        { encoding: 'utf8', windowsHide: true });
+      assert.equal(probe.status, 0, probe.stderr);
+      const root = await project(), host = new KernelHost(root, { rscript: probe.stdout.trim(), keepSessions });
+      t.after(async () => {
+        await host.close({ detach: false });
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+      });
+      const run = (code, changeId, waitMs = 30000) => host.run({ language: 'r', code, changeId, by: 'browser:local', waitMs });
+      const first = await run('kept <- 41', 'init');
+      assert.equal(first.cell.state, 'done');
+      const slow = await run('writeLines("yes", "started")\nSys.sleep(30)', 'slow', 0);
+      const until = Date.now() + 20000;
+      while (!await fs.access(path.join(root, 'started')).then(() => true, () => false)) {
+        assert.ok(Date.now() < until, 'R did not enter the cell');
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.equal((await host.inspect({ language: 'r', name: 'kept' })).state, 'busy');
+      await host.interrupt(slow.cell.cellId, 'browser:local');
+      assert.equal((await settled(host, slow.cell.cellId)).state, 'interrupted');
+      const next = await run('kept + 1', 'next');
+      assert.equal(next.session.sessionId, first.session.sessionId);
+      assert.equal(next.session.pid, first.session.pid);
+      assert.equal(next.cell.state, 'done');
+      assert.equal(text(next.cell).trim(), '[1] 42');
+    });
+}
+
 test('interrupt stops the running cell and keeps the session; stop ends it and what waited is not run', async t => {
   const root = await project();
   const host = new KernelHost(root, { rscript });

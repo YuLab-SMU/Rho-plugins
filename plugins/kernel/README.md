@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.30 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.31 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -156,7 +156,13 @@ its values remain. Stop ends the session (`SIGTERM`, then `SIGKILL` after a grac
 period); the running cell ends with an error and waiting cells are not run.
 
 On Windows a session on this machine runs `Rscript` or `python` on a console of its own
-without a window. Windows has no signals: interrupt raises Ctrl+Break on that console for R
+without a window. The standard Windows x64 R launcher in `bin/Rscript.exe`
+can exit on Ctrl+Break even when R handles the interrupt. For this layout the
+kernel starts `bin/x64/Rscript.exe` in the same installation directly. This
+keeps the session and its variables available to the next cell. A program
+named by the project still runs by the name supplied. Other layouts and
+linked x64 folders keep the configured launcher.
+Interrupt raises Ctrl+Break on that console for R
 and Ctrl+C for Python, whose runner turns its Ctrl+C handling back on so that a wait ends at
 once. When Stop or shutdown ends a supervised session, the supervisor calls the
 system `taskkill /T /F` while the runner still identifies its process tree. If the

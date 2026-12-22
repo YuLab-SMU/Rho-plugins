@@ -33,14 +33,17 @@ if (require.main === module) {
   const isR = program === 'Rscript';
   const pipe = '\\\\.\\pipe\\rho-test-' + require('node:crypto').randomUUID();
   let server;
-  const start = () => {
+  const start = async () => {
+    let executable = process.env.RHO_PYTHON || 'python';
     if (isR) {
       // The login starts in C. Native Windows R needs the system locale
       // in place of the POSIX locale selected for the remote interpreter.
       for (const key of ['LANG', 'LC_CTYPE', 'LC_ALL']) delete env[key];
+      const { windowsRscript } = await import('../../plugins/kernel/dist/windows-rscript.js');
+      executable = await windowsRscript('Rscript');
       env.RHO_KERNEL_ANSWERS = pipe;
     }
-    const child = spawn(isR ? 'Rscript' : process.env.RHO_PYTHON || 'python', [script, folder],
+    const child = spawn(executable, [script, folder],
       { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
     process.stdin.pipe(child.stdin);
     child.stdin.on('error', () => {});
