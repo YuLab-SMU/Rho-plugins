@@ -156,12 +156,22 @@ its values remain. Stop ends the session (`SIGTERM`, then `SIGKILL` after a grac
 period); the running cell ends with an error and waiting cells are not run.
 
 On Windows a session on this machine runs `Rscript` or `python` on a console of its own
-without a window. Windows has no signals: interrupt raises Ctrl+Break on that console for R
+without a window. The standard Windows x64 R launcher in `bin/Rscript.exe`
+can exit on Ctrl+Break even when R handles the interrupt. For this layout the
+kernel starts `bin/x64/Rscript.exe` in the same installation directly. This
+keeps the session and its variables available to the next cell. A program
+named by the project still runs by the name supplied. Other layouts and
+linked x64 folders keep the configured launcher.
+Interrupt raises Ctrl+Break on that console for R
 and Ctrl+C for Python, whose runner turns its Ctrl+C handling back on so that a wait ends at
 once. If Windows cannot find PowerShell, the host can send Python's Ctrl+C
 through its configured Python in isolated mode. A failed or timed-out helper
-never triggers a second signal. Stop raises Ctrl+Break and then ends the process
-tree. R there cannot open descriptor 3,
+never triggers a second signal.
+When Stop or shutdown ends a supervised session, the supervisor calls the
+system `taskkill /T /F` while the runner still identifies its process tree. If the
+tool fails or exceeds `stopGraceMs` (3 seconds by default), the supervisor tries
+to end the runner directly. Descendants may then survive. Detaching keeps the
+session alive. Direct sessions still use Ctrl+Break on Stop. R cannot open descriptor 3,
 so its answers come on a named pipe the host serves and names in `RHO_KERNEL_ANSWERS`. R and
 Python end printed lines with `\r\n` there; a cell keeps them as `\n`, as elsewhere.
 
@@ -201,8 +211,11 @@ live yet, and a cell naming another place than the live session's is refused, si
 its values stay where they are. ssh runs as the person's own setup has it (their
 config, keys and agent) in batch mode, so it never asks for a password or accepts a
 new host key; when it or Hoploom cannot log in, what it said is the session's
-problem. One connection per server is shared (`ControlMaster`, sockets in
-`/tmp/rho-ssh-<uid>`, or Hoploom's own with `--reuse 60`).
+problem. On macOS and Linux, direct SSH shares a connection per server using
+`ControlMaster` and sockets in `/tmp/rho-ssh-<uid>`. On Windows, each direct
+SSH request opens a separate connection, including a listing or an interrupt.
+Batch mode, connection timeouts and keepalives still apply. Hoploom manages
+its own connection reuse with `--reuse 60`.
 The session runs in a login shell (`bash -lc`), so module systems and conda set up R
 and Python as the person's terminal there has them, and what that shell prints on the
 way in is not taken as an answer. A login whose character set is not UTF-8 (no locale,
@@ -212,7 +225,7 @@ kept in `~/.cache/rho/kernel/` under its digest; nothing else is installed. Its 
 come on ssh's standard output and what the code prints on its standard error, so a
 server session's printed standard output and error are one stream. Plots are drawn in
 the session's temporary folder there and sent with their answers. Interrupt and stop
-signal the session's process group on the server through the shared connection. Without supervision, when
+signal the session's process group on the server through the selected transport. Without supervision, when
 the connection is lost (ssh ends with 255), the session ends as `disconnected`: the
 running cell is `unknown` and its process on the server was not seen to end; nothing
 is run again. Through Hoploom, a session lasts at most Hoploom's limit for one

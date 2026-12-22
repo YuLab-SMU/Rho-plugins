@@ -12,6 +12,8 @@ import { ConsoleRunner, consoleLimits, readConsoleCommandsCold, readTerminalComm
 // test of its own runs the default cmd.exe. There pwd -W names the folder as Windows does.
 const windows = process.platform === 'win32';
 const sh = windows ? path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'usr', 'bin', 'sh.exe') : '/bin/sh', pwd = windows ? 'pwd -W' : 'pwd';
+// Git's non-login sh inherits PowerShell's PATH, which may omit /usr/bin.
+const waitCommand = windows ? '/usr/bin/sleep 5' : 'sleep 5';
 const exited = pid => { try { process.kill(pid, 0); return false; } catch { return true; } };
 // Ends what a command left running: its process group on Unix, its process tree on Windows.
 const kill = pid => { if (windows) spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' }); else process.kill(-pid, 'SIGKILL'); };
@@ -78,13 +80,25 @@ test('the same change identity never runs a command twice; a different command u
 test('stop reaches the processes a command started', async () => {
   const root = await project();
   const runner = new ConsoleRunner(root, { shell: sh });
-  const record = await runner.run({ command: windows ? 'sleep 30 & cat /proc/$!/winpid > child.pid; sleep 30; wait' : 'sleep 30 & sleep 30; wait', changeId: 'long', by: 'browser:local' });
-  await new Promise(r => setTimeout(r, 100));
+  const record = await runner.run({ command: windows ? '/usr/bin/sleep 30 & /usr/bin/cat /proc/$!/winpid > child.pid; /usr/bin/sleep 30; wait' : 'sleep 30 & sleep 30; wait', changeId: 'long', by: 'browser:local' });
+  let childPid;
+  if (windows) {
+    for (const end = Date.now() + 5000; ; ) {
+      childPid = Number(await fs.readFile(path.join(root, 'child.pid'), 'utf8').catch(e => {
+        if (e.code !== 'ENOENT') throw e;
+        return '';
+      }));
+      if (Number.isSafeInteger(childPid) && childPid > 0) break;
+      assert.ok(Date.now() < end, 'Git sh did not report its child PID');
+      await new Promise(r => setTimeout(r, 25));
+    }
+    assert.equal(exited(childPid), false);
+  } else await new Promise(r => setTimeout(r, 100));
   const stopping = await runner.stop(record.commandId, 'browser:local');
   assert.equal(stopping.stop.by, 'browser:local');
   const done = await ended(runner, record.commandId);
   assert.equal(done.state, 'stopped');
-  if (windows) assert.ok(exited(Number(await fs.readFile(path.join(root, 'child.pid'), 'utf8'))), "the command's own child has ended");
+  if (windows) assert.ok(exited(childPid), "the command's own child has ended");
   else assert.throws(() => process.kill(-record.pid, 0));
   await runner.close();
 });
@@ -112,7 +126,7 @@ test('output past the kept size is counted, not silently dropped, and pages end 
 test('too many running commands are refused with the named limit', async () => {
   const root = await project();
   const runner = new ConsoleRunner(root, { shell: sh, limits: { maxRunning: 1 } });
-  const first = await runner.run({ command: 'sleep 5', changeId: 'a', by: 'browser:local' });
+  const first = await runner.run({ command: waitCommand, changeId: 'a', by: 'browser:local' });
   await assert.rejects(runner.run({ command: 'echo b', changeId: 'b', by: 'browser:local' }), e => e.kind === 'limit' && e.details?.limit === 'maxRunning');
   await runner.stop(first.commandId, 'browser:local');
   await ended(runner, first.commandId);
@@ -122,8 +136,8 @@ test('too many running commands are refused with the named limit', async () => {
 test('after a restart a command still running is continuing and a vanished one is unknown', async () => {
   const root = await project();
   const runner = new ConsoleRunner(root, { shell: sh });
-  const alive = await runner.run({ command: 'sleep 5', changeId: 'alive', by: 'browser:local' });
-  const gone = await runner.run({ command: 'sleep 5', changeId: 'gone', by: 'browser:local' });
+  const alive = await runner.run({ command: waitCommand, changeId: 'alive', by: 'browser:local' });
+  const gone = await runner.run({ command: waitCommand, changeId: 'gone', by: 'browser:local' });
   await runner.close();
   kill(gone.pid);
   await new Promise(r => setTimeout(r, 100));
@@ -132,7 +146,7 @@ test('after a restart a command still running is continuing and a vanished one i
   assert.equal(records.find(r => r.commandId === alive.commandId).state, 'continuing');
   assert.equal(records.find(r => r.commandId === gone.commandId).state, 'unknown');
   // A restarted console does not run a known command again under its identity.
-  assert.equal((await next.run({ command: 'sleep 5', changeId: 'alive', by: 'browser:local' })).commandId, alive.commandId);
+  assert.equal((await next.run({ command: waitCommand, changeId: 'alive', by: 'browser:local' })).commandId, alive.commandId);
   kill(alive.pid);
   await next.close();
 });
@@ -353,7 +367,8 @@ test('on Windows terminal limits: how many are open, the scrollback kept, and on
   // start is told how much is gone.
   await showing(host, id, />$/m);
   host.write(id, 'type n.txt\r');
-  await showing(host, id, /^29999\n30000\n[\s\S]*>$/m);
+  // ConPTY can pad the prompt to the last column after scrolling.
+  await showing(host, id, /^29999\n30000\n[\s\S]*> *$/m);
   const read = await host.read(id, 0);
   assert.ok(read.dropped > 30000, 'older output is counted, not returned');
   assert.equal(read.offset, read.terminal.kept);

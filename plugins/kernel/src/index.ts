@@ -5,6 +5,7 @@ import { transferDocument, type ServerFolder, type ServerWrite } from './remote-
 import { slurmTiming } from './slurm-time.js';
 import { sampleResources } from './session-resources.js';
 import { FileConnection } from './file-connection.js';
+import { windowsRscript } from './windows-rscript.js';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
@@ -1822,7 +1823,9 @@ export class KernelHost {
     if (named) this.programs[language] = path.relative(await fs.realpath(this.root), named);
     else if (!kept && this.programs[language]) delete this.programs[language];
     const selected = named ?? kept;
-    const program = place ? 'ssh' : selected ?? (language === 'r' ? this.options.rscript ?? 'Rscript' : this.options.python ?? (windows ? 'python' : 'python3'));
+    const program = place ? 'ssh' : selected ?? (language === 'r'
+      ? await windowsRscript(this.options.rscript ?? 'Rscript')
+      : this.options.python ?? (windows ? 'python' : 'python3'));
     const root = await fs.realpath(this.root);
     let settle = () => {}, resolveReady = () => {};
     const ended = new Promise<void>(resolve => { settle = resolve; });
@@ -1841,7 +1844,7 @@ export class KernelHost {
         windowsR: windows && language === 'r', language, ...(notebook ? { notebook } : {}), projectRoot: root,
         ...(this.options.ownerStateDir ? { ownerStateDir: this.options.ownerStateDir } : {}),
         ...(this.options.ephemeralOwnerState ? { ephemeralOwnerState: true } : {}),
-        idleDetachMs: this.limits.idleDetachMs,
+        idleDetachMs: this.limits.idleDetachMs, stopGraceMs: this.limits.stopGraceMs,
       });
       const sup = spawn(process.execPath, [supervisorRunner, cfgFile], { cwd: root, detached: true, windowsHide: true, stdio: 'ignore' });
       sup.unref();
@@ -2055,6 +2058,9 @@ export class KernelHost {
   // soon, so a session here that has ended is not signalled there either. There a Python session
   // is interrupted with Ctrl+C, which wakes it from a wait as SIGINT does; R takes Ctrl+Break.
   private signal(live: Live, name: GroupSignal) {
+    // The Windows supervisor handles stop for the whole tree. A concurrent Ctrl+Break
+    // could end the runner before taskkill enumerates it. Python interrupts still use Ctrl+C.
+    if (process.platform === 'win32' && name === 'SIGTERM' && live.supervised && !live.supervised.socket.destroyed) return;
     const exited = live.processExited || (!live.remoteShim && !!live.child && (live.child.exitCode !== null || live.child.signalCode !== null));
     if (!live.place) {
       if (!live.record.pid || (exited && process.platform === 'win32')) return;
@@ -3388,10 +3394,12 @@ export class KernelHost {
       live.resolveReady();
       live.settle();
     }
-    this.live.clear();
     await Promise.all(exits);
     clearTimeout(this.saveTimer); this.saveTimer = undefined;
-    await this.save();
+    // The final snapshot needs each detached session's interrupt phase together
+    // with its processed frame position. A consumed start notice will not replay.
+    try { await this.save(); }
+    finally { this.live.clear(); }
   }
 }
 
@@ -3408,7 +3416,7 @@ const viewProps: Record<keyof typeof viewPresentations, Record<string, unknown>>
   'rho.servers': {},
   'rho.object': { language: { enum: ['r', 'python'] }, name: { type: 'string', minLength: 1 }, notebook: notebookPropSchema },
 };
-export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.5', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
+export const plugin = { entryVersion: '1.0' as const, id: 'kernel', package: '@rho-workspace/plugin-kernel', version: '0.5.8', requires: [] as string[], capabilities: ['kernel'], presentation, timeline: 'kernel.events',
   operations: Object.entries(operationContracts).map(([method, contract]) => ({ method, presentation: operationPresentation[method as keyof typeof operationPresentation], version: '2.0' as const, ...structuredClone(contract), requires: [...contract.requires] })),
   skills: [{ id: 'kernel.session', version: '1.0', content, digest: digest(content), presentation: { displayName: 'Live session', description: 'Explains how to run code in the project\'s live R and Python sessions.' },
     intent: 'Run code in the live session and read what it printed.', requires: ['kernel.run', 'kernel.read'],
