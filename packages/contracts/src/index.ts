@@ -51,3 +51,5 @@ export interface PluginDescriptor {
 }
 export { parseSkillFile } from './skill-file.js';
 export type { SkillFile } from './skill-file.js';
+
+export type { RecordKey, RecordChange, StoredRecord, StoreCommit, StoreResult, ProjectRecords } from './records.js';

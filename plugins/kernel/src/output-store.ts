@@ -1,6 +1,8 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicBytes, confined, digest, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
+import type { ProjectRecords } from '@rho-workspace/plugin-contracts';
+import { KernelRecordIndex } from './record-index.js';
 import { HistoryTransaction } from './history-transaction.js';
 import type { CellRecord, Output, PersistedKernelState } from './index.js';
 
@@ -82,6 +84,10 @@ export async function upgradeProblem(folder: string, state: PersistedKernelState
 
 export class KernelStateFile {
   private transaction = new HistoryTransaction();
+  private index?: KernelRecordIndex;
+  constructor(records?: ProjectRecords) {
+    if (records) this.index = new KernelRecordIndex(records);
+  }
   private sealed = new WeakMap<CellRecord, Ref>();
   private previous = new Set<string>();
   private sweep = true;
@@ -90,7 +96,13 @@ export class KernelStateFile {
   async read(folder: string, retry = true, observation = false): Promise<PersistedKernelState | null> {
     const file = await confined(folder, 'state.json', true);
     let raw: string;
-    try { raw = await fs.readFile(file, 'utf8'); }
+    try {
+      if (this.index) {
+        const value = this.index.read();
+        if (!value) return null;
+        raw = JSON.stringify(value);
+      } else raw = await fs.readFile(file, 'utf8');
+    }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !retry) throw error;
       const problem = await upgradeProblem(folder, null);
@@ -99,7 +111,7 @@ export class KernelStateFile {
     }
     const { notebookGeneration, ...parsed } = JSON.parse(raw);
     let state: Index = parsed;
-    try { await this.transaction.observe(folder, raw, notebookGeneration); }
+    try { if (!this.index) await this.transaction.observe(folder, raw, notebookGeneration); }
     catch (error) {
       // The journal may already be one generation ahead of this cold read.
       if (retry) return this.read(folder, false, observation);
@@ -218,12 +230,16 @@ export class KernelStateFile {
         }
       });
     };
-    await this.transaction.commit(folder, snapshot, counts, historyEvents, keep.size ? verifyPages : undefined);
+    if (this.index) {
+      if (keep.size) await verifyPages();
+      await this.index.save(JSON.parse(snapshot));
+    } else await this.transaction.commit(folder, snapshot, counts, historyEvents, keep.size ? verifyPages : undefined);
     for (const key of this.signatures.keys()) if (!keep.has(key)) this.signatures.delete(key);
     for (const [cell, ref] of bindings) this.sealed.set(cell, ref);
     if ([...this.previous].some(key => !keep.has(key))) this.sweep = true;
     this.previous = keep;
-    if (this.sweep) {
+    if (this.sweep && !this.index) {
+      // A retained migration backup may still reference earlier output pages.
       // Only published references decide retention. A crash before the
       // index replacement leaves unreferenced bytes until a successful save.
       try {
@@ -252,12 +268,12 @@ export function exportInlineKernelState(projectRoot: string) {
   return readProjectState(projectRoot, false);
 }
 
-export async function readProjectState(projectRoot: string, observation: boolean) {
+export async function readProjectState(projectRoot: string, observation: boolean, records?: ProjectRecords) {
   const folder = await confined(projectRoot, '.rho/plugins/kernel', true);
   try { await fs.lstat(folder); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
-  return new KernelStateFile().read(folder, true, observation);
+  return new KernelStateFile(records).read(folder, true, observation);
 }

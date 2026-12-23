@@ -38,9 +38,13 @@ export interface ContextSources {
   media?: { region(ref: ResourceRef, region: any): Promise<any> };
   annotations?: { read(id: string): Promise<any> };
 }
+export interface ActivityRecords {
+  read(): { cursor: number; entries: Record<string, unknown>[] };
+  append(entry: { principal: string; method: string; at: string; outcome: string }): Promise<unknown>;
+}
 export class AgentContext {
   limits: typeof agentLimits;
-  constructor(public root: string, public projectId: string, public sources: ContextSources, limits: Partial<typeof agentLimits> = {}) {
+  constructor(public root: string, public projectId: string, public sources: ContextSources, limits: Partial<typeof agentLimits> = {}, private records?: ActivityRecords) {
     this.limits = { ...agentLimits, ...limits };
   }
   // Keep the existing on-disk identities. Moving the owner does not migrate or
@@ -67,21 +71,23 @@ export class AgentContext {
     await atomicJson(file, bindings); return binding;
   }
   async activity(principal: string) {
-    const activity = await readJson<any>(path.join(await this.directory(), 'activity.json'), { cursor: 0, entries: [] });
+    const activity = this.records?.read() ?? await readJson<any>(path.join(await this.directory(), 'activity.json'), { cursor: 0, entries: [] });
     return { cursor: activity.cursor, retainedFrom: activity.entries[0]?.cursor ?? activity.cursor + 1, entries: activity.entries.filter((x: any) => x.principal === principal) };
   }
   async recordActivity(principal: string, method: string, body: any, result: any, errorKind?: string) {
-    const file = path.join(await this.directory(), 'activity.json');
-    const retained = await readJson<any>(file, { cursor: 0, entries: [] });
     const locus = !errorKind ? extractActivityLocus(method, body, result) : undefined;
-    retained.entries.push({ cursor: ++retained.cursor, principal, method, at: now(), outcome: errorKind ? 'rejected' : 'returned',
+    const entry = { principal, method, at: now(), outcome: errorKind ? 'rejected' : 'returned',
       ...(errorKind ? { errorKind } : {}), ...(body.operationId ? { operationId: body.operationId } : {}),
       ...(body.documentId ? { documentId: body.documentId } : method === 'document.open' && result?.id ? { documentId: result.id } : {}), ...(result?.version ? { returnedVersion: result.version } : {}),
       ...(body.resource?.id && body.resource?.version ? { resource: { id: body.resource.id, version: body.resource.version } } : {}),
       ...(body.compositionId ? { compositionId: body.compositionId } : {}),
       ...(method === 'action.output' && ['stdout', 'stderr'].includes(body.stream) ? { stream: body.stream } : {}),
       ...(body.contextId ? { contextId: body.contextId } : {}), ...(body.skillId ? { skillId: body.skillId } : {}), ...(body.annotationId ? { annotationId: body.annotationId } : {}),
-      ...(locus ? { locus } : {}) });
+      ...(locus ? { locus } : {}) };
+    if (this.records) { await this.records.append(entry); return; }
+    const file = path.join(await this.directory(), 'activity.json');
+    const retained = await readJson<any>(file, { cursor: 0, entries: [] });
+    retained.entries.push({ cursor: ++retained.cursor, ...entry });
     retained.entries = retained.entries.slice(-this.limits.maxActivities); await atomicJson(file, retained);
   }
   private previewStore() { return new PreviewStore(this.root); }

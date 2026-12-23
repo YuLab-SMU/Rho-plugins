@@ -1,5 +1,7 @@
 import { KernelStateFile, exportInlineKernelState, readProjectState, upgradeProblem } from './output-store.js';
 export { exportInlineKernelState };
+export { KernelRecordIndex } from './record-index.js';
+import type { ProjectRecords } from '@rho-workspace/plugin-contracts';
 import { recoverDispatch, replayGap, type Attachment, type DispatchPhase } from './recovery.js';
 import { transferDocument, type ServerFolder, type ServerWrite } from './remote-document.js';
 import { slurmTiming } from './slurm-time.js';
@@ -534,14 +536,14 @@ function inheritCellPlaces(state: PersistedKernelState) {
 
 // Cold, zero-wakeup, zero-mutation read of all retained Notebook history on disk.
 // Never creates directories, connects to supervisor sockets, or dispatches queued cells.
-export async function readKernelHistory(projectRoot: string): Promise<{
+export async function readKernelHistory(projectRoot: string, records?: ProjectRecords): Promise<{
   sessions: SessionRecord[];
   cells: CellRecord[];
   checkpoints: CheckpointRecord[];
   omitted: number;
 }> {
   const resolvedRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
-  const state = await readProjectState(resolvedRoot, true);
+  const state = await readProjectState(resolvedRoot, true, records);
   if (!state) return { sessions: [], cells: [], checkpoints: [], omitted: 0 };
   const problem = await upgradeProblem(path.join(resolvedRoot, '.rho/plugins/kernel'), state);
   inheritCellPlaces(state);
@@ -774,7 +776,7 @@ export class KernelHost {
   // extensions.r and extensions.python: files a local session loads to describe what its plots draw
   // (the figures plugin's). A session on a server has none: its plots stay pictures.
   // keepSessions keeps local sessions alive under supervisor.mjs across Rho restarts and reattaches.
-  constructor(private root: string, private options: { limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; hoploom?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] }; remoteExtensions?: { r?: string[]; python?: string[] } } = {}) {
+  constructor(private root: string, private options: { records?: ProjectRecords; limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; hoploom?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] }; remoteExtensions?: { r?: string[]; python?: string[] } } = {}) {
     this.ssh = new Ssh(options.ssh ?? 'ssh');
     const limits = this.limits;
     this.hoploom = new Hoploom(options.hoploom ?? options.serverctl, { reuseS: 60, sessionS: limits.serverctlSessionS, readMs: limits.serverctlReadMs, skillBytes: limits.serverSkillBytes });
@@ -969,7 +971,7 @@ export class KernelHost {
     let folder: string, savedState: PersistedKernelState | null;
     try {
       folder = await this.folder();
-      const reader = new KernelStateFile();
+      const reader = new KernelStateFile(this.options.records);
       savedState = await reader.read(folder);
       const problem = await upgradeProblem(folder, savedState);
       if (problem) requireThat(false, 'unavailable', problem);
@@ -1130,8 +1132,11 @@ export class KernelHost {
   }
 
   // Full retained cell history (up to maxCells), without read()'s default 200-cell display window.
+  activeCells() {
+    return this.visibleCells(this.cells.filter(c => c.state === 'queued' || c.state === 'running'));
+  }
   private async observedCells() {
-    if (!this.loading) return (await readKernelHistory(this.root)).cells;
+    if (!this.loading) return (await readKernelHistory(this.root, this.options.records)).cells;
     await this.loading;
     return this.cells;
   }
@@ -1146,7 +1151,7 @@ export class KernelHost {
 
   async retainedCells() {
     if (!this.loading) {
-      const { cells, omitted } = await readKernelHistory(this.root);
+      const { cells, omitted } = await readKernelHistory(this.root, this.options.records);
       return { cells, omitted };
     }
     await this.loading;
