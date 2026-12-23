@@ -117,7 +117,7 @@ export function usePlot(client: UiClient, projectId: string, cellId: string, plo
 // What a figure on this page needs from it: who ran what, and the page's event cursor.
 const FigureFacts = createContext<{ who?: (by: string) => Author; cursor?: number }>({});
 function WithFacts({ snapshot, children }: { snapshot: UiSnapshot; children: ReactNode }) {
-  const who = useAuthors(snapshot), cursor = snapshot.cursor;
+  const who = useAuthors(snapshot), cursor = (snapshot.kernelCursor ?? snapshot.cursor);
   return <FigureFacts.Provider value={useMemo(() => ({ who, cursor }), [who, cursor])}>{children}</FigureFacts.Provider>;
 }
 // A plot an extension described is drawn by the page's figure, with the picture standing in until
@@ -837,8 +837,8 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
   const projectId = snapshot.project.id;
   // Linked to the other views, the cells take the whole view at any width.
   const compact = narrow || !!linked;
-  const { read, off, problem, again } = useKernel(client, projectId, snapshot.cursor);
-  const { places, setPlaces } = usePlaces(client, projectId, snapshot.cursor);
+  const { read, off, problem, again } = useKernel(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
+  const { places, setPlaces } = usePlaces(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
   const who = useAuthors(snapshot);
   // The notebook's own cells; a conversation's record lists its cells wherever they ran.
   const cells = useMemo(() => { const scoped = scopedCells(read?.cells ?? [], scope); return notebook ? scoped.filter(c => c.notebook === notebook) : scope ? scoped : scoped.filter(c => !c.notebook); }, [read, notebook, scope?.principal, scope?.since, scope?.at, scope?.cellIds]);
@@ -1189,7 +1189,7 @@ export function PlotsPane({ client, snapshot, shell, onCell, notebooks, notebook
 }
 function Plots({ client, snapshot, onCell, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string | null }) {
   const projectId = snapshot.project.id;
-  const { read, off, problem } = useKernel(client, projectId, snapshot.cursor);
+  const { read, off, problem } = useKernel(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
   const who = useAuthors(snapshot);
   const shownNotebook = useShownNotebook();
   const notebook = givenNotebook !== undefined ? givenNotebook : shownNotebook;

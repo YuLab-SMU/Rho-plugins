@@ -54,7 +54,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
       if (answer.state === 'shown') setKept({ key, reading: answer });
     }, error => { if (live) setProblem(error instanceof Error ? error.message : 'The value could not be read.'); });
     return () => { live = false; };
-  }, [key, snapshot.cursor, again, visible]);
+  }, [key, (snapshot.kernelCursor ?? snapshot.cursor), again, visible]);
   useEffect(() => {
     if ((reading?.state !== 'busy' && !reading?.runningCell) || !visible) { setBusyCell(null); return; }
     let live = true;
@@ -65,7 +65,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
     }, () => { if (live) setBusyCell(null); });
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => { live = false; clearInterval(timer); };
-  }, [client, projectId, language, notebook, reading?.state, reading?.sessionId, snapshot.cursor, visible]);
+  }, [client, projectId, language, notebook, reading?.state, reading?.sessionId, (snapshot.kernelCursor ?? snapshot.cursor), visible]);
   const go = (next: number[]) => { setPath(next); setOffset(0); setSort(null); };
   const shown = kept && JSON.parse(kept.key)[0] === at ? kept.reading : null, object = shown?.object ?? null;
   const busyCellNum = reading?.runningCell ?? busyCell?.number ?? null;
@@ -128,7 +128,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
       {busyCell && <button type="button" className="secondary" disabled={interrupting} onClick={() => void interruptBusy()}>{interrupting ? 'Interrupting…' : 'Interrupt'}</button>}
       {reading?.state === 'none' && <button className="secondary" disabled={restoring} onClick={() => void restore()}>{restoring ? 'Restoring…' : `Restore ${session} session`}</button>}
       {(problem || ['timeout', 'failed', 'ended'].includes(reading?.state ?? '')) && <button className="text-button" onClick={() => setAgain(n => n + 1)}>Read again</button>}</p>}
-    {!object ? (!reading && !problem ? <p className="ov-empty">Reading {name}…</p> : null) : <Body object={object} client={client} projectId={projectId} cursor={snapshot.cursor} shell={shell} compactTable={!!toolbar} sort={sort} onSort={column => { setSort(s => s?.column !== column ? { column, descending: false } : !s.descending ? { column, descending: true } : null); setOffset(0); }} onPage={setOffset} onPart={index => go([...path, index])} />}
+    {!object ? (!reading && !problem ? <p className="ov-empty">Reading {name}…</p> : null) : <Body object={object} client={client} projectId={projectId} cursor={(snapshot.kernelCursor ?? snapshot.cursor)} shell={shell} compactTable={!!toolbar} sort={sort} onSort={column => { setSort(s => s?.column !== column ? { column, descending: false } : !s.descending ? { column, descending: true } : null); setOffset(0); }} onPage={setOffset} onPart={index => go([...path, index])} />}
   </div>;
 }
 

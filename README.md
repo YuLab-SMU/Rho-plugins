@@ -122,7 +122,7 @@ retain their own verification scope in [Status](docs/STATUS.md).
 
 ## Use and verify
 
-Use Node 22.22.x for the npm workspace. `npm test` builds the owners and runs their
+Use Node 22.22.3+ on 22.x, 24.15.0+ on 24.x, or 26.x for the npm workspace. `npm test` builds the owners and runs their
 component tests; `test:examples` additionally invokes native R examples. Packing
 and isolated installation/import checks cover the selected capability tarballs,
 not an installed Rho application. Neither example nor the evaluator is bundled.

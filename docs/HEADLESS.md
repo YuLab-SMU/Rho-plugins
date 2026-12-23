@@ -3,7 +3,7 @@
 Eight independent `@rho-workspace/plugin-*` 0.4.0 packages supply reusable
 functional owners to Rho. The [package inventory](PLUGIN-PACKAGES.md) records
 ownership, typed service ports, required providers and independent installation.
-Node 22.22.x, TypeScript 5.9.3, MCP SDK 1.29.0 and csv-parse 7.0.3 remain locked.
+Node 22.22.3+ on 22.x, 24.15.0+ on 24.x, or 26.x, TypeScript 5.9.3, MCP SDK 1.29.0 and csv-parse 7.0.3 remain locked.
 Each npm package includes its compiled owner code and optional entries; it
 contains no analysis recipe, scientific checker, native R script or UI code.
 

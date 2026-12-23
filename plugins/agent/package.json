@@ -5,7 +5,7 @@
   "description": "Rho agent plugin",
   "license": "AGPL-3.0-only",
   "engines": {
-    "node": ">=22.22.0 <23"
+    "node": "^22.22.3 || ^24.15.0 || ^26.0.0"
   },
   "exports": {
     "./external-session": "./dist/external-session.js",

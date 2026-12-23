@@ -19,7 +19,7 @@ packages do not prevent describing the API. Wire action/view 0.2.0 is unchanged.
 
 The architecture test fixes the bounded runtime export list and checks all owner
 imports against declared dependencies. New format support must not expand this
-package into a capability registry. Node 22.22.x is selected.
+package into a capability registry. Node 22.22.3+ on 22.x, 24.15.0+ on 24.x, or 26.x is selected.
 
 ```sh
 npm run build --workspace packages/contracts

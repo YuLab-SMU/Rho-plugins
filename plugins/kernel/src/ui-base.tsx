@@ -44,6 +44,7 @@ export const refused = (error: unknown) => ['unavailable', 'unauthorized'].inclu
 export interface UiSnapshot {
   project: { id: string; root: string };
   cursor: number;
+  kernelCursor?: number;
   conversations?: ReadonlyArray<{ conversationId: string; principal?: string | null; client?: string | null; title?: string | null }>;
   // The Agents with access: one the person connected from its own window has no conversation
   // here, and is named as the page names it, else by the label it was given.

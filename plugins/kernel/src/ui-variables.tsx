@@ -37,7 +37,7 @@ type Sort = { by: 'name' | 'type' | 'bytes'; descending: boolean };
 
 export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, notebooks, notebook: givenNotebook, toolbar }: { client: UiClient; snapshot: UiSnapshot; onObject?: (language: Language, name: string, notebook?: string) => void; onCell?: (cellId: string, notebook?: string | null) => void; onSessions?: () => void; notebooks?: NotebookNames; notebook?: string | null; toolbar?: (controls: ReactNode) => ReactNode }) {
   const projectId = snapshot.project.id;
-  const { read, off, problem, again } = useKernel(client, projectId, snapshot.cursor);
+  const { read, off, problem, again } = useKernel(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
   const shownNotebook = useShownNotebook();
   const notebook = givenNotebook !== undefined ? givenNotebook : shownNotebook;
   const latest = useMemo(() => latestSessions(read, notebook), [read, notebook]);
@@ -178,7 +178,7 @@ export function VariablesPane({ client, snapshot, onObject, onCell, onSessions, 
                   </tr>
                   {unfolded && <tr className="nb-env-detail"><td colSpan={columns}>
                     {session
-                      ? <Detail client={client} projectId={projectId} cursor={snapshot.cursor} language={lang} notebook={notebook} variable={v} kind={kind}
+                      ? <Detail client={client} projectId={projectId} cursor={(snapshot.kernelCursor ?? snapshot.cursor)} language={lang} notebook={notebook} variable={v} kind={kind}
                           made={relationSessionId ? relations.bySession.get(relationSessionId) : undefined} onCell={onCell && (cellId => onCell(cellId, notebook))} />
                       : <SavedDetail language={lang} variable={v} made={relationSessionId ? relations.bySession.get(relationSessionId) : undefined}
                           onCell={onCell && (cellId => onCell(cellId, notebook))} onRestore={() => void startSession(lang, true)} restoring={acting === 'restore'} />}

@@ -122,8 +122,8 @@ export function PlaceChip({ client, projectId, language, session, places, onChan
 export function ServersPane({ shell, ...props }: Parameters<typeof ServersBody>[0] & { shell?: KernelShell }) { return withShell(shell, <ServersBody {...props} />); }
 function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (placeId: string) => void; client: UiClient; snapshot: UiSnapshot; onPath?: (path: string) => void }) {
   const projectId = snapshot.project.id;
-  const { places, problem, setPlaces } = usePlaces(client, projectId, snapshot.cursor);
-  const { read } = useKernel(client, projectId, snapshot.cursor);
+  const { places, problem, setPlaces } = usePlaces(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
+  const { read } = useKernel(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
   // The newest session of each language of each notebook.
   const latest = useMemo(() => [...new Set((read?.sessions ?? []).map(s => s.notebook ?? null))].flatMap(book => Object.values(latestSessions(read, book))), [read]);
   const who = useAuthors(snapshot);

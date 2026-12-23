@@ -1,5 +1,5 @@
 import fs, { constants } from 'node:fs';
-import { createRequire } from 'node:module';
+import { nodeSqlite } from '@rho-workspace/plugin-contracts';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -287,47 +287,14 @@ function* codexFiles(codexHome: string) {
 // `<antigravityDir>/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`
 // (falling back to `transcript.jsonl`). Reading opens the DB read-only and never starts a daemon.
 type SqliteRow = Record<string, unknown>;
-type SqliteQuery = (dbFile: string, sql: string, params: unknown[]) => SqliteRow[];
-let sqliteQuery: SqliteQuery | null | undefined;
-function getSqliteQuery(): SqliteQuery | null {
-  if (sqliteQuery !== undefined) return sqliteQuery;
-  const bases = [
-    import.meta.url,
-    ...(process.argv[1] ? [path.resolve(process.argv[1])] : []),
-    path.join(process.cwd(), 'package.json'),
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../Rho/package.json'),
-  ];
-  for (const base of bases) {
-    try {
-      const BetterSqlite = createRequire(base)('better-sqlite3');
-      if (typeof BetterSqlite === 'function') {
-        sqliteQuery = (dbFile, sql, params) => {
-          const db = new BetterSqlite(dbFile, { readonly: true, fileMustExist: true, timeout: 500 });
-          try { return db.prepare(sql).all(...params) as SqliteRow[]; }
-          finally { try { db.close(); } catch {} }
-        };
-        return sqliteQuery;
-      }
-    } catch { /* Try next SQLite loader. */ }
-  }
-  // Never fall back to `node:sqlite` by default: loading it emits `ExperimentalWarning: SQLite`
-  // to stderr, polluting hook and CLI consumers. Opt-in only via RHO_ALLOW_NODE_SQLITE=1.
-  if (process.env.RHO_ALLOW_NODE_SQLITE === '1') {
-    try {
-      const DatabaseSync = createRequire(import.meta.url)('node:sqlite')?.DatabaseSync;
-      if (typeof DatabaseSync === 'function') {
-        sqliteQuery = (dbFile, sql, params) => {
-          const db = new DatabaseSync(dbFile, { readOnly: true });
-          try { return db.prepare(sql).all(...params) as SqliteRow[]; }
-          finally { try { db.close(); } catch {} }
-        };
-        return sqliteQuery;
-      }
-    } catch { /* SQLite unavailable in this runtime. */ }
-  }
-  sqliteQuery = null;
-  return null;
-}
+type SqliteQuery = (dbFile: string, sql: string, params: import('node:sqlite').SQLInputValue[]) => SqliteRow[];
+const query: SqliteQuery = (dbFile, sql, params) => {
+  const db = new (nodeSqlite().DatabaseSync)(dbFile, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 500; PRAGMA trusted_schema = OFF');
+    return db.prepare(sql).all(...params);
+  } finally { db.close(); }
+};
 
 interface AntigravityMeta {
   sessionId: string;
@@ -375,8 +342,6 @@ function antigravityIndex(antigravityDir: string): AntigravityMeta[] {
   const key = dbStat.size + ':' + dbStat.mtimeMs + ':' + walKey;
   const kept = antigravityIndexCache.get(dbFile);
   if (kept?.key === key) return kept.rows;
-  const query = getSqliteQuery();
-  if (!query) return [];
   let rawRows: SqliteRow[];
   try {
     rawRows = query(
@@ -818,8 +783,6 @@ function readOpenCodeTurns(descriptor: string, fallbackMtimeMs: number, nowMs: n
   let truncated = false;
   const sq = decodeOpenCodeSqliteFile(descriptor);
   if (sq) {
-    const query = getSqliteQuery();
-    if (!query) return { turns: [], truncated: false };
     const maxMsgs = nativeSessionLimits.maxTurns * 4;
     if (sq.schema === 'v1') {
       const mCols = sqliteTableColumns(query, sq.dbFile, 'message');
@@ -954,63 +917,60 @@ function discoverOpenCode(dataDir: string, root: string, nowMs: number): { found
   const found: Found[] = [];
   let omitted = 0;
   const seenIds = new Set<string>();
-  const query = getSqliteQuery();
-  if (query) {
-    for (const dbFile of opencodeSqliteDbs(dataDir)) {
-      let dbSize = 0;
-      try { dbSize = fs.statSync(dbFile).size; } catch { continue; }
-      const tryTable = (table: 'session_v2' | 'session', schema: 'v2' | 'v1') => {
-        const cols = sqliteTableColumns(query, dbFile, table);
-        if (!cols || !cols.has('id') || !cols.has('directory') || !cols.has('time_updated')) return;
-        const whereParts = ['1=1'];
-        if (cols.has('parent_id')) whereParts.push('parent_id IS NULL');
-        if (cols.has('time_archived')) whereParts.push('time_archived IS NULL');
-        const titleSel = cols.has('title') ? 'title' : 'NULL AS title';
-        const createdSel = cols.has('time_created') ? 'time_created' : 'time_updated AS time_created';
-        const rows = query(
-          dbFile,
-          `SELECT id, ${titleSel}, directory, ${createdSel}, time_updated FROM ${table} WHERE ${whereParts.join(' AND ')} ORDER BY time_updated DESC LIMIT ?`,
-          [nativeSessionLimits.maxScanFiles],
-        );
-        for (const row of rows) {
-          const sid = typeof row.id === 'string' ? row.id : '';
-          const dir = typeof row.directory === 'string' ? row.directory : '';
-          if (!sid || !dir || seenIds.has(sid)) continue;
-          const folder = realpath(dir);
-          if (!sameFolder(folder, root)) continue;
-          seenIds.add(sid);
-          const updatedMs = opencodeTimeMs(row.time_updated, opencodeTimeMs(row.time_created, nowMs));
-          const descriptor = encodeOpenCodeSqliteFile(dbFile, schema, sid);
-          const { turns, truncated } = readOpenCodeTurns(descriptor, updatedMs, nowMs);
-          if (!turns.length && !(typeof row.title === 'string' && row.title.trim())) continue;
-          const lastTurn = turns.at(-1);
-          const active = lastTurn?.state === 'running' && nowMs - updatedMs < nativeSessionLimits.activeMs;
-          found.push({
+  for (const dbFile of opencodeSqliteDbs(dataDir)) {
+    let dbSize = 0;
+    try { dbSize = fs.statSync(dbFile).size; } catch { continue; }
+    const tryTable = (table: 'session_v2' | 'session', schema: 'v2' | 'v1') => {
+      const cols = sqliteTableColumns(query, dbFile, table);
+      if (!cols || !cols.has('id') || !cols.has('directory') || !cols.has('time_updated')) return;
+      const whereParts = ['1=1'];
+      if (cols.has('parent_id')) whereParts.push('parent_id IS NULL');
+      if (cols.has('time_archived')) whereParts.push('time_archived IS NULL');
+      const titleSel = cols.has('title') ? 'title' : 'NULL AS title';
+      const createdSel = cols.has('time_created') ? 'time_created' : 'time_updated AS time_created';
+      const rows = query(
+        dbFile,
+        `SELECT id, ${titleSel}, directory, ${createdSel}, time_updated FROM ${table} WHERE ${whereParts.join(' AND ')} ORDER BY time_updated DESC LIMIT ?`,
+        [nativeSessionLimits.maxScanFiles],
+      );
+      for (const row of rows) {
+        const sid = typeof row.id === 'string' ? row.id : '';
+        const dir = typeof row.directory === 'string' ? row.directory : '';
+        if (!sid || !dir || seenIds.has(sid)) continue;
+        const folder = realpath(dir);
+        if (!sameFolder(folder, root)) continue;
+        seenIds.add(sid);
+        const updatedMs = opencodeTimeMs(row.time_updated, opencodeTimeMs(row.time_created, nowMs));
+        const descriptor = encodeOpenCodeSqliteFile(dbFile, schema, sid);
+        const { turns, truncated } = readOpenCodeTurns(descriptor, updatedMs, nowMs);
+        if (!turns.length && !(typeof row.title === 'string' && row.title.trim())) continue;
+        const lastTurn = turns.at(-1);
+        const active = lastTurn?.state === 'running' && nowMs - updatedMs < nativeSessionLimits.activeMs;
+        found.push({
+          producer: 'opencode',
+          sessionId: sid,
+          file: descriptor,
+          summary: {
+            id: externalSessionId('opencode', sid),
             producer: 'opencode',
             sessionId: sid,
-            file: descriptor,
-            summary: {
-              id: externalSessionId('opencode', sid),
-              producer: 'opencode',
-              sessionId: sid,
-              title: titleOf(typeof row.title === 'string' ? row.title : null, turns[0]?.prompt),
-              lastAt: new Date(updatedMs).toISOString(),
-              turns: Math.max(turns.length, 1),
-              sourceCursor: updatedMs,
-              omittedTurns: truncated ? 1 : 0,
-              where: 'OpenCode',
-              resume: resumeCommand('opencode', folder, sid),
-              bytes: dbSize,
-              observedAt: new Date(nowMs).toISOString(),
-              open: active ? { where: 'OpenCode' } : null,
-              state: active ? 'running' : 'completed',
-            },
-          });
-        }
-      };
-      try { tryTable('session_v2', 'v2'); } catch { omitted++; }
-      try { tryTable('session', 'v1'); } catch { omitted++; }
-    }
+            title: titleOf(typeof row.title === 'string' ? row.title : null, turns[0]?.prompt),
+            lastAt: new Date(updatedMs).toISOString(),
+            turns: Math.max(turns.length, 1),
+            sourceCursor: updatedMs,
+            omittedTurns: truncated ? 1 : 0,
+            where: 'OpenCode',
+            resume: resumeCommand('opencode', folder, sid),
+            bytes: dbSize,
+            observedAt: new Date(nowMs).toISOString(),
+            open: active ? { where: 'OpenCode' } : null,
+            state: active ? 'running' : 'completed',
+          },
+        });
+      }
+    };
+    try { tryTable('session_v2', 'v2'); } catch { omitted++; }
+    try { tryTable('session', 'v1'); } catch { omitted++; }
   }
   // Legacy JSON storage under `<dataDir>/storage/session/`
   const sessionRoot = path.join(dataDir, 'storage', 'session');

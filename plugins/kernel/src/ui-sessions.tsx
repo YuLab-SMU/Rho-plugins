@@ -24,8 +24,8 @@ export function SessionsPane({ client, snapshot, onCell, onFork, onOpenSession, 
   onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames;
 }) {
   const projectId = snapshot.project.id;
-  const { read, off, problem, again } = useKernel(client, projectId, snapshot.cursor);
-  const { places, setPlaces } = usePlaces(client, projectId, snapshot.cursor);
+  const { read, off, problem, again } = useKernel(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
+  const { places, setPlaces } = usePlaces(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
   const who = useAuthors(snapshot);
   const shownNotebook = useShownNotebook();
   // The project's notebook, then each notebook on the project's pages or with a live session or saved checkpoint.

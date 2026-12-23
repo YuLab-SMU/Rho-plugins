@@ -5,7 +5,7 @@
   "description": "Rho skills plugin: how work is done in a project, kept as SKILL.md files with each change's author, reason and evidence",
   "license": "AGPL-3.0-only",
   "engines": {
-    "node": ">=22.22.0 <23"
+    "node": "^22.22.3 || ^24.15.0 || ^26.0.0"
   },
   "exports": {
     ".": "./dist/index.js",

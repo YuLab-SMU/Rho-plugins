@@ -5,7 +5,7 @@
   "description": "Shared Rho plugin wire contracts and file primitives; no capabilities",
   "license": "AGPL-3.0-only",
   "engines": {
-    "node": ">=22.22.0 <23"
+    "node": "^22.22.3 || ^24.15.0 || ^26.0.0"
   },
   "exports": {
     ".": "./dist/index.js"

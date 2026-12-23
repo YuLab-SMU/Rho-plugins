@@ -51,3 +51,4 @@ export interface PluginDescriptor {
 }
 export { parseSkillFile } from './skill-file.js';
 export type { SkillFile } from './skill-file.js';
+export { nodeSqlite } from './sqlite.js';
