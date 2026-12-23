@@ -99,7 +99,11 @@ export class KernelStateFile {
     try {
       if (this.index) {
         const value = this.index.read();
-        if (!value) return null;
+        if (!value) {
+          const problem = await upgradeProblem(folder, null);
+          requireThat(!problem, 'unavailable', problem ?? missingIndex);
+          return null;
+        }
         raw = JSON.stringify(value);
       } else raw = await fs.readFile(file, 'utf8');
     }
@@ -272,8 +276,9 @@ export async function readProjectState(projectRoot: string, observation: boolean
   const folder = await confined(projectRoot, '.rho/plugins/kernel', true);
   try { await fs.lstat(folder); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    requireThat(!records?.read('notebook', 'index'), 'unavailable', 'Notebook files are missing. Restore the matching project backup.');
+    return null;
   }
   return new KernelStateFile(records).read(folder, true, observation);
 }

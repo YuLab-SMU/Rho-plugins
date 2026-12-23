@@ -1,9 +1,14 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.32 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.33 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
+
+When the host stores the index in SQLite, keep the database and the Notebook
+folder together. If either the index for saved pages or the folder for a saved
+index is missing, reading stops. Restore the matching project backup before
+continuing. Keep earlier receipts when a cell's outcome is uncertain.
 
 `KernelHost` runs each cell in its language's resident process, in the project
 folder: what one cell defines is there for the next, whoever ran it. R code runs
