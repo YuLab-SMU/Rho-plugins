@@ -4,6 +4,7 @@
 // silently.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { readWhole, mediaByteBudget, type UiClient, type Ref } from './ui-bytes.js';
+import { mediaUrl } from './ui-url.js';
 export { readWhole, mediaByteBudget } from './ui-bytes.js';
 
 export interface MediaViewProps {
@@ -19,7 +20,8 @@ export interface MediaViewProps {
   fit?: boolean;
   onSize?: (size: { width: number; height: number }) => void;
 }
-type Loaded = { request: object; url: string; bytes: number; mimeType: string } | { problem: string };
+type Source = ReturnType<typeof mediaUrl>;
+type Loaded = { request: object; source: Source; bytes: number; mimeType: string } | { problem: string };
 
 const message = { padding: '12px 14px', margin: 0, fontSize: 13, color: 'var(--color-muted, #596560)' } as const;
 
@@ -34,7 +36,7 @@ export function MediaView(props: MediaViewProps) {
   useEffect(() => {
     if (!props.active) { setState(null); return; }
     if (!resource?.id || !resource?.version) { setState({ problem: 'This view has no media bound.' }); return; }
-    let url: string | undefined, live = true;
+    let source: Source | undefined, live = true;
     const controller = new AbortController();
     setState({ problem: 'reading' });
     (async () => {
@@ -43,13 +45,13 @@ export function MediaView(props: MediaViewProps) {
         if (!live) return;
         const resolvedMime = props.mimeType ?? (/\.pdf$/i.test(title) ? 'application/pdf' : 'application/octet-stream');
         const blob = new Blob([bytes], { type: resolvedMime });
-        url = URL.createObjectURL(blob);
-        setState({ request, url, bytes: bytes.length, mimeType: resolvedMime });
+        source = mediaUrl(blob);
+        setState({ request, source, bytes: bytes.length, mimeType: resolvedMime });
       } catch (error: any) {
         if (live) setState({ problem: error?.error?.message ?? error?.message ?? 'This media could not be read.' });
       }
     })();
-    return () => { live = false; controller.abort(); if (url) URL.revokeObjectURL(url); };
+    return () => { live = false; controller.abort(); source?.release(); };
   }, [request]);
 
   const label = useMemo(() => typeof resource?.version === 'string' ? resource.version.slice(0, 8) : '', [resource?.version]);
@@ -64,18 +66,18 @@ export function MediaView(props: MediaViewProps) {
       <div className="rho-media-pdf-bar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '6px 12px', borderBottom: '1px solid var(--color-divider, #edf0ee)', fontSize: 12.5, color: 'var(--color-muted, #596560)', background: 'var(--color-surface, #fff)' }}>
         <span>PDF document · {(state.bytes / 1024).toFixed(state.bytes < 10240 ? 1 : 0)} KB</span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          <a href={state.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent-strong, #164e3c)', fontWeight: 500, textDecoration: 'none' }}>Open in new tab</a>
-          <a href={state.url} download={title} style={{ color: 'var(--color-ink, #202927)', fontWeight: 500, textDecoration: 'none', padding: '2px 8px', border: '1px solid var(--color-control-border, #cfd6d2)', borderRadius: 5 }}>Download</a>
+          <a href={state.source.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent-strong, #164e3c)', fontWeight: 500, textDecoration: 'none' }}>Open in new tab</a>
+          <a href={state.source.url} download={title} style={{ color: 'var(--color-ink, #202927)', fontWeight: 500, textDecoration: 'none', padding: '2px 8px', border: '1px solid var(--color-control-border, #cfd6d2)', borderRadius: 5 }}>Download</a>
         </span>
       </div>
-      <iframe src={state.url} title={title} style={{ flex: 1, width: '100%', height: '100%', minHeight: 0, border: 0, background: 'var(--color-well, #f3f5f5)' }} />
+      <iframe src={state.source.url} title={title} style={{ flex: 1, width: '100%', height: '100%', minHeight: 0, border: 0, background: 'var(--color-well, #f3f5f5)' }} />
     </div>;
   }
-  return <Figure url={state.url} title={title} fit={props.fit ?? true} onSize={props.onSize} />;
+  return <Figure source={state.source} title={title} fit={props.fit ?? true} onSize={props.onSize} />;
 }
 
 const maxUpscale = 2;
-function Figure({ url, title, fit, onSize }: { url: string; title: string; fit: boolean; onSize?: MediaViewProps['onSize'] }) {
+function Figure({ source, title, fit, onSize }: { source: Source; title: string; fit: boolean; onSize?: MediaViewProps['onSize'] }) {
   const box = useRef<HTMLDivElement>(null), [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const [room, setRoom] = useState<{ width: number; height: number } | null>(null);
   useLayoutEffect(() => {
@@ -91,7 +93,7 @@ function Figure({ url, title, fit, onSize }: { url: string; title: string; fit: 
   const middle = fit && !(size && room && size.height < room.height / 2);
   return <figure ref={box} data-rho-view-state={natural ? 'ready' : 'loading'} data-fit={fit ? 'fit' : 'actual'} {...(fit ? {} : { 'data-scroll-region': '', tabIndex: 0, 'aria-label': title + ' at its own size' })}
     style={{ margin: 0, padding: 12, flex: 1, minHeight: 0, height: '100%', display: 'flex', alignItems: middle ? 'center' : 'flex-start', justifyContent: fit ? 'center' : 'flex-start', overflow: fit ? 'hidden' : 'auto' }}>
-    <img src={url} alt={title} onLoad={event => { const image = event.currentTarget, next = { width: image.naturalWidth, height: image.naturalHeight }; setNatural(next); onSize?.(next); }}
+    <img ref={source.attach} src={source.url} alt={title} onLoad={event => { const image = event.currentTarget, next = { width: image.naturalWidth, height: image.naturalHeight }; setNatural(next); onSize?.(next); }}
       style={{ flex: 'none', width: size?.width, height: size?.height, maxWidth: fit ? '100%' : 'none', visibility: natural ? 'visible' : 'hidden' }} />
   </figure>;
 }
