@@ -586,3 +586,29 @@ test('missing pages prevent promotion after an interrupted history rename', asyn
   assert.deepEqual(await read(), newer);
   await assert.rejects(fs.stat(pending), { code: 'ENOENT' });
 });
+
+test('a project record index never opens legacy files or falls back to them after a failed commit', async t => {
+  const { root, folder } = await fixture(t);
+  const marker = path.join(root, '.rho/rho');
+  await fs.writeFile(marker, JSON.stringify({ storage: 'rho-sqlite', format: 4 }));
+  // A directory at the old index path would make a file read fail.
+  const index = path.join(folder, 'state.json');
+  await fs.mkdir(index);
+  const records = {
+    list: () => [],
+    commit: async () => { throw Error('writer disconnected'); },
+  };
+  const saved = new KernelStateFile(records);
+  assert.equal(await saved.read(folder), null);
+  await assert.rejects(saved.save(folder, state(), 1), /writer disconnected/);
+  assert.deepEqual(await fs.readdir(folder), ['state.json']);
+  assert.deepEqual(await fs.readdir(index), []);
+  await fs.rmdir(index);
+  await assert.rejects(readKernelHistory(root), /project record store/);
+  await assert.rejects(new KernelStateFile().save(folder, state('no'), 1), /project record store/);
+  assert.deepEqual(await fs.readdir(folder), []);
+  await fs.unlink(marker);
+  await fs.mkdir(path.join(root, '.rho/db'));
+  await assert.rejects(new KernelStateFile().save(folder, state('no'), 1), /project record store/);
+  assert.deepEqual(await fs.readdir(folder), []);
+});

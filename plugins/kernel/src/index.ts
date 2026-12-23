@@ -145,7 +145,7 @@ export class KernelHost {
   private writing: Promise<void> = Promise.resolve();
   // Only requests that arrive before the next immutable snapshot share its result.
   private pendingSave?: Promise<void>;
-  private stateFile = new KernelStateFile();
+  private stateFile?: KernelStateFile;
   private saveTimer?: NodeJS.Timeout;
   // Requests arrive together (a person and an Agent, a repeated request): the record is read
   // once, and what changes it (queueing, interrupting, stopping) is done one at a time.
@@ -480,7 +480,8 @@ export class KernelHost {
       }
       for (const s of this.sessions ?? []) if (s.state === 'ended') delete this.dispatchPhases[s.sessionId];
       const positions = { ...this.supervisorSeqs };
-      await this.stateFile.save(folder, {
+      const writer = this.stateFile ??= new KernelStateFile(this.options.records);
+      await writer.save(folder, {
         retiredRuns: Object.fromEntries(this.retiredRuns), checkpointReceipts: Object.fromEntries(this.checkpointReceipts),
         sessions: this.sessions ?? [], cells: this.cells, receipts: this.receipts, programs: this.programs,
         checkpoints: this.checkpoints, supervisorSeqs: positions, dispatchPhases: this.dispatchPhases,

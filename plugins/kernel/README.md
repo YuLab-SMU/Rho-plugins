@@ -1,6 +1,6 @@
 # Notebook
 
-`@rho-workspace/plugin-kernel` 0.5.33 keeps a live R session and a live Python
+`@rho-workspace/plugin-kernel` 0.5.34 keeps a live R session and a live Python
 session for a project and for each of its notebooks, on this machine or on a server: one the
 person manages with Hoploom, reached through it, or one reached with ssh. An Agent's cells run
 in the project's own sessions unless it names a notebook.
@@ -9,6 +9,10 @@ When the host stores the index in SQLite, keep the database and the Notebook
 folder together. If either the index for saved pages or the folder for a saved
 index is missing, reading stops. Restore the matching project backup before
 continuing. Keep earlier receipts when a cell's outcome is uncertain.
+The host passes its record store to readers and writers. A failed commit
+leaves recovery to that store. Opening a migrated project without the store
+fails at the project marker. A migration directory also blocks standalone
+writes before they can create output pages.
 
 `KernelHost` runs each cell in its language's resident process, in the project
 folder: what one cell defines is there for the next, whoever ran it. R code runs
@@ -457,10 +461,12 @@ immutable output pages of at most 4 MiB each before replacing the index.
 A record too large for a page stays inline. Cold readers check the byte
 length, SHA-256 and cell ID. Missing or damaged pages stop recovery.
 Evicted cells are inaccessible. A shared page remains on disk until its
-last reference retires. A successful write collects unreferenced pages,
-including those staged before an interrupted index replacement.
+last reference retires. In standalone mode a successful write collects
+unreferenced pages, including those staged before an interrupted index
+replacement. A host with a record store manages retention separately.
 
-**Commit history.** A writer stages and syncs the new index and checksummed
+**Standalone commit history.** The [shared file index](../../packages/contracts/src/versioned-json.ts)
+stages and syncs the new index and checksummed
 history in the same directory. On macOS it writes the history with
 `O_SYNC` and waits for the close before syncing the index. If the filesystem
 rejects that flag, it explicitly syncs both files, as on Linux and Windows.
@@ -482,7 +488,8 @@ While a dispatch intent is being saved the live view still shows a queued
 cell. A Python run on a reattached runner requests its own interrupt readiness
 notice. An unconfirmed runner cannot be interrupted based on a PID alone.
 
-Back up the entire stopped project, including `state.json`, `history.json`,
+For a project with a record store, use the host's backup and legacy export
+commands. For standalone storage, back up the stopped project, including `state.json`, `history.json`,
 any `history.pending.json`, `outputs`, plots and checkpoints. Readers predating 0.5.26 of this plugin
 cannot open a paged index. To prepare a separate copy for an older reader,
 stop the writer and use `exportInlineKernelState(projectRoot)` from the

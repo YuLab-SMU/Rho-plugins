@@ -2,8 +2,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicBytes, confined, digest, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
 import type { ProjectRecords } from '@rho-workspace/plugin-contracts';
-import { KernelRecordIndex } from './record-index.js';
-import { HistoryTransaction } from './history-transaction.js';
+import { indexStorage, requireStandalone } from './index-storage.js';
 import type { CellRecord, Output, PersistedKernelState } from './index.js';
 
 type Ref = { sha256: string; length: number };
@@ -83,44 +82,21 @@ export async function upgradeProblem(folder: string, state: PersistedKernelState
 }
 
 export class KernelStateFile {
-  private transaction = new HistoryTransaction();
-  private index?: KernelRecordIndex;
-  constructor(records?: ProjectRecords) {
-    if (records) this.index = new KernelRecordIndex(records);
-  }
+  private readonly index;
+  constructor(records?: ProjectRecords) { this.index = indexStorage(records); }
   private sealed = new WeakMap<CellRecord, Ref>();
   private previous = new Set<string>();
   private sweep = true;
   private signatures = new Map<string, string>();
 
   async read(folder: string, retry = true, observation = false): Promise<PersistedKernelState | null> {
-    const file = await confined(folder, 'state.json', true);
-    let raw: string;
-    try {
-      if (this.index) {
-        const value = this.index.read();
-        if (!value) {
-          const problem = await upgradeProblem(folder, null);
-          requireThat(!problem, 'unavailable', problem ?? missingIndex);
-          return null;
-        }
-        raw = JSON.stringify(value);
-      } else raw = await fs.readFile(file, 'utf8');
-    }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !retry) throw error;
+    const value = await this.index.read(folder, retry);
+    if (!value) {
       const problem = await upgradeProblem(folder, null);
       requireThat(!problem, 'unavailable', problem ?? missingIndex);
       return null;
     }
-    const { notebookGeneration, ...parsed } = JSON.parse(raw);
-    let state: Index = parsed;
-    try { if (!this.index) await this.transaction.observe(folder, raw, notebookGeneration); }
-    catch (error) {
-      // The journal may already be one generation ahead of this cold read.
-      if (retry) return this.read(folder, false, observation);
-      throw error;
-    }
+    let state = value as Index;
     // External Notebook history predates the session index. Project its cells
     // without manufacturing a recoverable session or permitting a writer.
     if (observation && state?.sessions === undefined && Array.isArray(state?.cells)) state = { ...state, sessions: [] };
@@ -210,6 +186,7 @@ export class KernelStateFile {
     const snapshot = JSON.stringify(index);
     const counts = { cells: records.length, receipts: state.receipts?.length ?? 0,
       retired: Object.keys(state.retiredRuns ?? {}).length, pages: keep.size };
+    if (this.index.beforePages) await this.index.beforePages(folder);
     if (fresh.size) {
       this.sweep = true;
       await stateDirectory(folder, directory);
@@ -234,15 +211,12 @@ export class KernelStateFile {
         }
       });
     };
-    if (this.index) {
-      if (keep.size) await verifyPages();
-      await this.index.save(JSON.parse(snapshot));
-    } else await this.transaction.commit(folder, snapshot, counts, historyEvents, keep.size ? verifyPages : undefined);
+    await this.index.save(folder, snapshot, counts, historyEvents, keep.size ? verifyPages : undefined);
     for (const key of this.signatures.keys()) if (!keep.has(key)) this.signatures.delete(key);
     for (const [cell, ref] of bindings) this.sealed.set(cell, ref);
     if ([...this.previous].some(key => !keep.has(key))) this.sweep = true;
     this.previous = keep;
-    if (this.sweep && !this.index) {
+    if (this.sweep && this.index.collect) {
       // A retained migration backup may still reference earlier output pages.
       // Only published references decide retention. A crash before the
       // index replacement leaves unreferenced bytes until a successful save.
@@ -277,6 +251,7 @@ export async function readProjectState(projectRoot: string, observation: boolean
   try { await fs.lstat(folder); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if (!records) await requireStandalone(folder);
     requireThat(!records?.read('notebook', 'index'), 'unavailable', 'Notebook files are missing. Restore the matching project backup.');
     return null;
   }

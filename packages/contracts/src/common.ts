@@ -1,3 +1,4 @@
+import { stageFile, syncDirectory } from './durable-file.js';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -19,20 +20,12 @@ export async function readJson<T>(file: string, fallback?: T): Promise<T> {
   try { return JSON.parse(await fs.readFile(file, 'utf8')); }
   catch (e: any) { if (e.code === 'ENOENT' && fallback !== undefined) return fallback; throw e; }
 }
-// Makes a rename or a new name in a directory durable. Windows refuses to flush a
-// directory (EPERM); NTFS journals the change itself.
-async function syncDirectory(directory: string) {
-  if (process.platform === 'win32') return;
-  const d = await fs.open(directory, 'r');
-  try { await d.sync(); } finally { await d.close(); }
-}
 // Acknowledgements follow file fsync, rename and directory fsync. One application
 // writer holds the project lease; this is not a second Core execution journal.
 export async function atomicJson(file: string, value: unknown) { return atomicBytes(file, JSON.stringify(value) + '\n'); }
 export async function atomicBytes(file: string, value: string | Uint8Array) {
   const tmp = file + '.' + randomUUID() + '.tmp';
-  const h = await fs.open(tmp, 'wx', 0o600);
-  try { await h.writeFile(value); await h.sync(); } finally { await h.close(); }
+  await stageFile(tmp, value);
   try {
     await fs.rename(tmp, file);
     await syncDirectory(path.dirname(file));

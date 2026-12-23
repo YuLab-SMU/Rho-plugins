@@ -1,4 +1,5 @@
 export * from './common.js';
+export { VersionedJsonIndex } from './versioned-json.js';
 export * from './declarations.js';
 export { observeExecutable } from './executable.js';
 export * from './timeline.js';
