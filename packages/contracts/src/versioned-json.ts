@@ -33,11 +33,9 @@ async function journal(folder: string, filename: string, counters: readonly stri
 // the journal with synchronized file-integrity writes first. Then flush the
 // index on the same volume, before publishing either file. Keep the separate
 // directory sync after all renames. Other systems retain both file syncs.
-const { constants } = fs;
-const syncJournal = process.platform === 'darwin' && !!constants.O_SYNC;
-async function stageJournal(file: string, bytes: string) {
+async function stageJournal(file: string, bytes: string, synchronous: boolean) {
+  const { constants } = fs;
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
-  let synchronous = syncJournal;
   let handle;
   try { handle = await fs.open(file, synchronous ? flags | constants.O_SYNC : flags, 0o600); }
   catch (error: any) {
@@ -151,7 +149,10 @@ export class VersionedJsonIndex<K extends string> {
     const indexTmp = file + '.' + randomUUID() + '.tmp';
     const logTmp = target + '.' + randomUUID() + '.tmp';
     try {
-      const log = stageJournal(logTmp, record);
+      // Browser entries share schemas from this package. Access native
+      // globals only when executing a standalone file write.
+      const syncJournal = process.platform === 'darwin' && !!fs.constants.O_SYNC;
+      const log = stageJournal(logTmp, record, syncJournal);
       // Only private staging overlaps the page checks. Drain all work on
       // error before cleanup or a later writer can reuse the directory.
       const writes = await Promise.allSettled([log, stageFile(indexTmp, bytes, syncJournal ? log : undefined), verifyPages?.()]);

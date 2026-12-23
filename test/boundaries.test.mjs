@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
@@ -59,4 +60,14 @@ test('package imports stay within their owner and declared dependencies; contrac
     'digest', 'now', 'objectSchema', 'parseSkillFile', 'observeExecutable', 'publicResource', 'readJson', 'refSchema',
     'requireThat', 'stateDirectory', 'text', 'timelineActions', 'timelineContract', 'timelineEventSchema', 'timelineLabel', 'timelineLabelChars', 'timelineOutcomes', 'validateDeclarationEnvelope', 'version'
   ].sort());
+});
+
+test('the UI can import shared contracts without a Node process global', () => {
+  // Import in a fresh module graph so the headless import above cannot mask
+  // top-level side effects in any of the re-exported file primitives.
+  execFileSync(process.execPath, ['--input-type=module', '--eval', `
+    delete globalThis.process;
+    const { refSchema } = await import('@rho-workspace/plugin-contracts');
+    if (refSchema.type !== 'object') throw Error('Missing shared schema');
+  `], { cwd: root, stdio: 'pipe' });
 });
