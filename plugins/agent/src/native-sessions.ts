@@ -1,5 +1,5 @@
 import fs, { constants } from 'node:fs';
-import { nodeSqlite } from '@rho-workspace/plugin-contracts';
+import { nodeSqlite } from './sqlite.js';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
