@@ -19,13 +19,16 @@ export interface MediaViewProps {
   fit?: boolean;
   onSize?: (size: { width: number; height: number }) => void;
 }
-type Loaded = { url: string; bytes: number; mimeType: string } | { problem: string };
+type Loaded = { request: object; url: string; bytes: number; mimeType: string } | { problem: string };
 
 const message = { padding: '12px 14px', margin: 0, fontSize: 13, color: 'var(--color-muted, #596560)' } as const;
 
 export function MediaView(props: MediaViewProps) {
   const resource = props.view.bindings.data as Ref | undefined;
   const title = typeof props.view.props.title === 'string' ? props.view.props.title : 'media';
+  // Drop the old <img> in the same render that retires its request. An
+  // effect cleanup can otherwise revoke the URL while the image still uses it.
+  const request = useMemo(() => ({}), [props.client, props.projectId, resource?.id, resource?.version, props.active, props.maxReadBytes, props.maxDisplayBytes, props.mimeType, title]);
   const [state, setState] = useState<Loaded | { problem: 'reading' } | null>(null);
 
   useEffect(() => {
@@ -41,20 +44,20 @@ export function MediaView(props: MediaViewProps) {
         const resolvedMime = props.mimeType ?? (/\.pdf$/i.test(title) ? 'application/pdf' : 'application/octet-stream');
         const blob = new Blob([bytes], { type: resolvedMime });
         url = URL.createObjectURL(blob);
-        setState({ url, bytes: bytes.length, mimeType: resolvedMime });
+        setState({ request, url, bytes: bytes.length, mimeType: resolvedMime });
       } catch (error: any) {
         if (live) setState({ problem: error?.error?.message ?? error?.message ?? 'This media could not be read.' });
       }
     })();
     return () => { live = false; controller.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [props.client, props.projectId, resource?.id, resource?.version, props.active, props.maxReadBytes, props.maxDisplayBytes, props.mimeType, title]);
+  }, [request]);
 
   const label = useMemo(() => typeof resource?.version === 'string' ? resource.version.slice(0, 8) : '', [resource?.version]);
 
   // An inactive view is not reading: it is waiting for its tab to be selected, and saying
   // "Reading" forever would describe work that never started.
-  if (!props.active && !state) return <p data-rho-view-state="empty" style={message}>{title}{label && <> · version {label}</>} — open this tab to load it.</p>;
-  if (!state || 'problem' in state && state.problem === 'reading') return <p data-rho-view-state="loading" style={message}>Reading {title}…</p>;
+  if (!props.active) return <p data-rho-view-state="empty" style={message}>{title}{label && <> · version {label}</>} — open this tab to load it.</p>;
+  if (!state || 'request' in state && state.request !== request || 'problem' in state && state.problem === 'reading') return <p data-rho-view-state="loading" style={message}>Reading {title}…</p>;
   if ('problem' in state) return <p data-rho-view-state="error" style={message} role="status">{state.problem}{label && <> · version {label}</>}</p>;
   if (state.mimeType === 'application/pdf' || /\.pdf$/i.test(title)) {
     return <div data-rho-view-state="ready" className="rho-media-pdf" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%' }}>
