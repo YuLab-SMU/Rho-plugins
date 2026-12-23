@@ -180,3 +180,29 @@ test('terminal reads are bounded by the save they observe and recover after a fa
     assert.deepEqual(await host.retainedCommands(), []);
   } finally { release.resolve(); }
 });
+
+test('a command burst shares only the pending snapshot, never an earlier disk acknowledgement', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let writes = 0;
+  const { root } = await interceptWrite(t, 'console/terminal-commands.json', async () => {
+    if (++writes === 1) { entered.resolve(); await release.promise; }
+    return false;
+  });
+  const host = new TerminalHost(root);
+  try {
+    const rows = await host.log.load();
+    const first = host.log.save();
+    await entered.promise;
+    const next = host.log.save();
+    assert.notEqual(next, first);
+    for (let i = 0; i < 10; i++) {
+      rows.push({ command: 'echo ' + i, by: ['operator'], state: 'exited' });
+      assert.equal(host.log.save(), next);
+    }
+    release.resolve();
+    assert.equal(await first, true);
+    assert.equal(await next, true);
+    assert.equal(writes, 2);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, '.rho/plugins/console/terminal-commands.json'), 'utf8')), rows);
+  } finally { release.resolve(); await host.shutdown(); }
+});

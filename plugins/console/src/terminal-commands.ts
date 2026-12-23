@@ -100,6 +100,7 @@ function withoutEndMark(rows: Line[], line: string) {
 export class CommandLog {
   private commands: TerminalCommand[] | null = null;
   private writing: Promise<boolean> = Promise.resolve(true);
+  private queued = false;
   private realRoot: string | null = null;
   constructor(private root: string, private folder: () => Promise<string>, private limits: () => CommandLimits, private changed: () => void) {}
 
@@ -120,8 +121,17 @@ export class CommandLog {
     return commands;
   }
   save() {
-    if (!this.commands) return this.writing;
-    this.writing = this.writing.then(async () => atomicJson(path.join(await this.folder(), 'terminal-commands.json'), this.commands ?? [])).then(() => true, () => false);
+    // A burst of completed commands used to enqueue one full rewrite per
+    // start and exit, each serializing the same latest array. Share the
+    // pending snapshot until serialization begins. Any later change gets
+    // its own acknowledgement behind the write already in flight.
+    if (!this.commands || this.queued) return this.writing;
+    this.queued = true;
+    this.writing = this.writing.then(async () => {
+      let folder: string;
+      try { folder = await this.folder(); } finally { this.queued = false; }
+      await atomicJson(path.join(folder, 'terminal-commands.json'), this.commands ?? []);
+    }).then(() => true, () => false);
     return this.writing;
   }
   private async outputs() { const dir = path.join(await this.folder(), 'terminal-output'); await fs.mkdir(dir, { recursive: true, mode: 0o700 }); return dir; }
