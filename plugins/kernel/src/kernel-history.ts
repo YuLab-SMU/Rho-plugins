@@ -1,7 +1,8 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
 import type { Language, SessionRecord, CellRecord, PersistedKernelState, CheckpointRecord, KernelLeaseSummary, Places } from './kernel-types.js';
-import { digest, canonical, type ProjectRecords, now, type TimelineEvent, timelineLabel, readJson } from '@rho-workspace/plugin-contracts';
+import { digest, canonical, type ProjectRecords, now, type TimelineEvent, timelineLabel } from '@rho-workspace/plugin-contracts';
 import { readProjectState, upgradeProblem } from './output-store.js';
 import { inspectKernelLeases } from './kernel-leases.js';
 import { ended } from './runner-io.js';
@@ -143,8 +144,8 @@ export async function readKernelHistory(projectRoot: string, records?: ProjectRe
 }
 
 // Cold, schema-compatible kernel.read view when no live KernelHost or supervisor lease is active.
-export async function readKernelSnapshotCold(projectRoot: string, limit = 200, cellId?: string) {
-  const history = await readKernelHistory(projectRoot);
+export async function readKernelSnapshotCold(projectRoot: string, limit = 200, cellId?: string, records?: ProjectRecords) {
+  const history = await readKernelHistory(projectRoot, records);
   const cells = cellId ? history.cells.filter(c => c.cellId === cellId) : history.cells.slice(-limit);
   return {
     sessions: [...history.sessions].reverse(),
@@ -168,9 +169,9 @@ export function kernelEvents({ sessions, cells, omitted }: Pick<Awaited<ReturnTy
 }
 
 // Cold read-only view of configured remote compute places without allocating a KernelHost.
-export async function readKernelPlacesCold(projectRoot: string): Promise<Places> {
+export async function readKernelPlacesCold(projectRoot: string, metadata = fileMetadata): Promise<Places> {
   const folder = path.join(projectRoot, '.rho/plugins/kernel');
-  const state = await readJson<Partial<Places>>(path.join(folder, 'places.json'), {});
+  const state = await metadata.readJson<Partial<Places>>(path.join(folder, 'places.json'), {});
   return {
     places: (state.places ?? []).map(p => ({ ...p, via: p.via ?? 'ssh' })),
     use: { r: state.use?.r ?? 'local', python: state.use?.python ?? 'local' },

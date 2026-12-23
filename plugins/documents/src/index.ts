@@ -1,3 +1,4 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation, viewPresentation } from './presentation.js';
@@ -5,7 +6,7 @@ import { operationContracts } from './operations.js';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { atomicBytes, atomicJson, canonical, confined, digest, now, readJson, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
+import { atomicBytes, atomicJson, canonical, confined, digest, now, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
 import { apply, compose, inverse, snapshot as historySnapshot, statuses, summarize, transport, validateHistory, type Delta, type EditRecord } from './history.js';
 import { mergeLimits, mergeText, span } from './merge.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
@@ -60,9 +61,10 @@ export interface DocumentPaths { resolve(relative: string, missing?: boolean): P
 export async function peekDocument(
   projectRoot: string,
   relative: string,
-  options: { paths?: DocumentPaths; maxBufferBytes?: number; maxRecordBytes?: number } = {},
+  options: { metadata?: typeof fileMetadata; paths?: DocumentPaths; maxBufferBytes?: number; maxRecordBytes?: number } = {},
 ): Promise<PeekedDocument | null> {
   if (relative.split(/[\\/]/).some(p => ['.rho', '.git'].includes(p))) return null;
+  const metadata = options.metadata ?? fileMetadata;
   const maxBufferBytes = options.maxBufferBytes ?? documentLimits.maxBufferBytes;
   const maxRecordBytes = options.maxRecordBytes ?? documentLimits.maxRecordBytes;
   let file: string;
@@ -86,8 +88,8 @@ export async function peekDocument(
 
   let doc: DocumentState | null = null;
   try {
-    const st = await fs.stat(recordFile);
-    if (st.size <= maxRecordBytes) doc = await readJson<DocumentState | null>(recordFile, null);
+    const st = await metadata.stat(recordFile);
+    if (st.size <= maxRecordBytes) doc = await metadata.readJson<DocumentState | null>(recordFile, null);
   } catch { /* no buffer record on disk */ }
 
   let diskText: string | null = null;
@@ -123,7 +125,7 @@ export async function peekDocument(
   }
 
   try {
-    const baseText = await fs.readFile(path.join(docsDir, id + '.base'), 'utf8');
+    const baseText = await metadata.text(path.join(docsDir, id + '.base'));
     if (digest(baseText) === doc.diskDigest) {
       const merged = mergeText(baseText, doc.content, diskText, mergeLimits);
       if (merged !== null) {
@@ -141,7 +143,7 @@ export const documentLimits = { maxBufferBytes: 1024 * 1024, maxTotalBytes: 8 * 
 export const summarizeDocument = (doc: DocumentState) => ({ id: doc.id, path: doc.path, version: doc.version, revision: doc.revision ?? doc.version - 1, dirty: doc.dirty, diskDigest: doc.diskDigest, author: doc.author, acknowledgedAt: doc.acknowledgedAt, bytes: Buffer.byteLength(doc.content) });
 export class Documents {
   limits: typeof documentLimits;
-  constructor(public root: string, limits: Partial<typeof documentLimits> = {}, private paths?: DocumentPaths) {
+  constructor(public root: string, limits: Partial<typeof documentLimits> = {}, private paths?: DocumentPaths, private metadata = fileMetadata) {
     this.limits = { ...documentLimits, ...limits };
     requireThat(Number.isSafeInteger(this.limits.maxReceipts) && this.limits.maxReceipts > 0, 'invalid', 'Document maxReceipts must be a positive integer.');
     for (const name of ['maxHistoryEntries', 'maxHistoryEdits'] as const) requireThat(Number.isSafeInteger(this.limits[name]) && this.limits[name] > 0, 'invalid', 'Document history limits must be positive integers.', { limit: name });
@@ -162,10 +164,15 @@ export class Documents {
   // unsaved text: the base for merging a later disk change. It is one earlier buffer, so
   // maxBufferBytes bounds it; it is removed when the buffer and its file agree again.
   private async basePath(id: string) { return path.join(await this.directory(), id + '.base'); }
-  private async keepBase(doc: DocumentState) { if (!doc.dirty) await atomicBytes(await this.basePath(doc.id), doc.content); }
+  private async keepBase(doc: DocumentState) {
+    if (doc.dirty) return;
+    const file = await this.basePath(doc.id);
+    if (this.metadata.handles(file)) return doc.content;
+    await atomicBytes(file, doc.content);
+  }
   private async dropBase(id: string) { await fs.rm(await this.basePath(id), { force: true }); }
   private async base(doc: DocumentState) {
-    try { const text = await fs.readFile(await this.basePath(doc.id), 'utf8'); return digest(text) === doc.diskDigest ? text : null; }
+    try { const text = await this.metadata.text(await this.basePath(doc.id)); return digest(text) === doc.diskDigest ? text : null; }
     catch (e: any) { if (e.code === 'ENOENT') return null; throw e; }
   }
   // Compare an incoming section replacement against the exact baseline of
@@ -176,18 +183,18 @@ export class Documents {
   }
   async list(): Promise<DocumentState[]> {
     const d = await this.directory();
-    const names = (await fs.readdir(d)).filter(n => /^[a-f0-9]{64}\.json$/.test(n));
+    const names = (await this.metadata.names(d)).filter(n => /^[a-f0-9]{64}\.json$/.test(n));
     requireThat(names.length <= this.limits.maxDocuments, 'limit', 'Document count exceeds the selected budget.', { limit: 'maxDocuments', maximum: this.limits.maxDocuments });
     const records = []; let bytes = 0;
     for (const name of names) {
-      bytes += (await fs.stat(path.join(d, name))).size;
+      bytes += (await this.metadata.stat(path.join(d, name))).size;
       requireThat(bytes <= this.limits.maxTotalRecordBytes, 'limit', 'Retained document state exceeds the aggregate byte budget.', { limit: 'maxTotalRecordBytes', maximum: this.limits.maxTotalRecordBytes });
       records.push(await this.read(name.slice(0, -5)));
     }
     return records;
   }
   async summaries() {
-    const names = (await fs.readdir(await this.directory())).filter(n => /^[a-f0-9]{64}\.json$/.test(n));
+    const names = (await this.metadata.names(await this.directory())).filter(n => /^[a-f0-9]{64}\.json$/.test(n));
     requireThat(names.length <= this.limits.maxDocuments, 'limit', 'Document metadata exceeds the selected count budget.', { limit: 'maxDocuments', maximum: this.limits.maxDocuments });
     const summaries = [];
     for (const name of names) summaries.push(summarizeDocument(await this.read(name.slice(0, -5))));
@@ -200,8 +207,8 @@ export class Documents {
   }
   async read(id: string) {
     const file = await this.record(id);
-    requireThat((await fs.stat(file)).size <= this.limits.maxRecordBytes, 'limit', 'Document state exceeds the selected record byte budget. Retained content is unchanged.', { limit: 'maxRecordBytes', maximum: this.limits.maxRecordBytes });
-    return this.normalize(await readJson<DocumentState>(file));
+    requireThat((await this.metadata.stat(file)).size <= this.limits.maxRecordBytes, 'limit', 'Document state exceeds the selected record byte budget. Retained content is unchanged.', { limit: 'maxRecordBytes', maximum: this.limits.maxRecordBytes });
+    return this.normalize(await this.metadata.readJson<DocumentState>(file));
   }
   // The buffer of a path when one exists, without creating it or following its file: for a
   // caller that only asks whether a file has unsaved text in Rho.
@@ -213,7 +220,7 @@ export class Documents {
   // Effective read-only text of a project document across both shared unsaved buffers and
   // external native disk edits, without creating directories or mutating document state.
   async peek(relative: string): Promise<PeekedDocument | null> {
-    return peekDocument(this.root, relative, { paths: this.paths, maxBufferBytes: this.limits.maxBufferBytes, maxRecordBytes: this.limits.maxRecordBytes });
+    return peekDocument(this.root, relative, { paths: this.paths, metadata: this.metadata, maxBufferBytes: this.limits.maxBufferBytes, maxRecordBytes: this.limits.maxRecordBytes });
   }
   async open(relative: string, author: string, server?: ServerFolder, access?: ServerDocumentIO) {
     if (server) {
@@ -298,11 +305,13 @@ export class Documents {
       this.recordEdit(doc, before, edits, 'edit', requestDigest, changeId, changeId, changeId);
     }
     doc.diskDigest = actual; doc.dirty = content !== disk;
-    if (doc.dirty) await atomicBytes(await this.basePath(doc.id), disk); else await this.dropBase(doc.id);
-    await this.persist(doc);
+    if (!this.metadata.handles(await this.basePath(doc.id))) {
+      if (doc.dirty) await atomicBytes(await this.basePath(doc.id), disk); else await this.dropBase(doc.id);
+    }
+    await this.persist(doc, undefined, disk);
     return doc;
   }
-  private async persist(doc: DocumentState, all?: DocumentState[]) {
+  private async persist(doc: DocumentState, all?: DocumentState[], base?: string) {
     const bytes = Buffer.byteLength(doc.content);
     requireThat(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(doc.content), 'invalid', 'Document text contains an unpaired Unicode surrogate.');
     requireThat(bytes <= this.limits.maxBufferBytes, 'limit', 'Edit exceeds the buffer byte limit.', { limit: 'maxBufferBytes', maximum: this.limits.maxBufferBytes });
@@ -314,7 +323,13 @@ export class Documents {
     requireThat(doc.receipts.length <= this.limits.maxReceipts, 'limit', 'Document receipts exceed configured retention; existing state is retained.', { limit: 'maxReceipts', maximum: this.limits.maxReceipts });
     const recordBytes = Buffer.byteLength(JSON.stringify(doc)) + 1;
     requireThat(recordBytes <= this.limits.maxRecordBytes && recordBytes + others.reduce((n, d) => n + Buffer.byteLength(JSON.stringify(d)) + 1, 0) <= this.limits.maxTotalRecordBytes, 'limit', 'Document state byte budget reached; acknowledged content is retained.', { limit: 'documentRecords', maxRecordBytes: this.limits.maxRecordBytes, maxTotalRecordBytes: this.limits.maxTotalRecordBytes });
-    await atomicJson(await this.record(doc.id), doc);
+    const file = await this.record(doc.id);
+    if (this.metadata.handles(file)) {
+      const batch: { file: string; value: unknown }[] = [{ file, value: doc }];
+      if (!doc.dirty || base !== undefined) batch.push({ file: await this.basePath(doc.id),
+        value: doc.dirty ? Buffer.from(base!).toString('base64') : null });
+      await this.metadata.commit(batch);
+    } else await atomicJson(file, doc);
   }
   private async current(id: string, expectedVersion: number) {
     const doc = await this.read(id);
@@ -363,14 +378,14 @@ export class Documents {
     const prior = doc.undo.at(-1);
     const lastEntry = doc.history.at(-1);
     const joins = prior && prior.group === group && prior.author === author && lastEntry?.kind === 'edit' && lastEntry.undoGroup === group && lastEntry.author === author;
-    await this.keepBase(doc);
+    const base = await this.keepBase(doc);
     if (!joins) doc.undo.push({ content: doc.content, group, author, changeIds: [changeId] });
     else prior.changeIds = [...(prior.changeIds ?? []), changeId].slice(-this.limits.maxHistoryEntries);
     for (const e of sorted.reverse()) doc.content = doc.content.slice(0, e.from) + e.insert + doc.content.slice(e.to);
     doc.version++; doc.dirty = doc.pendingSave ? true : doc.diskDigest === undefined ? true : digest(doc.content) !== doc.diskDigest;
     const result = this.acknowledge(doc, 'edit', requestDigest, author, now(), change);
     this.recordEdit(doc, before, deltas, 'edit', requestDigest, changeId, group, joins ? lastEntry!.groupId : changeId);
-    await this.persist(doc);
+    await this.persist(doc, undefined, base);
     return { ...doc, ...(result.receipt ? { receipt: result.receipt } : {}) };
   }
   async undo(id: string, expectedVersion: number, author: string, change?: DocumentChange): Promise<DocumentResult> {
@@ -378,13 +393,13 @@ export class Documents {
     if (receipt) return { ...doc, receipt };
     const previous = doc.undo.pop();
     requireThat(previous, 'condition', 'There is no acknowledged undo group.');
-    await this.keepBase(doc);
+    const base = await this.keepBase(doc);
     const before = doc.content;
     doc.content = previous.content; doc.version++; doc.dirty = doc.pendingSave ? true : doc.diskDigest === undefined ? true : digest(doc.content) !== doc.diskDigest;
     const result = this.acknowledge(doc, 'undo', requestDigest, author, now(), change);
     const changeId = change?.changeId ?? 'legacy:' + randomUUID();
     this.recordEdit(doc, before, [{ from: 0, to: before.length, insert: doc.content, removed: before }], 'undo', requestDigest, changeId, 'global-undo', changeId, previous.changeIds ?? []);
-    await this.persist(doc); return { ...doc, ...(result.receipt ? { receipt: result.receipt } : {}) };
+    await this.persist(doc, undefined, base); return { ...doc, ...(result.receipt ? { receipt: result.receipt } : {}) };
   }
   async history(id: string) {
     const doc = await this.read(id);
@@ -424,13 +439,13 @@ export class Documents {
     const netLater = later.length ? [{ ...later.at(-1)!, edits: compose(after, later) }] : [];
     const reverse = transport(inverse(forward), netLater);
     const current = doc.content;
-    await this.keepBase(doc);
+    const base = await this.keepBase(doc);
     doc.content = apply(current, reverse);
     doc.undo.push({ content: current, group: kind + ':' + change.changeId, author, changeIds: [change.changeId] });
     doc.version++; doc.dirty = doc.pendingSave ? true : doc.diskDigest === undefined ? true : digest(doc.content) !== doc.diskDigest;
     const result = this.acknowledge(doc, kind, requestDigest, author, now(), change);
     this.recordEdit(doc, current, reverse, kind, requestDigest, change.changeId, kind, change.changeId, entries.map(e => e.changeId));
-    await this.persist(doc); return { ...doc, ...(result.receipt ? { receipt: result.receipt } : {}) };
+    await this.persist(doc, undefined, base); return { ...doc, ...(result.receipt ? { receipt: result.receipt } : {}) };
   }
   async save(id: string, expectedVersion: number, expectedDiskDigest: string | null, author: string, change?: DocumentChange, access?: ServerDocumentIO): Promise<DocumentResult> {
     const { doc, requestDigest, receipt } = await this.mutation(id, expectedVersion, 'save', { expectedDiskDigest }, author, change);
@@ -476,7 +491,9 @@ export class Documents {
     delete doc.pendingSave;
     doc.diskDigest = digest(doc.content); doc.dirty = false;
     const result = this.acknowledge(doc, 'save', requestDigest, author, now(), change);
-    await this.persist(doc); await this.dropBase(doc.id); return result;
+    await this.persist(doc);
+    if (!this.metadata.handles(await this.basePath(doc.id))) await this.dropBase(doc.id);
+    return result;
   }
   async abandonSave(id: string, expectedVersion: number, pendingRequestDigest: string, author: string, change: DocumentChange): Promise<DocumentResult> {
     requireThat(change, 'invalid', 'Abandoning a pending save requires changeId and expectedRevision.');
@@ -539,7 +556,7 @@ export class Documents {
     requireThat(!imported.path.split('/').some(p => ['.rho', '.git'].includes(p)), 'scope', 'Internal state is not an editable document.');
     const { file: target, relative } = await this.source(imported.path);
     requireThat(digest(relative) === imported.id, 'invalid', 'Restored document identity does not match its project-relative path.');
-    const current = await readJson<DocumentState | null>(await this.record(imported.id), null);
+    const current = await this.metadata.readJson<DocumentState | null>(await this.record(imported.id), null);
     if (current) {
       const retained = this.normalize(current);
       const matches = retained.content === imported.content && retained.version === imported.version && retained.revision === imported.revision && canonical(retained.history) === canonical(imported.history) && canonical(retained.receipts) === canonical(imported.receipts) && canonical(retained.undo) === canonical(imported.undo);

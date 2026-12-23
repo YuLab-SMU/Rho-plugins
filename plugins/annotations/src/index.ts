@@ -1,9 +1,10 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation } from './presentation.js';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicJson, canonical, digest, now, readJson, requireThat, stateDirectory, type DocumentSnapshotSource, type ResourceRef } from '@rho-workspace/plugin-contracts';
+import { canonical, digest, now, requireThat, stateDirectory, type DocumentSnapshotSource, type ResourceRef } from '@rho-workspace/plugin-contracts';
 import { inputs, outputs, feedbackComposerPropsSchema } from './contract.js';
 import { lineRangeOf, quoteOf, rowSignature, suggestEpistemicStance, type EpistemicStance } from './projection.js';
 export * from './projection.js';
@@ -139,10 +140,10 @@ function formatCompactRowPreview(rows: unknown, maxChars = 180): string | undefi
 
 // Cold, zero-wakeup, zero-mutation summary of open annotations for Work Graph digests and reads.
 // Never creates directories or records read receipts.
-export async function readOpenAnnotationSummaries(projectRoot: string): Promise<OpenAnnotationSummary[]> {
+export async function readOpenAnnotationSummaries(projectRoot: string, metadata = fileMetadata): Promise<OpenAnnotationSummary[]> {
   try {
     const resolved = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
-    const list = await readJson<any[]>(path.join(resolved, '.rho', 'plugins', 'annotations', 'state.json'), []);
+    const list = await metadata.readJson<any[]>(path.join(resolved, '.rho', 'plugins', 'annotations', 'state.json'), []);
     if (!Array.isArray(list)) return [];
     const out: OpenAnnotationSummary[] = [];
     for (const t of list) {
@@ -186,10 +187,10 @@ export async function readOpenAnnotationSummaries(projectRoot: string): Promise<
 }
 
 // Cold, zero-wakeup, zero-mutation detail view of a single annotation thread for Work Graph drill-down.
-export async function readAnnotationThreadCold(projectRoot: string, annotationId: string): Promise<ColdAnnotationThread | null> {
+export async function readAnnotationThreadCold(projectRoot: string, annotationId: string, metadata = fileMetadata): Promise<ColdAnnotationThread | null> {
   try {
     const resolved = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
-    const list = await readJson<any[]>(path.join(resolved, '.rho', 'plugins', 'annotations', 'state.json'), []);
+    const list = await metadata.readJson<any[]>(path.join(resolved, '.rho', 'plugins', 'annotations', 'state.json'), []);
     if (!Array.isArray(list)) return null;
     const t = list.find(item => item && String(item.annotationId) === annotationId);
     if (!t) return null;
@@ -241,9 +242,9 @@ export interface AnnotationSources {
 }
 export class Annotations {
   limits: typeof annotationLimits;
-  constructor(public root: string, public sources: AnnotationSources, limits: Partial<typeof annotationLimits> = {}) { this.limits = { ...annotationLimits, ...limits }; }
+  constructor(public root: string, public sources: AnnotationSources, limits: Partial<typeof annotationLimits> = {}, private metadata = fileMetadata) { this.limits = { ...annotationLimits, ...limits }; }
   private async file() { return path.join(await stateDirectory(this.root, '.rho/plugins/annotations'), 'state.json'); }
-  async state(): Promise<any[]> { return readJson<any[]>(await this.file(), []); }
+  async state(): Promise<any[]> { return this.metadata.readJson<any[]>(await this.file(), []); }
   async list() { return Promise.all((await this.state()).map(thread => this.read(thread.annotationId))); }
   async read(annotationId: string, reader?: string) {
     const all = await this.state();
@@ -257,7 +258,7 @@ export class Annotations {
         const nextReads = [...reads.filter(r => r.principal !== reader), { principal: reader, at: now(), versionRead: thread.version }].slice(-128);
         thread = { ...thread, reads: nextReads };
         const nextAll = all.map(t => t.annotationId === annotationId ? thread : t);
-        await atomicJson(await this.file(), nextAll);
+        await this.metadata.atomicJson(await this.file(), nextAll);
       }
     }
     let sourceStatus: any = { state: 'snapshot-retained' };
@@ -389,7 +390,7 @@ export class Annotations {
     if (b.stance === null) delete next.stance;
     const state = all.map(t => t === current ? next : t);
     requireThat(Buffer.byteLength(JSON.stringify(state)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation metadata budget reached.');
-    await atomicJson(await this.file(), state);
+    await this.metadata.atomicJson(await this.file(), state);
     return next;
   }
   async delete(b: any, author: string, human = false) {
@@ -403,7 +404,7 @@ export class Annotations {
       requireThat(current.version === b.expectedVersion, 'stale', 'Annotation advanced; read the current thread before deleting.', { actualVersion: current.version });
     }
     const next = all.filter(t => t.annotationId !== b.annotationId);
-    await atomicJson(await this.file(), next);
+    await this.metadata.atomicJson(await this.file(), next);
     return { annotationId: b.annotationId, deleted: true };
   }
   async decide(b: any, author: string, human = false) {
@@ -434,7 +435,7 @@ export class Annotations {
     const next = { ...current, version, decisions: [...decisions, record], receipts, receipt, retainedFromVersion: receipts[0].version };
     const state = all.map(t => t === current ? next : t);
     requireThat(Buffer.byteLength(JSON.stringify(state)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation metadata budget reached.');
-    await atomicJson(await this.file(), state); return next;
+    await this.metadata.atomicJson(await this.file(), state); return next;
   }
   private async submit(b: any, author: string, reply: boolean, preview?: any[]) {
     requireThat(/^[A-Za-z0-9._:@-]{1,128}$/.test(b.annotationId) && /^[A-Za-z0-9._:@-]{1,128}$/.test(b.changeId) && Number.isSafeInteger(b.expectedVersion), 'invalid', 'Invalid annotation identity or conditional version.');
@@ -602,7 +603,7 @@ export class Annotations {
     const next = [...all.filter(t => t.annotationId !== b.annotationId), result];
     requireThat(Buffer.byteLength(JSON.stringify(next)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation metadata byte budget reached.', { limit: 'maxAnnotationBytes', maximum: this.limits.maxAnnotationBytes });
     if (preview) preview.splice(0, preview.length, ...next);
-    else await atomicJson(await this.file(), next);
+    else await this.metadata.atomicJson(await this.file(), next);
     return result;
   }
   async prepareRestore(threads: any[]) {
@@ -664,7 +665,7 @@ export class Annotations {
     return { state: current, report, preExistingRetained };
   }
   async commitRestore(prepared: { state: any[]; report: any[] }) {
-    await atomicJson(await this.file(), prepared.state);
+    await this.metadata.atomicJson(await this.file(), prepared.state);
     return prepared.report;
   }
   async restore(threads: any[]) {

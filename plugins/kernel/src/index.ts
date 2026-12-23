@@ -1,3 +1,4 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { run, queue } from './run-queue.js';
@@ -5,7 +6,7 @@ import { feedAnswers, wireSupervisorStreams, connectSupervisor, recoveredSession
 import { ensure } from './session-launch.js';
 import { take, hold, marked, printed, resume, signal, remoteRunner, pump, cancelDispatch, append, answer, finish, end } from './runner-output.js';
 import { placeState, savePlaces, placeOf, resources, places, setPlace, check, disconnectFiles, browse, connectFiles, list, serverDocument, copy, servers, serverSkill } from './remote-places.js';
-import { parseSkillFile, digest, type ProjectRecords, requireThat, confined, stateDirectory, readJson, now, atomicBytes, atomicJson } from '@rho-workspace/plugin-contracts';
+import { parseSkillFile, digest, type ProjectRecords, requireThat, confined, stateDirectory, readJson, now, atomicBytes } from '@rho-workspace/plugin-contracts';
 import { readFileSync, constants as fsConstants } from 'node:fs';
 import { notebookPattern, completionTypes } from './contract.js';
 import { viewPresentations, presentation, operationPresentation } from './presentation.js';
@@ -167,7 +168,7 @@ export class KernelHost {
   // extensions.r and extensions.python: files a local session loads to describe what its plots draw
   // (the figures plugin's). A session on a server has none: its plots stay pictures.
   // keepSessions keeps local sessions alive under supervisor.mjs across Rho restarts and reattaches.
-  constructor(private root: string, private options: { records?: ProjectRecords; limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; hoploom?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] }; remoteExtensions?: { r?: string[]; python?: string[] } } = {}) {
+  constructor(private root: string, private options: { metadata?: typeof fileMetadata; records?: ProjectRecords; limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; hoploom?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] }; remoteExtensions?: { r?: string[]; python?: string[] } } = {}) {
     this.ssh = new Ssh(options.ssh ?? 'ssh');
     const limits = this.limits;
     this.hoploom = new Hoploom(options.hoploom ?? options.serverctl, { reuseS: 60, sessionS: limits.serverctlSessionS, readMs: limits.serverctlReadMs, skillBytes: limits.serverSkillBytes });
@@ -296,7 +297,7 @@ export class KernelHost {
     // The replay owner retains unacknowledged frames on any storage failure.
     try { await this.save(); } catch { return; }
     if (live.detaching || live.blocked || live.child !== channel) return;
-    this.options.onChange?.();
+    this.afterSave();
     if (live.supervised && !live.supervised.socket.destroyed && seq > 0) {
       live.supervised.socket.write(JSON.stringify({ op: 'ack', seq }) + '\n');
     } else if (live.remoteShim && !live.remoteShim.detached && live.child?.stdin && !live.child.stdin.destroyed && seq > 0) {
@@ -491,7 +492,10 @@ export class KernelHost {
   }
   // Output arrives in many small pieces; it is written at most twice a second.
   private soon() { this.options.onChange?.(); this.saveTimer ??= setTimeout(() => this.changed(), 500); }
-  private changed() { void this.save().then(() => this.options.onChange?.(), () => {}); }
+  // The record port announces durable saves with its commit. Keep the
+  // separate live progress signal for output not yet flushed to history.
+  private afterSave() { if (!this.options.records) this.options.onChange?.(); }
+  private changed() { void this.save().then(() => this.afterSave(), () => {}); }
 
   // A detached transport must not authorize replacing a potentially running workspace.
   connectedRemoteSessionIds() {
@@ -553,7 +557,7 @@ export class KernelHost {
   }
 
   async read(limit = 200, cellId?: string) {
-    if (!this.loading) return readKernelSnapshotCold(this.root, limit, cellId);
+    if (!this.loading) return readKernelSnapshotCold(this.root, limit, cellId, this.options.records);
     const sessions = await this.loading;
     const cells = cellId ? this.cells.filter(c => c.cellId === cellId) : this.cells.slice(-limit);
     return {
@@ -648,7 +652,7 @@ export class KernelHost {
       live.queue.splice(live.queue.indexOf(cell), 1);
       Object.assign(cell, { state: 'not-run', endedAt: now(), interrupt: { by, at: now() } });
       this.upsertReceipt(cell);
-      await this.save(); this.options.onChange?.(); this.finish(cell);
+      await this.save(); this.afterSave(); this.finish(cell);
     }
     return { cell: structuredClone(cell) };
   }
@@ -793,7 +797,7 @@ export class KernelHost {
     if (previous && previous.checkpointId !== ckptId) {
       await this.checkpointPath(previous, 'remove', live.place).catch(() => {});
     }
-    this.options.onChange?.();
+    this.afterSave();
     return ckpt;
   }
 
@@ -880,7 +884,7 @@ export class KernelHost {
         }
         if (key) this.checkpointReceipts.set(key, { requestDigest, checkpointId: null });
         if (prev || key) await this.save();
-        if (prev) this.options.onChange?.();
+        if (prev) this.afterSave();
         return { checkpoint: null };
       }
       if (forkTo) {
@@ -907,7 +911,7 @@ export class KernelHost {
           this.checkpoints.push(copy);
           this.checkpointReceipts.set(key!, { requestDigest, checkpointId: copy.checkpointId });
           await this.save();
-          this.options.onChange?.();
+          this.afterSave();
           return { checkpoint: structuredClone(copy) };
         }
       }
@@ -1126,7 +1130,7 @@ export class KernelHost {
           ...(typeof raw.bound === 'number' ? { bound: Math.max(0, Math.floor(raw.bound)) } : {}),
         };
         const indexPath = path.join(await this.folder(), 'inspected-figures.json');
-        const prev = await readJson<InspectedFigureEntry[]>(indexPath, []);
+        const prev = await (this.options.metadata ?? fileMetadata).readJson<InspectedFigureEntry[]>(indexPath, []);
         const entry: InspectedFigureEntry = {
           ...summary,
           expression: String(object.expression ?? input.name),
@@ -1138,7 +1142,7 @@ export class KernelHost {
         const merged = [entry, ...prev.filter(e => e.sha256 !== sha256)];
         const keep = merged.slice(0, this.limits.maxInspectedFigures);
         const drop = merged.slice(this.limits.maxInspectedFigures);
-        await atomicJson(indexPath, keep);
+        await (this.options.metadata ?? fileMetadata).atomicJson(indexPath, keep);
         for (const old of drop) await fs.rm(path.join(plotsDir, `inspected-${old.sha256.slice(0, 32)}.figure.json`), { force: true }).catch(() => {});
         object.figure = summary;
         live.inspectedFigures.set(cacheKey, summary);
@@ -1280,7 +1284,7 @@ export class KernelHost {
     requireThat(page === 1, 'not_found', 'No figure record is kept for this page.');
     // Also resolve plot variables described during kernel.inspect (cached under inspected-*.figure.json)
     // so Variables -> ObjectView supports interactive hover, brushing, Table linking and Agent selection.
-    const inspectedList = await readJson<InspectedFigureEntry[]>(path.join(await this.folder(), 'inspected-figures.json'), []);
+    const inspectedList = await (this.options.metadata ?? fileMetadata).readJson<InspectedFigureEntry[]>(path.join(await this.folder(), 'inspected-figures.json'), []);
     const inspected = inspectedList.find(e => e.sha256 === sha256);
     if (inspected) {
       const file = path.join(await this.plots(), `inspected-${sha256.slice(0, 32)}.figure.json`);

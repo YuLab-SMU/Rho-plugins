@@ -1,3 +1,4 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { accessSync, constants, existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
@@ -221,8 +222,8 @@ const whole = (n: unknown, low: number, high: number) => typeof n === 'number' &
 export class TerminalHost {
   private live = new Map<string, Live>();
   private log: CommandLog;
-  constructor(private root: string, private options: { limits?: Partial<TerminalLimits>; shell?: string; python?: string; env?: NodeJS.ProcessEnv; onChange?: () => void } = {}) {
-    this.log = new CommandLog(root, () => this.folder(), () => this.limits, () => this.changed());
+  constructor(private root: string, private options: { metadata?: typeof fileMetadata; limits?: Partial<TerminalLimits>; shell?: string; python?: string; env?: NodeJS.ProcessEnv; onChange?: () => void } = {}) {
+    this.log = new CommandLog(root, () => this.folder(), () => this.limits, () => this.changed(), options.metadata);
   }
   private get limits(): TerminalLimits { return { ...terminalLimits, ...this.options.limits }; }
   private changed() { this.options.onChange?.(); }

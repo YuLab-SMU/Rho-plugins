@@ -1,3 +1,4 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -102,12 +103,12 @@ export class CommandLog {
   private writing: Promise<boolean> = Promise.resolve(true);
   private queued = false;
   private realRoot: string | null = null;
-  constructor(private root: string, private folder: () => Promise<string>, private limits: () => CommandLimits, private changed: () => void) {}
+  constructor(private root: string, private folder: () => Promise<string>, private limits: () => CommandLimits, private changed: () => void, private metadata = fileMetadata) {}
 
   // The recorded commands; any still running when Rho closed ended unseen.
   async load() {
     if (this.commands) return this.commands;
-    const commands = await readJson<TerminalCommand[]>(path.join(await this.folder(), 'terminal-commands.json'), []);
+    const commands = await this.metadata.readJson<TerminalCommand[]>(path.join(await this.folder(), 'terminal-commands.json'), []);
     if (this.commands) return this.commands;
     this.realRoot = await fs.realpath(this.root).catch(() => this.root);
     let dirty = false;
@@ -130,7 +131,7 @@ export class CommandLog {
     this.writing = this.writing.then(async () => {
       let folder: string;
       try { folder = await this.folder(); } finally { this.queued = false; }
-      await atomicJson(path.join(folder, 'terminal-commands.json'), this.commands ?? []);
+      await this.metadata.atomicJson(path.join(folder, 'terminal-commands.json'), this.commands ?? []);
     }).then(() => true, () => false);
     return this.writing;
   }
@@ -443,10 +444,10 @@ export class CommandLog {
 }
 
 // Cold, zero-wakeup, zero-mutation read of retained terminal commands in chronological order.
-export async function readTerminalCommandsCold(projectRoot: string): Promise<TerminalCommand[]> {
+export async function readTerminalCommandsCold(projectRoot: string, metadata = fileMetadata): Promise<TerminalCommand[]> {
   const resolved = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
   const file = path.join(resolved, '.rho', 'plugins', 'console', 'terminal-commands.json');
-  const raw = await readJson<TerminalCommand[] | null>(file, null);
+  const raw = await metadata.readJson<TerminalCommand[] | null>(file, null);
   if (!Array.isArray(raw)) return [];
   return raw.map(c => ({
     ...c,

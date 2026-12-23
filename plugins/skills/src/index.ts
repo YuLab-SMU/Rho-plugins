@@ -1,9 +1,10 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { atomicBytes, atomicJson, confined, digest, now, readJson, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
+import { atomicBytes, confined, digest, now, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
 import { operationContracts } from './operations.js';
 import { operationPresentation, presentation } from './presentation.js';
 import type { changeKinds, evidenceKinds } from './contract.js';
@@ -99,10 +100,10 @@ export function lineDiff(before: string | null, after: string | null, maxLines: 
 // in the project's state folder). Writes are serial; reads never write.
 export class SkillsHost {
   private writing: Promise<unknown> = Promise.resolve();
-  constructor(private root: string, private options: { limits?: Partial<SkillsLimits>; onChange?: () => void } = {}) {}
+  constructor(private root: string, private options: { metadata?: typeof fileMetadata; limits?: Partial<SkillsLimits>; onChange?: () => void } = {}) {}
   private get limits(): SkillsLimits { return { ...skillsLimits, ...this.options.limits }; }
   private async state() { return stateDirectory(this.root, '.rho/plugins/skills'); }
-  private async journal(): Promise<{ changes: ChangeRecord[]; dropped: number }> { return readJson(path.join(await this.state(), 'changes.json'), { changes: [], dropped: 0 }); }
+  private async journal(): Promise<{ changes: ChangeRecord[]; dropped: number }> { return (this.options.metadata ?? fileMetadata).readJson(path.join(await this.state(), 'changes.json'), { changes: [], dropped: 0 }); }
   private async keep(content: string) {
     const folder = path.join(await this.state(), 'versions'), version = digest(content), file = path.join(folder, version);
     await fs.mkdir(folder, { recursive: true, mode: 0o700 });
@@ -237,7 +238,7 @@ export class SkillsHost {
       if (next !== null) await this.keep(next);
       await this.write(input.name, next);
       const record = await this.record(journal, { changeId: input.changeId, skill: input.name, kind: input.remove ? 'removed' : 'recorded', by, reason: input.reason.trim(), evidence: input.evidence ?? [], before: present?.version ?? null, after: next === null ? null : digest(next), undoes: null, request }, present?.content ?? null, next);
-      await atomicJson(path.join(await this.state(), 'changes.json'), journal);
+      await (this.options.metadata ?? fileMetadata).atomicJson(path.join(await this.state(), 'changes.json'), journal);
       this.options.onChange?.();
       const after = await this.current(input.name);
       return { skill: after && this.skill(input.name, after), change: await this.withDiff(record) };
@@ -265,7 +266,7 @@ export class SkillsHost {
       await this.write(input.name, restored);
       const record = await this.record(journal, { changeId: input.changeId, skill: input.name, kind: 'undone', by, reason: target.reason, evidence: target.evidence, before: target.after, after: target.before, undoes: target.id, request }, present?.content ?? null, restored);
       target.undoneBy = record.id;
-      await atomicJson(path.join(await this.state(), 'changes.json'), journal);
+      await (this.options.metadata ?? fileMetadata).atomicJson(path.join(await this.state(), 'changes.json'), journal);
       this.options.onChange?.();
       const after = await this.current(input.name);
       return { skill: after && this.skill(input.name, after), change: await this.withDiff(record) };
@@ -289,7 +290,7 @@ export class SkillsHost {
       await this.noticeOutside(journal, input.name, present);
       await this.keep(present.content);
       const record = await this.record(journal, { changeId: input.changeId, skill: input.name, kind: 'reviewed', by, reason, evidence, before: present.version, after: present.version, undoes: null, request }, present.content, present.content);
-      await atomicJson(path.join(await this.state(), 'changes.json'), journal);
+      await (this.options.metadata ?? fileMetadata).atomicJson(path.join(await this.state(), 'changes.json'), journal);
       this.options.onChange?.();
       return { skill: this.skill(input.name, present), change: await this.withDiff(record) };
     });

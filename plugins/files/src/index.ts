@@ -1,3 +1,4 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation } from './presentation.js';
@@ -9,7 +10,7 @@ const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, '
 export { ProjectPaths, type FilePaths, type SourceFolder } from './paths.js';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicBytes, atomicJson, canonical, confined, digest, Fault, now, readJson, requireThat, stateDirectory, type ResourceRef, objectSchema as obj, text } from '@rho-workspace/plugin-contracts';
+import { atomicBytes, canonical, confined, digest, Fault, now, requireThat, stateDirectory, type ResourceRef, objectSchema as obj, text } from '@rho-workspace/plugin-contracts';
 import { validateDeclarationEnvelope, publicResource, type Resource, type ResourceStore, type Declaration } from '@rho-workspace/plugin-contracts';
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
@@ -55,7 +56,7 @@ export interface VerifiedBatch extends VerifiedInventory {
 }
 export class Files {
   limits: typeof fileLimits;
-  constructor(public root: string, public projectId: string, limits: Partial<typeof fileLimits> = {}, public validators: DeclarationValidator[] = [], private paths?: FilePaths, private projectCatalog?: CatalogProjection, private verifier = new PageVerifier()) { this.limits = { ...fileLimits, ...limits }; }
+  constructor(public root: string, public projectId: string, limits: Partial<typeof fileLimits> = {}, public validators: DeclarationValidator[] = [], private paths?: FilePaths, private projectCatalog?: CatalogProjection, private verifier = new PageVerifier(), private metadata = fileMetadata) { this.limits = { ...fileLimits, ...limits }; }
   async sourceFile(relative: string, missing = false) { return this.paths ? this.paths.resolve(relative, missing) : { file: await confined(this.root, relative, missing), relative }; }
   validateDeclaration(declaration: Declaration) {
     validateDeclarationEnvelope(declaration);
@@ -69,7 +70,7 @@ export class Files {
   }
   private async registryFile() { this.root = await fs.realpath(this.root); return path.join(await stateDirectory(this.root, '.rho/plugins'), 'resources.json'); }
   private async ordinary() {
-    return readJson<Resource[]>(await confined(this.root, '.rho/plugins/resources.json', true), []);
+    return this.metadata.readJson<Resource[]>(await confined(this.root, '.rho/plugins/resources.json', true), []);
   }
   // Without a diagnostic sink the catalog must be complete. In particular,
   // partial observations cannot authorize allocation, publication or cleanup.
@@ -122,7 +123,7 @@ export class Files {
   // The application's operation may already be durable even if publication threw.
   private async reclaimUnpublished() {
     const file = path.join(path.dirname(await this.registryFile()), 'pending-snapshots.json');
-    const staged = await readJson<string[] | null>(file, null);
+    const staged = await this.metadata.readJson<string[] | null>(file, null);
     if (!staged) return;
     requireThat(Array.isArray(staged) && staged.length <= 128 && staged.every(v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)), 'condition', 'Invalid snapshot cleanup record.');
     const referenced = new Set([...(await this.ordinary()), ...(await this.list())].map(r => r.version));
@@ -131,7 +132,7 @@ export class Files {
     for (const name of await fs.readdir(directory)) {
       if (/^\.partial-[0-9a-f-]{36}$/.test(name)) await fs.rm(path.join(directory, name), { force: true });
     }
-    await fs.rm(file, { force: true });
+    await this.metadata.remove(file);
   }
   // An observation is independent of the original path. Registration deliberately
   // retains its live-file check; capture imports verified bytes under a new identity.
@@ -207,7 +208,7 @@ export class Files {
     const relative = path.relative(this.root, target).split(path.sep).join('/');
     const r: Resource = { ...metadata, path: relative, storage: relative, projectId: this.projectId, provenance: { ...metadata.provenance, restoredFrom: { projectId: metadata.projectId, path: metadata.path } } };
     try {
-      await atomicJson(await this.registryFile(), [...await this.ordinary(), r]);
+      await this.metadata.atomicJson(await this.registryFile(), [...await this.ordinary(), r]);
     } catch (e) {
       // A failure after rename must not remove a now-published snapshot.
       const saved = await this.ordinary();
@@ -270,7 +271,7 @@ export class Files {
       await snapshotFile(source, snapshots, Math.min(this.limits.maxFileBytes, remaining), sha);
     }
     const resource: Resource = { id, version: sha, projectId: this.projectId, owner: 'rho-plugins.' + declaration.kind, kind: declaration.kind, path: relative, bytes: checked.bytes, provenance, coverage, availability, storage, format: declaration.format };
-    await atomicJson(await this.registryFile(), [...(await this.ordinary()).filter(r => r.id !== id), resource]);
+    await this.metadata.atomicJson(await this.registryFile(), [...(await this.ordinary()).filter(r => r.id !== id), resource]);
     return resource;
   }
   // For an explicit migration the caller supplies the exact historical inventory.
@@ -289,7 +290,7 @@ export class Files {
         if (!missing.size) return;
         const total = [...missing.values()].reduce((sum, item) => sum + item.bytes, 0);
         requireThat(await this.storedBytes() + total <= this.limits.maxArtifactBytes, 'limit', 'The verified set exceeds the snapshot budget.', { limit: 'maxArtifactBytes', maximum: this.limits.maxArtifactBytes });
-        await atomicJson(pending, [...missing.keys()]);
+        await this.metadata.atomicJson(pending, [...missing.keys()]);
         const folder = await stateDirectory(this.root, '.rho/plugins/snapshots');
         for (const [sha, item] of missing) await snapshotFile(item.file, folder, this.limits.maxFileBytes, sha);
       });
@@ -298,10 +299,10 @@ export class Files {
         requireThat(!this.projectCatalog, 'condition', 'A project verification needs its operation publisher.');
         const entries = new Map((await this.ordinary()).map(r => [r.id, r]));
         for (const r of batch.resources) entries.set(r.id, r);
-        await atomicJson(await this.registryFile(), [...entries.values()]);
+        await this.metadata.atomicJson(await this.registryFile(), [...entries.values()]);
       }
       // Cleanup failure is recoverable by the next writer, never a failed commit.
-      await fs.rm(pending, { force: true }).catch(() => {});
+      await this.metadata.remove(pending).catch(() => {});
       return { resources: batch.resources.map(publicResource), integrity: batch.integrity, domain: batch.domain };
     });
   }

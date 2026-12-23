@@ -1,3 +1,4 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -5,7 +6,7 @@ import { createWriteStream, type WriteStream } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { atomicJson, canonical, confined, digest, now, readJson, requireThat, stateDirectory, timelineLabel, type TimelineEvent } from '@rho-workspace/plugin-contracts';
+import { atomicJson, canonical, confined, digest, now, requireThat, stateDirectory, timelineLabel, type TimelineEvent } from '@rho-workspace/plugin-contracts';
 import { ownGroup, signalGroup } from './process-group.js';
 import { operationContracts } from './operations.js';
 import { operationPresentation, presentation } from './presentation.js';
@@ -49,10 +50,10 @@ const requestKey = (by: string, changeId: string) => digest(canonical([by, chang
 const consoleRequestDigest = (command: string, cwd: string) => digest(canonical({ command, cwd }));
 
 // Cold, zero-wakeup, zero-mutation read of retained Console commands in chronological order.
-export async function readConsoleCommandsCold(projectRoot: string): Promise<ConsoleRecord[]> {
+export async function readConsoleCommandsCold(projectRoot: string, metadata = fileMetadata): Promise<ConsoleRecord[]> {
   const resolved = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
   const file = path.join(resolved, '.rho', 'plugins', 'console', 'commands.json');
-  const raw = await readJson<ConsoleRecord[] | null>(file, null);
+  const raw = await metadata.readJson<ConsoleRecord[] | null>(file, null);
   return Array.isArray(raw) ? raw.map(r => ({ ...r })) : [];
 }
 
@@ -73,7 +74,7 @@ export class ConsoleRunner {
   private submitting: Promise<void> = Promise.resolve();
   private running = new Map<string, Running>();
   private writing: Promise<void> = Promise.resolve();
-  constructor(private root: string, private options: { limits?: Partial<ConsoleLimits>; shell?: string; onChange?: () => void } = {}) {}
+  constructor(private root: string, private options: { metadata?: typeof fileMetadata; limits?: Partial<ConsoleLimits>; shell?: string; onChange?: () => void } = {}) {}
   private get limits(): ConsoleLimits { return { ...consoleLimits, ...this.options.limits }; }
   private async folder() { return stateDirectory(this.root, '.rho/plugins/console'); }
   private upsertReceipt(record: ConsoleRecord, requestDigest?: string) {
@@ -107,9 +108,9 @@ export class ConsoleRunner {
   private load() { return this.loading ??= this.readRecords(); }
   private async readRecords() {
     const folder = await this.folder();
-    const records = await readJson<ConsoleRecord[]>(path.join(folder, 'commands.json'), []);
-    this.receipts = await readJson<ConsoleRunReceipt[]>(path.join(folder, 'receipts.json'), []);
-    this.retired = new Map(Object.entries(await readJson<Record<string, RetiredCommand>>(path.join(folder, 'retired.json'), {})));
+    const records = await (this.options.metadata ?? fileMetadata).readJson<ConsoleRecord[]>(path.join(folder, 'commands.json'), []);
+    this.receipts = await (this.options.metadata ?? fileMetadata).readJson<ConsoleRunReceipt[]>(path.join(folder, 'receipts.json'), []);
+    this.retired = new Map(Object.entries(await (this.options.metadata ?? fileMetadata).readJson<Record<string, RetiredCommand>>(path.join(folder, 'retired.json'), {})));
     this.writtenRetired = this.retired.size;
     this.records = records;
     // A crash can leave both copies. Count each identity once, including legacy records.
@@ -135,6 +136,16 @@ export class ConsoleRunner {
       // fixed so a later eviction cannot land ahead of its retired identity.
       const commands = [...(this.records ?? [])], receipts = [...this.receipts];
       const size = this.retired.size;
+      const file = path.join(folder, 'commands.json');
+      if (this.options.metadata?.handles(file)) {
+        await this.options.metadata.commit([
+          { file, value: commands },
+          { file: path.join(folder, 'receipts.json'), value: receipts },
+          ...(size === this.writtenRetired ? [] : [{ file: path.join(folder, 'retired.json'), value: Object.fromEntries(this.retired) }]),
+        ]);
+        this.writtenRetired = size;
+        return;
+      }
       if (size !== this.writtenRetired) {
         await atomicJson(path.join(folder, 'retired.json'), Object.fromEntries(this.retired));
         this.writtenRetired = size;

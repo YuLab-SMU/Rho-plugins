@@ -1,3 +1,4 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { layeredSchemas } from './layered-contract.js';
@@ -6,9 +7,8 @@ import { skillPresentation, presentation, operationPresentation } from './presen
 import { operationContracts } from './operations.js';
 import { PreviewStore, extractActivityLocus } from './previews.js';
 export { PreviewStore, previewLimits, previewOperationContracts, extractActivityLocus, type IntentPreviewRecord } from './previews.js';
-import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicJson, canonical, digest, now, objectSchema as obj, publicResource, readJson, requireThat, stateDirectory, text, type DocumentSnapshotSource, type ResourceStore, type TableReader, type ResourceRef } from '@rho-workspace/plugin-contracts';
+import { canonical, digest, now, objectSchema as obj, publicResource, requireThat, text, type DocumentSnapshotSource, type ResourceStore, type TableReader, type ResourceRef } from '@rho-workspace/plugin-contracts';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
@@ -44,18 +44,18 @@ export interface ActivityRecords {
 }
 export class AgentContext {
   limits: typeof agentLimits;
-  constructor(public root: string, public projectId: string, public sources: ContextSources, limits: Partial<typeof agentLimits> = {}, private records?: ActivityRecords) {
+  constructor(public root: string, public projectId: string, public sources: ContextSources, limits: Partial<typeof agentLimits> = {}, private records?: ActivityRecords, private metadata = fileMetadata) {
     this.limits = { ...agentLimits, ...limits };
   }
   // Keep the existing on-disk identities. Moving the owner does not migrate or
   // reinterpret acknowledged context, binding or tool receipts.
-  private async directory() { return stateDirectory(this.root, '.rho/rho'); }
+  private async directory() { return this.metadata.directory(this.root); }
   async bindings(principal: string) {
-    return (await readJson<any[]>(path.join(await this.directory(), 'bindings.json'), [])).filter(x => x.principal === principal);
+    return (await this.metadata.readJson<any[]>(path.join(await this.directory(), 'bindings.json'), [])).filter(x => x.principal === principal);
   }
   async binding(method: string, principal: string, externalSessionId: string, attachment?: any) {
     const file = path.join(await this.directory(), 'bindings.json');
-    const bindings = await readJson<any[]>(file, []);
+    const bindings = await this.metadata.readJson<any[]>(file, []);
     const key = digest(principal + ':' + externalSessionId);
     let binding = bindings.find(x => x.id === key);
     if (!binding) {
@@ -68,10 +68,10 @@ export class AgentContext {
       binding.attachment = structuredClone(attachment);
     }
     binding.status = method === 'binding.close' ? 'disconnected' : 'connected'; binding.at = now();
-    await atomicJson(file, bindings); return binding;
+    await this.metadata.atomicJson(file, bindings); return binding;
   }
   async activity(principal: string) {
-    const activity = this.records?.read() ?? await readJson<any>(path.join(await this.directory(), 'activity.json'), { cursor: 0, entries: [] });
+    const activity = this.records?.read() ?? await this.metadata.readJson<any>(path.join(await this.directory(), 'activity.json'), { cursor: 0, entries: [] });
     return { cursor: activity.cursor, retainedFrom: activity.entries[0]?.cursor ?? activity.cursor + 1, entries: activity.entries.filter((x: any) => x.principal === principal) };
   }
   async recordActivity(principal: string, method: string, body: any, result: any, errorKind?: string) {
@@ -86,11 +86,11 @@ export class AgentContext {
       ...(locus ? { locus } : {}) };
     if (this.records) { await this.records.append(entry); return; }
     const file = path.join(await this.directory(), 'activity.json');
-    const retained = await readJson<any>(file, { cursor: 0, entries: [] });
+    const retained = await this.metadata.readJson<any>(file, { cursor: 0, entries: [] });
     retained.entries.push({ cursor: ++retained.cursor, ...entry });
-    retained.entries = retained.entries.slice(-this.limits.maxActivities); await atomicJson(file, retained);
+    retained.entries = retained.entries.slice(-this.limits.maxActivities); await this.metadata.atomicJson(file, retained);
   }
-  private previewStore() { return new PreviewStore(this.root); }
+  private previewStore() { return new PreviewStore(this.root, this.metadata); }
   async setPreview(principal: string, body: Record<string, any>) { return this.previewStore().set(principal, body); }
   async clearPreview(principal: string, previewId?: string, isLocalBrowser = false) { return this.previewStore().clear(principal, previewId, isLocalBrowser); }
   async activePreviews(nowMs?: number) { return this.previewStore().list(nowMs); }
@@ -99,12 +99,12 @@ export class AgentContext {
   async createContext(b: any, principal: string, facts: { run?: RunContext } = {}) {
     requireThat(b.document || b.resource || b.annotations?.length || b.run, 'invalid', 'Choose explicit source objects, a run or submitted feedback.');
     requireThat(!b.run || facts.run?.operationId === b.run.operationId, 'unavailable', "The host did not supply this run's facts.");
-    const directory = await stateDirectory(this.root, '.rho/rho/contexts');
+    const directory = await this.metadata.directory(this.root, 'contexts');
     const requestDigest = digest(canonical({ b, principal }));
     const stableId = b.changeId ? digest(canonical([principal, b.changeId])) : null;
     if (stableId) {
       requireThat(b.expectedVersion === 0, 'invalid', 'New context requires expectedVersion zero.');
-      const existing = await readJson<any>(path.join(directory, stableId + '.json'), null);
+      const existing = await this.metadata.readJson<any>(path.join(directory, stableId + '.json'), null);
       if (existing) { requireThat(existing.requestDigest === requestDigest, 'conflict', 'Context changeId names different immutable content.'); return { contextId: stableId, ...existing }; }
     }
     requireThat(!b.annotations?.length || stableId, 'invalid', 'Feedback context needs a stable changeId and expectedVersion.');
@@ -154,50 +154,50 @@ export class AgentContext {
     requireThat(!b.region || b.resource, 'invalid', 'Coordinate context requires a media resource.');
     const contextId = stableId ?? digest(canonical(context));
     requireThat(Buffer.byteLength(JSON.stringify(context)) <= this.limits.maxContextBytes, 'limit', 'Context package exceeds its byte budget.', { limit: 'maxContextBytes' });
-    requireThat((await fs.readdir(directory)).length < this.limits.maxContexts, 'limit', 'Context retention is full.', { limit: 'maxContexts' });
-    await atomicJson(path.join(directory, contextId + '.json'), context); return { contextId, ...context };
+    requireThat((await this.metadata.names(directory)).length < this.limits.maxContexts, 'limit', 'Context retention is full.', { limit: 'maxContexts' });
+    await this.metadata.atomicJson(path.join(directory, contextId + '.json'), context); return { contextId, ...context };
   }
   async readContext(contextId: string, principal: string) {
     requireThat(/^[a-f0-9]{64}$/.test(contextId), 'invalid', 'Invalid context identity.');
-    const file = path.join(await stateDirectory(this.root, '.rho/rho/contexts'), contextId + '.json');
-    const context = await readJson<any>(file);
+    const file = path.join(await this.metadata.directory(this.root, 'contexts'), contextId + '.json');
+    const context = await this.metadata.readJson<any>(file);
     requireThat(!context.feedbackTarget || context.feedbackTarget.principal === principal, 'scope', 'This feedback context belongs to its original business principal.');
     context.delivery = 'tool-fetched'; context.fetchedBy = principal; context.fetchedAt = now();
-    await atomicJson(file, context);
+    await this.metadata.atomicJson(file, context);
     return { contextId, ...context, responses: await this.responses(context) };
   }
   // Internal owner entry for an already committed immutable message. Unlike
   // legacy context.create, it does not require the thread's latest version.
   async prepareFeedbackContext(ref: any, changeId: string, target: { principal: string; bindingId: string; externalSessionId: string }) {
     requireThat(this.sources.annotations, 'unavailable', 'Feedback needs its Annotations owner.');
-    const directory = await stateDirectory(this.root, '.rho/rho/contexts');
+    const directory = await this.metadata.directory(this.root, 'contexts');
     const contextId = digest(canonical([target.principal, changeId]));
     const requestDigest = digest(canonical({ ref, changeId, target }));
     const file = path.join(directory, contextId + '.json');
-    const existing = await readJson<any>(file, null);
+    const existing = await this.metadata.readJson<any>(file, null);
     if (existing) { requireThat(existing.requestDigest === requestDigest, 'conflict', 'Feedback context identity names different content or target.'); return { contextId, ...existing }; }
     const thread = await this.sources.annotations.read(ref.annotationId), message = thread.messages.find((m: any) => m.id === ref.messageId);
     requireThat(message && thread.messages.indexOf(message) + 1 === ref.submittedVersion, 'stale', 'Original committed feedback message is unavailable.');
     const frozen = { annotationId: thread.annotationId, version: ref.submittedVersion, anchor: thread.anchor, source: thread.source, messages: [message] };
     const context = { projectId: this.projectId, principal: target.principal, at: now(), delivery: 'not-fetched', preparation: 'prepared', requestDigest, changeId, version: 1, feedbackTarget: target, annotations: [frozen] };
     requireThat(Buffer.byteLength(JSON.stringify(context) + '\n') <= this.limits.maxContextBytes, 'limit', 'Feedback context exceeds maxContextBytes.');
-    requireThat((await fs.readdir(directory)).length < this.limits.maxContexts, 'limit', 'Context retention is full.');
-    await atomicJson(file, context); return { contextId, ...context };
+    requireThat((await this.metadata.names(directory)).length < this.limits.maxContexts, 'limit', 'Context retention is full.');
+    await this.metadata.atomicJson(file, context); return { contextId, ...context };
   }
   async peekContext(contextId: string) {
     requireThat(/^[a-f0-9]{64}$/.test(contextId), 'invalid', 'Invalid context identity.');
-    const file = path.join(await stateDirectory(this.root, '.rho/rho/contexts'), contextId + '.json');
-    requireThat((await fs.stat(file)).size <= this.limits.maxContextBytes, 'limit', 'Context exceeds maxContextBytes.');
-    return { contextId, ...await readJson<any>(file) };
+    const file = path.join(await this.metadata.directory(this.root, 'contexts'), contextId + '.json');
+    requireThat((await this.metadata.stat(file)).size <= this.limits.maxContextBytes, 'limit', 'Context exceeds maxContextBytes.');
+    return { contextId, ...await this.metadata.readJson<any>(file) };
   }
   async contextStates(principal: string) {
-    const directory = await stateDirectory(this.root, '.rho/rho/contexts');
-    const names = (await fs.readdir(directory)).filter(n => /^[a-f0-9]{64}\.json$/.test(n));
+    const directory = await this.metadata.directory(this.root, 'contexts');
+    const names = (await this.metadata.names(directory)).filter(n => /^[a-f0-9]{64}\.json$/.test(n));
     requireThat(names.length <= this.limits.maxContexts, 'limit', 'Context observation exceeds retention budget.');
     const states = [];
     for (const name of names) {
-      requireThat((await fs.stat(path.join(directory, name))).size <= this.limits.maxContextBytes, 'limit', 'Context observation exceeds byte budget.');
-      const context = await readJson<any>(path.join(directory, name));
+      requireThat((await this.metadata.stat(path.join(directory, name))).size <= this.limits.maxContextBytes, 'limit', 'Context observation exceeds byte budget.');
+      const context = await this.metadata.readJson<any>(path.join(directory, name));
       if (context.principal === principal || context.fetchedBy === principal) states.push({ contextId: name.slice(0, -5), at:context.at, annotations:(context.annotations??[]).map((a:any)=>({annotationId:a.annotationId,version:a.version})), preparation: context.preparation ?? 'prepared', delivery: context.delivery, ...(context.run?.operationId ? { run: context.run.operationId } : {}), ...(context.fetchedBy ? { fetchedBy: context.fetchedBy, fetchedAt: context.fetchedAt } : {}), responses: await this.responses(context) });
     }
     return states;

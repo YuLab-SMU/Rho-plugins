@@ -1,5 +1,5 @@
-import fs from 'node:fs/promises';
-import { atomicJson, canonical, confined, digest, Fault, now, readJson, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
+import { canonical, confined, digest, Fault, now, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
 import { Ajv } from 'ajv';
 import { deliveryStoreSchema } from './feedback-contract.js';
 import { isNativeTime } from './contract.js';
@@ -25,19 +25,19 @@ export interface FeedbackSources {
 // retains transport ACK observation and the original hook emission boundary.
 export class FeedbackDelivery {
   limits: typeof agentDeliveryLimits;
-  constructor(public root: string, public projectId: string, public sources: FeedbackSources, limits: Partial<typeof agentDeliveryLimits> = {}) {
+  constructor(public root: string, public projectId: string, public sources: FeedbackSources, limits: Partial<typeof agentDeliveryLimits> = {}, private metadata = fileMetadata) {
     this.limits = { ...agentDeliveryLimits, ...limits };
     requireThat(Object.values(this.limits).every(v => Number.isSafeInteger(v) && v > 0) && this.limits.maxRecords <= 128 && this.limits.maxFetchReceiptsPerDelivery <= 128 && this.limits.maxFeedbackObjectBytes <= 12288, 'invalid', 'Delivery limits must be positive integers within the selected profile caps.');
   }
   private async file() { await stateDirectory(this.root, '.rho/plugins/agent'); return confined(this.root, '.rho/plugins/agent/delivery.json', true); }
   async initialize() {
-    try { await fs.access(await this.file()); await this.state(); }
+    try { await this.metadata.stat(await this.file()); await this.state(); }
     catch (e: any) { if (e.code !== 'ENOENT') throw e; await this.save({ format: 'rho.agent-delivery/1', coordinationVersion: 1, version: 0, records: [], receiptRetentionFrom: null }); }
   }
   async state() {
     const file = await this.file();
     let state: any;
-    try { requireThat((await fs.stat(file)).size <= this.limits.maxBytes, 'limit', 'Delivery storage exceeds agentDelivery.maxBytes.'); state = await readJson(file); }
+    try { requireThat((await this.metadata.stat(file)).size <= this.limits.maxBytes, 'limit', 'Delivery storage exceeds agentDelivery.maxBytes.'); state = await this.metadata.readJson(file); }
     catch (e: any) { if (e.code === 'ENOENT') throw new Fault('storage', 'Configured delivery history is missing; never initialize it on read or retry.'); throw e; }
     requireThat(validStore(state) && state.records.length <= this.limits.maxRecords, 'storage', 'Delivery history is corrupt or exceeds its selected retention.');
     const submissions = new Set(), deliveries = new Set();
@@ -56,7 +56,7 @@ export class FeedbackDelivery {
   }
   private async save(state: any) {
     requireThat(state.records.length <= this.limits.maxRecords && size(state) <= this.limits.maxBytes, 'limit', 'Delivery storage is full; preserve drafts, committed messages, contexts and original identities.', { limit: 'agentDelivery.maxRecords/maxBytes' });
-    await atomicJson(await this.file(), state);
+    await this.metadata.atomicJson(await this.file(), state);
   }
   private async commit(state: any) { state.version++; await this.save(state); }
   private record(state: any, submissionId: string) { const r = state.records.find((r: any) => r.submission.submissionId === submissionId); requireThat(r, 'not_found', 'Original feedback submission is unavailable; do not mint a replacement.'); return r; }

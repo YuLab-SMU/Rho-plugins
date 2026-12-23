@@ -1,7 +1,8 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
 import type { KernelHostPorts } from './index.js';
-import { readJson, atomicJson, requireThat, now, confined, digest, atomicBytes } from '@rho-workspace/plugin-contracts';
+import { requireThat, now, confined, digest, atomicBytes } from '@rho-workspace/plugin-contracts';
 import type { Places, Language } from './kernel-types.js';
 import { sampleResources } from './session-resources.js';
 import { slot, within } from './runner-io.js';
@@ -14,13 +15,13 @@ import { type ServerFolder, type ServerWrite, transferDocument } from './remote-
 // unless chosen), and the files copied from them.
 export function placeState(this: KernelHostPorts) {
   return this.placesRead ??= this.folder().then(async folder => {
-    const state = await readJson<Partial<Places>>(path.join(folder, 'places.json'), {});
+    const state = await (this.options.metadata ?? fileMetadata).readJson<Partial<Places>>(path.join(folder, 'places.json'), {});
     // Places named before Hoploom was known are reached with ssh.
     return { places: (state.places ?? []).map(p => ({ ...p, via: p.via ?? 'ssh' })), use: { r: state.use?.r ?? 'local', python: state.use?.python ?? 'local' }, copies: state.copies ?? [] };
   });
 }
 export function savePlaces(this: KernelHostPorts, state: Places) {
-  this.placesWriting = this.placesWriting.catch(() => {}).then(async () => atomicJson(path.join(await this.folder(), 'places.json'), state));
+  this.placesWriting = this.placesWriting.catch(() => {}).then(async () => (this.options.metadata ?? fileMetadata).atomicJson(path.join(await this.folder(), 'places.json'), state));
   return this.placesWriting.then(() => this.options.onChange?.());
 }
 export async function placeOf(this: KernelHostPorts, placeId: string) {

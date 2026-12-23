@@ -1,5 +1,6 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import path from 'node:path';
-import { atomicJson, now, objectSchema as obj, readJson, refSchema as ref, requireThat, stateDirectory, text } from '@rho-workspace/plugin-contracts';
+import { now, objectSchema as obj, refSchema as ref, requireThat, text } from '@rho-workspace/plugin-contracts';
 
 export const previewLimits = {
   maxPreviews: 24,
@@ -83,12 +84,12 @@ export interface IntentPreviewRecord {
  * automatically so stale predictions never haunt Studio.
  */
 export class PreviewStore {
-  constructor(private root: string) {}
+  constructor(private root: string, private metadata = fileMetadata) {}
   private async file() {
-    return path.join(await stateDirectory(this.root, '.rho/rho'), 'previews.json');
+    return path.join(await this.metadata.directory(this.root), 'previews.json');
   }
   async list(nowMs = Date.now()): Promise<IntentPreviewRecord[]> {
-    const raw = await readJson<IntentPreviewRecord[]>(await this.file(), []);
+    const raw = await this.metadata.readJson<IntentPreviewRecord[]>(await this.file(), []);
     return raw.filter(p => Number.isFinite(Date.parse(p.expiresAt)) && Date.parse(p.expiresAt) > nowMs);
   }
   async set(principal: string, input: Record<string, any>): Promise<IntentPreviewRecord> {
@@ -119,7 +120,7 @@ export class PreviewStore {
       at: now(),
       expiresAt: new Date(nowMs + ttl).toISOString(),
     };
-    await atomicJson(await this.file(), [...rest, record]);
+    await this.metadata.atomicJson(await this.file(), [...rest, record]);
     return record;
   }
   async clear(principal: string, previewId?: string, isLocalBrowser = false): Promise<{ cleared: number; remaining: number }> {
@@ -133,7 +134,7 @@ export class PreviewStore {
       return p.principal !== principal;
     });
     const cleared = active.length - kept.length;
-    if (cleared > 0) await atomicJson(await this.file(), kept);
+    if (cleared > 0) await this.metadata.atomicJson(await this.file(), kept);
     return { cleared, remaining: kept.length };
   }
 }

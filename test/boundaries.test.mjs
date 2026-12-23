@@ -55,7 +55,7 @@ test('package imports stay within their owner and declared dependencies; contrac
   // This is the deliberately bounded runtime surface, not an expanding catalog
   // of format validators, document state, planners or language environments.
   assert.deepEqual(Object.keys(contracts).sort(), [
-    'Fault', 'atomicBytes', 'atomicJson', 'canonical', 'confined', 'declarationEnvelopeSchema',
+    'Fault', 'MetadataFiles', 'fileMetadata', 'atomicBytes', 'atomicJson', 'canonical', 'confined', 'declarationEnvelopeSchema',
     'digest', 'now', 'objectSchema', 'parseSkillFile', 'observeExecutable', 'publicResource', 'readJson', 'refSchema',
     'requireThat', 'stateDirectory', 'text', 'timelineActions', 'timelineContract', 'timelineEventSchema', 'timelineLabel', 'timelineLabelChars', 'timelineOutcomes', 'validateDeclarationEnvelope', 'version'
   ].sort());

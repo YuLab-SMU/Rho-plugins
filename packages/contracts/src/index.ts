@@ -53,3 +53,4 @@ export { parseSkillFile } from './skill-file.js';
 export type { SkillFile } from './skill-file.js';
 
 export type { RecordKey, RecordChange, StoredRecord, StoreCommit, StoreResult, ProjectRecords } from './records.js';
+export { MetadataFiles, fileMetadata, type MetadataPort } from './metadata.js';

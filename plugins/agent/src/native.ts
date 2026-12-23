@@ -1,6 +1,6 @@
-import fs from 'node:fs/promises';
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import path from 'node:path';
-import { atomicJson, canonical, digest, now, readJson, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
+import { canonical, digest, now, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
 import { isNativeTime } from './contract.js';
 
 export const nativeActivityLimits = { maxRecordBytes: 16384, maxBatchEvents: 64, maxBatchBytes: 262144, maxRetainedEvents: 256, maxRetainedBytes: 4194304, maxSourceEpochs: 128 };
@@ -8,24 +8,24 @@ export const nativeActivityLimits = { maxRecordBytes: 16384, maxBatchEvents: 64,
 // and serializer. This owner neither starts processes nor runs a second worker.
 export class NativeActivity {
   limits: typeof nativeActivityLimits;
-  constructor(public root: string, public projectId: string, limits: Partial<typeof nativeActivityLimits> = {}) { this.limits = { ...nativeActivityLimits, ...limits }; }
+  constructor(public root: string, public projectId: string, limits: Partial<typeof nativeActivityLimits> = {}, private metadata = fileMetadata) { this.limits = { ...nativeActivityLimits, ...limits }; }
   private async file() { return path.join(await stateDirectory(this.root, '.rho/plugins/agent'), 'native.json'); }
   async initialize() {
     const file = await this.file();
-    try { await fs.access(file); await this.state(); }
+    try { await this.metadata.stat(file); await this.state(); }
     catch (e: any) {
       if (e.code !== 'ENOENT') throw e;
       const empty = { format: 1, cursor: 0, entries: [], epochs: [] };
       requireThat(Buffer.byteLength(JSON.stringify(empty) + '\n') <= this.limits.maxRetainedBytes, 'limit', 'Empty native observation storage exceeds maxRetainedBytes.');
-      await atomicJson(file, empty);
+      await this.metadata.atomicJson(file, empty);
     }
   }
   private async state() {
     const file = await this.file();
-    try { requireThat((await fs.stat(file)).size <= this.limits.maxRetainedBytes, 'limit', 'Native observation storage exceeds maxRetainedBytes.'); }
+    try { requireThat((await this.metadata.stat(file)).size <= this.limits.maxRetainedBytes, 'limit', 'Native observation storage exceeds maxRetainedBytes.'); }
     catch (e: any) { if (e.code !== 'ENOENT') throw e; }
     let state: any;
-    try { state = await readJson<any>(file); }
+    try { state = await this.metadata.readJson<any>(file); }
     catch (e: any) { if (e.code === 'ENOENT') requireThat(false, 'storage', 'Configured native history is missing; preserve unknown, do not initialize on observation.'); throw e; }
     requireThat(state.format === 1 && Number.isSafeInteger(state.cursor) && state.cursor >= 0 && Array.isArray(state.entries) && Array.isArray(state.epochs), 'storage', 'Native observations are unreadable; preserve the store.');
     requireThat(state.entries.length <= this.limits.maxRetainedEvents && state.epochs.length <= this.limits.maxSourceEpochs, 'limit', 'Native observation retention exceeds configured limits.');
@@ -62,7 +62,7 @@ export class NativeActivity {
     }
     state.entries = state.entries.slice(-this.limits.maxRetainedEvents);
     requireThat(Buffer.byteLength(JSON.stringify(state) + '\n') <= this.limits.maxRetainedBytes, 'limit', 'Native observation store is full; previous observations are preserved.', { limit: 'maxRetainedBytes' });
-    await atomicJson(await this.file(), state);
+    await this.metadata.atomicJson(await this.file(), state);
     return { accepted, serverObservedAt: now() };
   }
   async read(query: any) {

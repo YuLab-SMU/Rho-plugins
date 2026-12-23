@@ -1,3 +1,4 @@
+import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import * as fs from 'node:fs/promises';
@@ -5,7 +6,7 @@ import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicJson, confined, digest, now, readJson, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
+import { confined, digest, now, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
 import { mappedFigure } from './figure-map.js';
 import { operationContracts } from './operations.js';
 import { operationPresentation, presentation, skillPresentation } from './presentation.js';
@@ -56,7 +57,7 @@ export interface Selection { selectionId: string; page?: number; cellId?: string
 
 export class Figures {
   private limits: FigureLimits;
-  constructor(private root: string, private port: FigureSourcePort, limits: Partial<FigureLimits> = {}) { this.limits = { ...figureLimits, ...limits }; }
+  constructor(private root: string, private port: FigureSourcePort, limits: Partial<FigureLimits> = {}, private metadata = fileMetadata) { this.limits = { ...figureLimits, ...limits }; }
   private folder(key: string) { return stateDirectory(this.root, `.rho/plugins/figures/${key}`); }
 
   // The record a reference names, with the name its selections are kept under.
@@ -99,8 +100,8 @@ export class Figures {
 
   private async selections(key: string) {
     const folder = await this.folder(key);
-    const names = (await fs.readdir(folder)).filter(n => /^f-[a-f0-9]{16}\.json$/.test(n));
-    const all = await Promise.all(names.map(n => readJson<Selection>(path.join(folder, n)).catch(() => null)));
+    const names = (await this.metadata.names(folder)).filter(n => /^f-[a-f0-9]{16}\.json$/.test(n));
+    const all = await Promise.all(names.map(n => this.metadata.readJson<Selection>(path.join(folder, n)).catch(() => null)));
     return all.filter((s): s is Selection => !!s).sort((a, b) => b.at.localeCompare(a.at));
   }
 
@@ -164,7 +165,7 @@ export class Figures {
     requireThat(note.length <= this.limits.maxNoteChars, 'limit', `A note has at most ${this.limits.maxNoteChars} characters.`);
     const selectionId = 'f-' + digest([...parts, by, input.changeId].join('\u0000')).slice(0, 16);
     const folder = await this.folder(key), file = path.join(folder, selectionId + '.json');
-    const known = await readJson<Selection | null>(file, null);
+    const known = await this.metadata.readJson<Selection | null>(file, null);
     if (known) {
       requireThat(known.digest === figureDigest && known.cellId === id.cellId, 'conflict', 'This change identity belongs to a different figure record.');
       requireThat(known.marks.length === marks.length && known.marks.every((m, i) => m === marks[i]) && known.note === note, 'conflict', 'This change identity already names a different selection.');
@@ -174,9 +175,9 @@ export class Figures {
     for (const r of refs) byLayer.set(r!.layer, (byLayer.get(r!.layer) ?? 0) + 1);
     const selection: Selection = { selectionId, ...id, digest: figureDigest, by, at: now(), changeId: input.changeId, note, count: marks.length,
       layers: [...byLayer].map(([layer, n]) => ({ layer, geom: record.figure.layers[layer]!.geom, marks: n })), marks };
-    await atomicJson(file, selection);
+    await this.metadata.atomicJson(file, selection);
     const all = await this.selections(key);
-    for (const old of all.slice(this.limits.keptSelections)) await fs.rm(path.join(folder, old.selectionId + '.json'), { force: true });
+    for (const old of all.slice(this.limits.keptSelections)) await this.metadata.remove(path.join(folder, old.selectionId + '.json'));
     return { selection };
   }
 
