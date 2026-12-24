@@ -490,12 +490,19 @@ UUID-named JSONL files and skips linked files and nested tasks.
 
 Conversations uses the first explicit `user_query` as the title. Each turn keeps
 the question, public progress and answer, tool names and observed outcomes.
-Injected context, reasoning, tool arguments and raw results stay out of the
-projection. An edited resend replaces its superseded branch. An unfinished
+For Bash the reader also takes the command and optional description from the
+argument object or its JSON string. It skips fields with control characters or
+recognized credential patterns. If the command is missing or the encoded detail
+exceeds 8,192 characters, the step retains only the tool name and outcome.
+Filtering cannot recognize every secret. Injected context, reasoning, other
+arguments and raw results stay out of the projection.
+
+An edited resend replaces its superseded branch. An unfinished
 turn becomes unknown after a minute without a write. WorkBuddy owns the
 original thread. Rho offers no native resume command for it.
 
 The same scan, summary, read and turn limits apply here. A summary reads up to
 512 KiB per file across both ends and flags gaps. A record with no verifiable
 opening prompt in the first window is skipped. [Reader tests](../../test/native-sessions.test.mjs)
-cover concurrent appends, isolation and resends.
+cover concurrent appends, isolation, resends and the same command filtering
+on initial and incremental reads.

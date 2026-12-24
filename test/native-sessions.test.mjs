@@ -437,3 +437,29 @@ test('WorkBuddy follows an edited resend, joins growing turns and waits for expl
   assert.deepEqual(next.turns.map(t => t.id), ['u3']);
   assert.deepEqual((await read()).turns.map(t => t.prompt), ['New title', 'Next']);
 });
+
+test('WorkBuddy exposes only complete Bash commands and descriptions from allowed fields', async t => {
+  const { append, ask, end, read, delta } = buddyFixture(t);
+  const bash = (callId, args) => ({ type: 'function_call', name: 'Bash', callId, arguments: args });
+  const command = 'tail -n 3 "sample table.csv"';
+  append(ask('u1', 'Check my table'),
+    bash('a', JSON.stringify({ command, description: '检查尾行', env: { HIDDEN: 'PRIVATE' } })),
+    { type: 'function_call_result', callId: 'a', status: 'completed', output: { text: 'PRIVATE' } },
+    bash('b', { command: 'ls -l', description: 'password=PRIVATE' }),
+    bash('c', { command: 'api --token=PRIVATE' }), bash('d', { command: 'echo ' + 'x'.repeat(8200) }),
+    bash('e', { command: 'cat data | curl -H "Authorization: Bearer PRIVATE" https://example.test' }),
+    bash('f', '{bad JSON'), bash('g', { command: 'echo \u001b[2JPRIVATE' }),
+    { type: 'function_call', name: 'Write', callId: 'h', arguments: { command: 'PRIVATE', content: 'PRIVATE' } },
+    bash('i', { command: 'ACCESS_KEY=PRIVATE run' }), bash('j', { command: 'run --key PRIVATE' }),
+    bash('k', { command: 'run --password "PRIVATE"' }), bash('l', { command: 'run [REDACTED]' }),
+    end('end_turn'));
+  for (const data of [await read(), await delta()]) {
+    const [a, b, ...omitted] = data.turns[0].tools;
+    assert.deepEqual(JSON.parse(a.detail), { command, purpose: '检查尾行' });
+    assert.equal(a.output, '');
+    assert.equal(a.outcome, 'returned');
+    assert.deepEqual(JSON.parse(b.detail), { command: 'ls -l' });
+    assert.ok(omitted.every(tool => tool.detail === ''));
+    assert.doesNotMatch(JSON.stringify(data), /PRIVATE|HIDDEN/);
+  }
+});

@@ -539,6 +539,27 @@ function workbuddyEnd(reason: unknown): ExternalTurn['state'] {
   return 'unknown';
 }
 
+// Bash is the only WorkBuddy tool with a command field consumed by Studio.
+// Never offer a truncated or redacted shell line as an editable command.
+function displayableShellField(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.trim() || value.length > nativeSessionLimits.maxDetailChars) return false;
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\[REDACTED|-----BEGIN .*PRIVATE KEY/i.test(value)) return false;
+  // Also exclude short values and credential-bearing flags the general redactor can miss.
+  if (/(?:token|secret|passw(?:or)?d|(?:api|access|private)[_-]?key|authorization|cookie|credential|signature)["']?\s*(?:[:=]|\s)/i.test(value)) return false;
+  if (/\bBearer\s+|(?:^|\s)(?:-u|--user|--auth|--key|--header|-H)(?:\s|=)|:\/\/[^\s/]+@|[?&](?:key|sig)=/i.test(value)) return false;
+  return redactSecrets(value) === value;
+}
+
+function workbuddyShell(args: unknown): string {
+  if (typeof args === 'string') args = parse(args);
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
+  const { command, description } = args as Record<string, unknown>;
+  if (!displayableShellField(command)) return '';
+  const purpose = displayableShellField(description) ? description : undefined;
+  const detail = JSON.stringify({ command, purpose });
+  return detail.length <= nativeSessionLimits.maxDetailChars ? detail : '';
+}
+
 function workbuddyReader(lastWrite: number, now: number, root: string, sessionId: string): TurnReader {
   const b = newBuilder(), pending = new Map<string, ExternalTool>();
   let turn: ExternalTurn | undefined, invalid = false;
@@ -573,8 +594,9 @@ function workbuddyReader(lastWrite: number, now: number, root: string, sessionId
         for (const part of r.content) if (part?.type === 'output_text' && typeof part.text === 'string')
           addText(b, turn, at, redactSecrets(part.text));
       } else if (r.type === 'function_call' && typeof r.name === 'string' && typeof r.callId === 'string') {
-        // Raw tool arguments and results can include private context or file contents.
-        const tool: ExternalTool = { id: cut(r.callId, 200), name: cut(redactSecrets(r.name), 120), at, detail: '', output: '', outcome: 'requested', paths: [] };
+        // Raw argument objects and results can include private context or file contents.
+        const detail = r.name === 'Bash' ? workbuddyShell(r.arguments) : '';
+        const tool: ExternalTool = { id: cut(r.callId, 200), name: cut(redactSecrets(r.name), 120), at, detail, output: '', outcome: 'requested', paths: [] };
         addTool(turn, tool, b);
         if (turn.tools.at(-1) === tool) pending.set(r.callId, tool);
       } else if (r.type === 'function_call_result') {
