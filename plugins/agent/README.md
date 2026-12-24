@@ -494,14 +494,19 @@ For Bash the reader also takes the command and optional description from the
 argument object or its JSON string. It skips fields with control characters or
 recognized credential patterns. If the command is missing or the encoded detail
 exceeds 8,192 characters, the step retains only the tool name and outcome.
-Filtering cannot recognize every secret. Injected context, reasoning, other
-arguments and raw results stay out of the projection.
+Filtering cannot recognize every secret.
+
+For completed `Read`, `Write` and `Edit` calls on tables and scripts, the reader
+keeps the project-relative `file_path`. It skips paths outside the project,
+hidden folders, linked files and WorkBuddy memory. This identifies the file
+the tool addressed. Its contents and edits, injected context, reasoning and raw
+results stay out of the projection.
 
 For a completed Bash call to `tool kernel_run` or `tool call` with
 `kernel.run`, the reader can retain one extra field, `kernelCellId`.
 It takes the ID from one complete, successful Rho CLI reply with the same
 call ID. Missing, truncated or ambiguous replies leave the step unlinked.
-This lets Studio look up the plot in the project's Notebook without
+This lets Studio look up the cell, observed files and plots in the Notebook without
 copying output from the log or running the command again.
 
 An edited resend replaces its superseded branch. An unfinished

@@ -4,22 +4,22 @@ import { useSyncExternalStore } from 'react';
 // scroll to, and a plot, for the Plots view to bring forward. A view on the page takes it at once;
 // one opened for it, or another page's Notebook, takes it once it has read the sessions. Each ask
 // is taken once, by the first view shown that holds it.
-let asked: { cellId: string; at: number } | null = null;
-type PlotTarget = { projectId: string; viewId: string };
-let plot: { cellId: string; plot: number; at: number; target?: PlotTarget } | null = null;
+type ViewTarget = { projectId: string; viewId: string };
+let asked: { cellId: string; at: number; target?: ViewTarget } | null = null;
+let plot: { cellId: string; plot: number; at: number; target?: ViewTarget } | null = null;
 const listeners = new Set<() => void>();
 const changed = () => { for (const listener of listeners) listener(); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
-export const askCell = (cellId: string) => { asked = { cellId, at: Date.now() }; changed(); };
-export function takeCell(has: (cellId: string) => boolean) {
-  if (!asked || !has(asked.cellId)) return null;
+export const askCell = (cellId: string, target?: ViewTarget) => { asked = { cellId, at: Date.now(), target }; changed(); };
+export function takeCell(has: (cellId: string) => boolean, projectId?: string, viewId?: string) {
+  if (!asked || (asked.target && (asked.target.projectId !== projectId || asked.target.viewId !== viewId)) || !has(asked.cellId)) return null;
   const cellId = asked.cellId; asked = null;
   return cellId;
 }
 export const useAskedCell = () => useSyncExternalStore(subscribe, () => asked);
 
-export const askPlot = (cellId: string, number: number, target?: PlotTarget) => { plot = { cellId, plot: number, at: Date.now(), target }; changed(); };
+export const askPlot = (cellId: string, number: number, target?: ViewTarget) => { plot = { cellId, plot: number, at: Date.now(), target }; changed(); };
 export function takePlot(has: (cellId: string, plot: number) => boolean, projectId?: string, viewId?: string) {
   if (!plot) return null;
   if (plot.target ? plot.target.projectId !== projectId || plot.target.viewId !== viewId : !has(plot.cellId, plot.plot)) return null;

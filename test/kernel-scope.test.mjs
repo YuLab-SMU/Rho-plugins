@@ -1,7 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { scopedCells } from '../plugins/kernel/dist/session-scope.js';
-import { askPlot, takePlot } from '../plugins/kernel/dist/ui-notebook-target.js';
+import { askCell, takeCell, askPlot, takePlot } from '../plugins/kernel/dist/ui-notebook-target.js';
+
+test('the timeline opens code only in the addressed Notebook once its cell is present', () => {
+  askCell('cell', { projectId: 'alpha', viewId: 'target' });
+  assert.equal(takeCell(() => true, 'beta', 'target'), null);
+  assert.equal(takeCell(() => true, 'alpha', 'other'), null);
+  assert.equal(takeCell(() => false, 'alpha', 'target'), null);
+  assert.equal(takeCell(() => true, 'alpha', 'target'), 'cell');
+  assert.equal(takeCell(() => true, 'alpha', 'target'), null);
+  askCell('legacy');
+  assert.equal(takeCell(() => true), 'legacy');
+});
 
 test('a timeline plot request belongs to one project and view even outside the live strip', () => {
   askPlot('cell-a', 2, { projectId: 'alpha', viewId: 'plots' });

@@ -676,8 +676,12 @@ the files its strings name as the call they are given to does (`read.csv`, `writ
 before made, or makes something from nothing after a step that did, joins that step; one that makes
 and writes nothing is counted, with the values it reads, and not drawn. Nothing runs, so names built
 at run time and paths pasted from parts are not seen. A script over 512 KiB is not read and at most
-150 steps are drawn (`scriptFlowLimits`). The views read at most 300 cells, show 14 lines of code
+150 steps are drawn (`scriptFlowLimits`). The views read at most 500 cells, show 14 lines of code
 and 12 of output before a click, keep 64 plots read, and list the 24 newest plots in Plots.
+
+A timeline can send `askCell` with a project ID and view ID. The selected
+Notebook scrolls to the recorded code. When a cell was run again in place,
+the Notebook expands earlier runs to show the requested one.
 
 `PlotPreview` reads a specific cell and plot number from the same cache as Plots.
 A timeline can send `askPlot` with a project ID and view ID to address a single

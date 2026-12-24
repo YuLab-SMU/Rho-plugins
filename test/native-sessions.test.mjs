@@ -464,6 +464,27 @@ test('WorkBuddy exposes only complete Bash commands and descriptions from allowe
   }
 });
 
+test('WorkBuddy shares only completed, in-project table and code paths', async t => {
+  const { root, other, append, ask, end, read, delta } = buddyFixture(t);
+  fs.symlinkSync(other, path.join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  fs.writeFileSync(path.join(other, 'PRIVATE.csv'), 'PRIVATE');
+  const tool = (name, callId, file_path, status = 'completed') => [
+    { type: 'function_call', name, callId, arguments: JSON.stringify({ file_path, content: 'PRIVATE', old_string: 'PRIVATE' }) },
+    { type: 'function_call_result', callId, status, output: { text: 'PRIVATE' } }
+  ];
+  append(ask('u', 'Inspect data'),
+    ...tool('Read', 'r', path.join(root, '患者.csv')), ...tool('Write', 'w', 'scripts/test.R'),
+    ...tool('Edit', 'e', 'scripts/test.R'), ...tool('Read', 'x', path.join(other, 'PRIVATE.csv')),
+    ...tool('Read', 'f', 'PRIVATE.csv', 'failed'), ...tool('Write', 'm', '.workbuddy/memory/PRIVATE.py'),
+    ...tool('Read', 'l', 'linked/PRIVATE.csv'), ...tool('Read', 't', '../PRIVATE.csv'),
+    ...tool('Unknown', 'z', 'PRIVATE.csv'), ...tool('Write', 'i', '.rho/PRIVATE.csv'),
+    { type: 'function_call', name: 'Read', callId: 'pending', arguments: { file_path: 'PRIVATE.tsv' } }, end('end_turn'));
+  for (const result of [await read(), await delta()]) {
+    assert.deepEqual(result.turns[0].tools.flatMap(t => t.paths), ['患者.csv', 'scripts/test.R', 'scripts/test.R']);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+  }
+});
+
 test('WorkBuddy joins CLI Notebook receipts by call ID and keeps only the exact cell reference', async t => {
   const { append, ask, end, read, delta } = buddyFixture(t);
   const run = 'rho tool kernel_run - --as workbuddy';

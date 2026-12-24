@@ -26,7 +26,7 @@ type Language = Cell['language'];
 export const languages: Language[] = ['r', 'python'];
 export const languageName: Record<Language, string> = { r: 'R', python: 'Python' };
 // A Notebook view at least this wide shows the sessions beside the cells.
-export const notebookViewLimits = { cells: 300, codeLines: 14, outputLines: 12, railPlots: 12, cachedPlots: 64, wideViewPx: 840, helpCodeChars: 2400, helpOutputChars: 2000 };
+export const notebookViewLimits = { cells: 500, codeLines: 14, outputLines: 12, railPlots: 12, cachedPlots: 64, wideViewPx: 840, helpCodeChars: 2400, helpOutputChars: 2000 };
 const me = 'browser:local';
 const failure = (error: unknown) => error instanceof Error ? error.message : 'The live session could not be reached.';
 export const at = (iso: string) => clock(Date.parse(iso));
@@ -302,8 +302,8 @@ export function useRelations(cells: Cell[], sessions?: readonly Session[]) {
 // Its code is written over where it stands: pressing the code, or Edit, makes it a box to type in,
 // and running it there runs a new cell in this one's place. The runs it took the place of stay in
 // the record and are listed under it (`earlier`).
-function CellView({ cell, earlier = [], author, who, client, projectId, now, onRun, complete, onConversation, onObject, relations, onCell, elsewhere, onPlot, plotNumber, mixed }: {
-  elsewhere?: string; onPlot?: (cellId: string, plot: number) => void; plotNumber?: (cellId: string, plot: number) => number | undefined; mixed?: boolean; earlier?: Cell[];
+function CellView({ cell, earlier = [], reveal, author, who, client, projectId, now, onRun, complete, onConversation, onObject, relations, onCell, elsewhere, onPlot, plotNumber, mixed }: {
+  elsewhere?: string; onPlot?: (cellId: string, plot: number) => void; plotNumber?: (cellId: string, plot: number) => number | undefined; mixed?: boolean; earlier?: Cell[]; reveal?: { cellId: string };
   cell: Cell; author: Author; who: (by: string) => Author; client: UiClient; projectId: string; now: number;
   // Runs code in this cell's place and answers why it could not be sent, or nothing.
   onRun?: (cell: Cell, code: string) => Promise<string>; complete?: (cell: Cell) => (line: string) => Promise<Completions | null>;
@@ -321,6 +321,9 @@ function CellView({ cell, earlier = [], author, who, client, projectId, now, onR
   // point pressed, or its end), and whether the box has taken the code's place yet.
   const [edit, setEdit] = useState<{ draft: string; at: { x: number; y: number } | true; ready: boolean } | null>(null);
   const [sending, setSending] = useState(false), [refusal, setRefusal] = useState(''), [history, setHistory] = useState(false);
+  useLayoutEffect(() => {
+    if (reveal && earlier.some(run => run.cellId === reveal.cellId)) setHistory(true);
+  }, [reveal]);
   const editButton = useRef<HTMLButtonElement>(null);
   const editable = !!onRun && settled;
   const begin = (at: { x: number; y: number } | true) => { if (editable && !edit) { setRefusal(''); setEdit({ draft: cell.code, at, ready: false }); } };
@@ -798,6 +801,7 @@ export interface Beside { variables?: boolean; plots?: boolean }
 // a plot opens in the Plots view, the sessions' state in the Sessions view and a value in its own
 // view (onObject), so it keeps no plots, variables or sessions of its own beside the cells.
 export interface Linked {
+  viewId?: string;
   plot(cellId: string, plot: number): void;
   sessions(): void;
   openSession?(notebook: string | null, language: Language): void;
@@ -957,13 +961,26 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
   // A cell asked for from another page or view opens here in place of the newest one, in the
   // Notebook on screen that lists it, and is marked for a moment.
   const askedCell = useAskedCell();
+  const [reveal, setReveal] = useState<{ cellId: string }>();
   useEffect(() => {
     if (!read || (narrow && !inView) || !page.current?.offsetWidth) return;
-    const cellId = takeCell(id => cells.some(c => c.cellId === id));
+    const cellId = takeCell(id => cells.some(c => c.cellId === id), projectId, linked?.viewId);
     if (!cellId) return;
     atEnd.current = false;
-    requestAnimationFrame(() => { const element = page.current?.querySelector<HTMLElement>(`[id="cell-${placed.shownFor(cellId)}"]`); if (!element) return; element.scrollIntoView({ block: 'start' }); element.classList.remove('flash'); void element.offsetWidth; element.classList.add('flash'); });
-  }, [read, narrow, askedCell, shown, cells]);
+    setReveal({ cellId });
+  }, [read, narrow, askedCell, shown, cells, projectId, linked?.viewId]);
+  useLayoutEffect(() => {
+    if (!reveal) return;
+    // A rerun keeps its earlier code under the latest cell. Wait for the
+    // earlier runs to expand, then scroll to the requested version itself.
+    const frame = requestAnimationFrame(() => {
+      const element = page.current?.querySelector<HTMLElement>(`[id="cell-${reveal.cellId}"]`);
+      if (!element) return;
+      element.scrollIntoView({ block: 'start' });
+      element.classList.remove('flash'); void element.offsetWidth; element.classList.add('flash');
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [reveal]);
   // Output that grows after it is drawn (highlighted code, a plot read later) keeps the newest
   // cell in view for a reader who was there.
   useEffect(() => {
@@ -1132,7 +1149,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
       {!read ? <p className="nb-empty-line">Reading the live sessions…</p>
         : !cells.length ? <p className="nb-empty-line">{nothing}</p>
         : <ol className="nb-cells" ref={list}><PlotSessions.Provider value={composing ? read : null}>{rows.map(row => 'cell' in row
-          ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} onPlot={linked && current.has(row.cell.sessionId) ? linked.plot : undefined} plotNumber={plotNumber} mixed={mixed} />
+          ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} reveal={reveal} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} onPlot={linked && current.has(row.cell.sessionId) ? linked.plot : undefined} plotNumber={plotNumber} mixed={mixed} />
           : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider></ol>}
       {read && read.omitted > 0 && linked && <p className="nb-note">{read.omitted} earlier {read.omitted === 1 ? 'cell is' : 'cells are'} kept but not shown.</p>}
       {askProblem && <p className="inline-error" role="alert">{askProblem}</p>}
@@ -1149,7 +1166,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
           <p>When the Agent runs R or Python in this project's live sessions, each cell shows here with its purpose, its code, what it printed, its plots and the values it left. Your own cells run in the same sessions, so you can look at what the Agent made.</p>
         </div>
         : <ol className="nb-cells" ref={list}><PlotSessions.Provider value={composing ? read : null}>{rows.map(row => 'cell' in row
-          ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} mixed={mixed} />
+          ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} reveal={reveal} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} mixed={mixed} />
           : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider></ol>}
       {read && read.omitted > 0 && <p className="nb-note">{read.omitted} earlier {read.omitted === 1 ? 'cell is' : 'cells are'} kept but not shown.</p>}
       {composer(false)}

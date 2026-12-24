@@ -581,8 +581,23 @@ function workbuddyCell(tool: ExternalTool, output: unknown) {
   if (detail.length <= nativeSessionLimits.maxDetailChars) tool.detail = detail;
 }
 
+// Keep only the project-relative name of an explicitly addressed table or
+// script. WorkBuddy also reads system prompts and writes private memory.
+function workbuddyFile(root: string, name: string, args: unknown): string | undefined {
+  if (name !== 'Read' && name !== 'Write' && name !== 'Edit') return;
+  if (typeof args === 'string') args = parse(args);
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return;
+  const file = (args as Record<string, unknown>).file_path;
+  if (typeof file !== 'string' || file.length >= 4096 || !/\.(csv|tsv|tab|r|py|rmd|qmd|sql|sh|js|mjs|ts)$/i.test(file)
+    || /[\x00-\x1f\x7f]/.test(file) || file.trim() !== file || file.split(/[\\/]/).includes('..')) return;
+  const relative = confineProjectPath(file, { root });
+  if (!relative || relative.startsWith('@') || relative.split('/').some(part => part.startsWith('.') || part === 'node_modules')) return;
+  const absolute = path.resolve(root, relative);
+  if (sameFolder(absolute, realpath(absolute))) return relative;
+}
+
 function workbuddyReader(lastWrite: number, now: number, root: string, sessionId: string): TurnReader {
-  const b = newBuilder(), pending = new Map<string, ExternalTool>();
+  const b = newBuilder(), pending = new Map<string, { tool: ExternalTool; file?: string }>();
   let turn: ExternalTurn | undefined, invalid = false;
   return {
     push(line) {
@@ -619,11 +634,13 @@ function workbuddyReader(lastWrite: number, now: number, root: string, sessionId
         const detail = r.name === 'Bash' ? workbuddyShell(r.arguments) : '';
         const tool: ExternalTool = { id: cut(r.callId, 200), name: cut(redactSecrets(r.name), 120), at, detail, output: '', outcome: 'requested', paths: [] };
         addTool(turn, tool, b);
-        if (turn.tools.at(-1) === tool) pending.set(r.callId, tool);
+        if (turn.tools.at(-1) === tool) pending.set(r.callId, { tool, file: workbuddyFile(root, r.name, r.arguments) });
       } else if (r.type === 'function_call_result') {
-        const tool = pending.get(r.callId);
-        if (tool) {
+        const call = pending.get(r.callId);
+        if (call) {
+          const { tool, file } = call;
           tool.outcome = r.status === 'completed' ? 'returned' : r.status === 'failed' ? 'failed' : 'unknown';
+          if (file && tool.outcome === 'returned') tool.paths.push(file);
           workbuddyCell(tool, r.output);
           pending.delete(r.callId);
         }
