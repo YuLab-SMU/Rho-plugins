@@ -463,3 +463,25 @@ test('WorkBuddy exposes only complete Bash commands and descriptions from allowe
     assert.doesNotMatch(JSON.stringify(data), /PRIVATE|HIDDEN/);
   }
 });
+
+test('WorkBuddy joins CLI Notebook receipts by call ID and keeps only the exact cell reference', async t => {
+  const { append, ask, end, read, delta } = buddyFixture(t);
+  const run = 'rho tool kernel_run - --as workbuddy';
+  const call = (callId, command = run) => ({ type: 'function_call', callId, name: 'Bash', arguments: { command } });
+  const result = (callId, text, status = 'completed') => ({ type: 'function_call_result', callId, status, output: { type: 'text', text } });
+  const cell = { cellId: 'k-0123456789abcdef', language: 'python', state: 'done', code: 'PRIVATE' };
+  const json = value => JSON.stringify({ apiVersion: '2.0', ok: true, value });
+  append(ask('u1', 'Draw a figure'), call('a'), call('b', 'rho tool call - <<EOF\n{"operation":"kernel.run"}\nEOF'),
+    result('b', 'Stdout: ' + json({ cell: { ...cell, cellId: 'k-1123456789abcdef' } })),
+    result('a', 'Stdout: Warning: old service\r\n' + json(cell) + '\r\n'),
+    call('c', 'cat receipt.json'), result('c', json(cell)),
+    call('d'), result('d', json(cell).slice(0, -1)), call('e'), result('e', json(cell), 'failed'),
+    call('f'), result('f', json(cell) + '\n' + json(cell)), call('g'), result('g', json({ ...cell, cellId: '../invalid' })),
+    call('h'), result('h', json(cell).replace('"ok":true', '"ok":false')), end('end_turn'));
+  for (const data of [await read(), await delta()]) {
+    const tools = data.turns[0].tools;
+    assert.deepEqual(tools.map(tool => JSON.parse(tool.detail).kernelCellId), [cell.cellId, 'k-1123456789abcdef', ...Array(6).fill(undefined)]);
+    assert.ok(tools.every(tool => !tool.output));
+    assert.doesNotMatch(JSON.stringify(data), /PRIVATE|old service/);
+  }
+});

@@ -1,6 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { scopedCells } from '../plugins/kernel/dist/session-scope.js';
+import { askPlot, takePlot } from '../plugins/kernel/dist/ui-notebook-target.js';
+
+test('a timeline plot request belongs to one project and view even outside the live strip', () => {
+  askPlot('cell-a', 2, { projectId: 'alpha', viewId: 'plots' });
+  assert.equal(takePlot(() => true, 'beta', 'plots'), null);
+  assert.equal(takePlot(() => true, 'alpha', 'other'), null);
+  const taken = takePlot(() => false, 'alpha', 'plots');
+  assert.equal(taken.cellId, 'cell-a');
+  assert.equal(taken.plot, 2);
+  assert.equal(takePlot(() => true, 'alpha', 'plots'), null);
+  askPlot('cell-b', 3);
+  assert.equal(takePlot(() => false), null);
+  assert.equal(takePlot((id, plot) => id === 'cell-b' && plot === 3).cellId, 'cell-b');
+});
 
 test('native conversation receipts select exact cells even when conversations share a grant and R session', () => {
   const cell = (cellId, second, by = 'shared-grant') => ({ cellId, by, sessionId: 'r-session', queuedAt: new Date(second * 1000).toISOString() });

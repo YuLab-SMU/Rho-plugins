@@ -5,7 +5,8 @@ import { useSyncExternalStore } from 'react';
 // one opened for it, or another page's Notebook, takes it once it has read the sessions. Each ask
 // is taken once, by the first view shown that holds it.
 let asked: { cellId: string; at: number } | null = null;
-let plot: { cellId: string; plot: number; at: number } | null = null;
+type PlotTarget = { projectId: string; viewId: string };
+let plot: { cellId: string; plot: number; at: number; target?: PlotTarget } | null = null;
 const listeners = new Set<() => void>();
 const changed = () => { for (const listener of listeners) listener(); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -18,9 +19,10 @@ export function takeCell(has: (cellId: string) => boolean) {
 }
 export const useAskedCell = () => useSyncExternalStore(subscribe, () => asked);
 
-export const askPlot = (cellId: string, number: number) => { plot = { cellId, plot: number, at: Date.now() }; changed(); };
-export function takePlot(has: (cellId: string, plot: number) => boolean) {
-  if (!plot || !has(plot.cellId, plot.plot)) return null;
+export const askPlot = (cellId: string, number: number, target?: PlotTarget) => { plot = { cellId, plot: number, at: Date.now(), target }; changed(); };
+export function takePlot(has: (cellId: string, plot: number) => boolean, projectId?: string, viewId?: string) {
+  if (!plot) return null;
+  if (plot.target ? plot.target.projectId !== projectId || plot.target.viewId !== viewId : !has(plot.cellId, plot.plot)) return null;
   const taken = plot; plot = null;
   return taken;
 }

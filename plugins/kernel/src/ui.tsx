@@ -6,6 +6,7 @@ import { viewPresentations } from './presentation.js';
 
 ensureStyles();
 
+export { PlotPreview } from './ui-notebook.js';
 export { SessionPane, NotebookPage, PlotsPane, Code, FormSwitch, languages, languageName, notebookViewLimits, plotsPaneLimits, type NotebookForm, type NotebookNames, type Prepared, type Beside, type Linked, type Cell, type Session } from './ui-notebook.js';
 export { VariablesPane, variablesPaneLimits } from './ui-variables.js';
 export { SessionsPane, sessionsPaneLimits } from './ui-sessions.js';

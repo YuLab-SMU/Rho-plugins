@@ -560,6 +560,27 @@ function workbuddyShell(args: unknown): string {
   return detail.length <= nativeSessionLimits.maxDetailChars ? detail : '';
 }
 
+// The local connector runs the Notebook through the CLI. Keep only the cell
+// reference from this call's complete Rho reply. Never copy stdout, code or plots.
+function workbuddyCell(tool: ExternalTool, output: unknown) {
+  if (tool.name !== 'Bash' || tool.outcome !== 'returned' || !tool.detail) return;
+  const input = parse(tool.detail), command = input?.command;
+  if (typeof command !== 'string') return;
+  const compact = /\btool\s+kernel_run\b/.test(command);
+  if (!compact && !(/\btool\s+call\b/.test(command) && /"operation"\s*:\s*"kernel\.run"/.test(command))) return;
+  const text = typeof output === 'string' ? output : (output as { text?: unknown } | null)?.text;
+  if (typeof text !== 'string') return;
+  // WorkBuddy can prefix stdout with a build warning on its own line.
+  const replies = text.replace(/^Stdout:\s*/, '').split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith('{'));
+  if (replies.length !== 1) return;
+  const reply = parse(replies[0]!);
+  if (reply?.apiVersion !== '2.0' || reply.ok !== true) return;
+  const cell = compact ? reply.value : reply.value?.cell;
+  if (typeof cell?.cellId !== 'string' || !/^k-[a-f0-9]{16}$/.test(cell.cellId) || !['python', 'r'].includes(cell.language)) return;
+  const detail = JSON.stringify({ ...input, kernelCellId: cell.cellId });
+  if (detail.length <= nativeSessionLimits.maxDetailChars) tool.detail = detail;
+}
+
 function workbuddyReader(lastWrite: number, now: number, root: string, sessionId: string): TurnReader {
   const b = newBuilder(), pending = new Map<string, ExternalTool>();
   let turn: ExternalTurn | undefined, invalid = false;
@@ -603,6 +624,7 @@ function workbuddyReader(lastWrite: number, now: number, root: string, sessionId
         const tool = pending.get(r.callId);
         if (tool) {
           tool.outcome = r.status === 'completed' ? 'returned' : r.status === 'failed' ? 'failed' : 'unknown';
+          workbuddyCell(tool, r.output);
           pending.delete(r.callId);
         }
       } else if (r.type === 'acp-terminal-state') {

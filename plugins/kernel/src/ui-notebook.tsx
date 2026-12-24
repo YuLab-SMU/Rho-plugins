@@ -114,6 +114,16 @@ export function usePlot(client: UiClient, projectId: string, cellId: string, plo
   return { src, problem };
 }
 
+// A small read-only rendering of one retained output, independent of which
+// plot is currently selected in a live session.
+export function PlotPreview({ client, projectId, cellId, plot, label }: {
+  client: UiClient; projectId: string; cellId: string; plot: number; label: string;
+}) {
+  const { src, problem } = usePlot(client, projectId, cellId, plot);
+  if (problem) return <span role="status" data-rho-view-state="error">This plot could not be read. {problem}</span>;
+  return src ? <img src={src} alt={label}/> : <span className="nb-plot-wait" aria-label="Reading the plot"/>;
+}
+
 // What a figure on this page needs from it: who ran what, and the page's event cursor.
 const FigureFacts = createContext<{ who?: (by: string) => Author; cursor?: number }>({});
 function WithFacts({ snapshot, children }: { snapshot: UiSnapshot; children: ReactNode }) {
@@ -1184,10 +1194,10 @@ export function latestCheckpoints(read: Read | null, notebook: string | null = n
 export const plotsPaneLimits = { plots: 24 };
 // A plot another view asks for comes forward here; "Show the cell" brings forward the Notebook that
 // lists its cell (onCell), or scrolls to it where the page shows it.
-export function PlotsPane({ client, snapshot, shell, onCell, notebooks, notebook }: { client: UiClient; snapshot: UiSnapshot; shell?: KernelShell; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string | null }) {
-  return withShell(shell, <WithFacts snapshot={snapshot}><Plots client={client} snapshot={snapshot} onCell={onCell} notebooks={notebooks} notebook={notebook} /></WithFacts>);
+export function PlotsPane({ client, snapshot, shell, onCell, notebooks, notebook, viewId }: { client: UiClient; snapshot: UiSnapshot; shell?: KernelShell; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string | null; viewId?: string }) {
+  return withShell(shell, <WithFacts snapshot={snapshot}><Plots client={client} snapshot={snapshot} onCell={onCell} notebooks={notebooks} notebook={notebook} viewId={viewId} /></WithFacts>);
 }
-function Plots({ client, snapshot, onCell, notebooks, notebook: givenNotebook }: { client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string | null }) {
+function Plots({ client, snapshot, onCell, notebooks, notebook: givenNotebook, viewId }: { client: UiClient; snapshot: UiSnapshot; onCell?: (cellId: string, notebook?: string | null) => void; notebooks?: NotebookNames; notebook?: string | null; viewId?: string }) {
   const projectId = snapshot.project.id;
   const { read, off, problem } = useKernel(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
   const who = useAuthors(snapshot);
@@ -1200,17 +1210,28 @@ function Plots({ client, snapshot, onCell, notebooks, notebook: givenNotebook }:
   const plots = all.slice(-plotsPaneLimits.plots);
   const newest = plots.at(-1)?.key ?? '';
   const [chosen, setChosen] = useState<string | null>(null);
-  useEffect(() => setChosen(null), [newest]);
+  const [retained, setRetained] = useState<{ cellId: string; plot: number } | null>(null);
+  useLayoutEffect(() => setChosen(null), [newest]);
   const asked = useAskedPlot();
-  useEffect(() => {
-    const taken = takePlot((cellId, plot) => plots.some(p => p.key === cellId + ':' + plot));
-    if (taken) setChosen(taken.cellId + ':' + taken.plot);
-  }, [asked, all]);
+  useLayoutEffect(() => {
+    if (!asked || !read) return;
+    const has = (cellId: string, plot: number) => plots.some(p => p.key === cellId + ':' + plot);
+    const taken = takePlot(has, projectId, viewId);
+    if (!taken) return;
+    // A timeline selection can be older than the live strip or belong to an
+    // ended session. Never substitute the newest plot for that exact request.
+    setRetained(has(taken.cellId, taken.plot) ? null : taken);
+    setChosen(taken.cellId + ':' + taken.plot);
+  }, [asked, all, read, projectId, viewId]);
   const index = Math.max(0, chosen ? plots.findIndex(p => p.key === chosen) : plots.length - 1), shown = plots[index];
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => { strip.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [shown?.key]);
   if (off || (problem && !read)) return <div className="nb-pane" data-rho-view-state="error"><p className="nb-empty-line">{problem}</p></div>;
   if (!read) return <div className="nb-pane" data-rho-view-state="loading"><p className="nb-empty-line">Reading the live sessions…</p></div>;
+  if (retained) return <div className="nb-pane nb-plots">
+    <header className="nb-plots-head">Saved plot <button className="text-button" onClick={() => { setRetained(null); setChosen(null); }}>Back to live plots</button></header>
+    <figure className="nb-plots-fit"><PlotPreview key={retained.cellId + ':' + retained.plot} client={client} projectId={projectId} cellId={retained.cellId} plot={retained.plot} label="Saved plot"/></figure>
+  </div>;
   const pick = <NotebookPick sessions={read.sessions} checkpoints={read.checkpoints} shown={notebook} names={notebooks} />;
   if (!shown) return <div className="nb-pane" data-rho-view-state="empty">{pick && <header className="nb-plots-head">{pick}</header>}<p className="nb-empty-line">No plots in the live sessions{notebook ? ' of this notebook' : ''} yet. What R and Python draw shows here, the newest first.</p></div>;
   // A cell is named by its purpose, else by its code's first line.

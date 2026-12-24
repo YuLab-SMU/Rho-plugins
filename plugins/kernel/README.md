@@ -679,6 +679,12 @@ at run time and paths pasted from parts are not seen. A script over 512 KiB is n
 150 steps are drawn (`scriptFlowLimits`). The views read at most 300 cells, show 14 lines of code
 and 12 of output before a click, keep 64 plots read, and list the 24 newest plots in Plots.
 
+`PlotPreview` reads a specific cell and plot number from the same cache as Plots.
+A timeline can send `askPlot` with a project ID and view ID to address a single
+Plots window. If the selected output falls outside its live list, that window
+shows the retained image or a read error. **Back to live plots** returns to the
+live list. Reading a saved plot leaves an ended session stopped.
+
 ```sh
 npm run build
 npm pack --workspace plugins/kernel --ignore-scripts
