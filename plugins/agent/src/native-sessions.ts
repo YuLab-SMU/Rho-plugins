@@ -15,11 +15,11 @@ export const nativeSessionLimits = {
   // A session written to this recently, with its last turn unfinished, is taken as still working.
   activeMs: 60000
 };
-export type NativeProducer = 'claude-code' | 'codex' | 'antigravity' | 'opencode';
+export type NativeProducer = 'claude-code' | 'codex' | 'antigravity' | 'opencode' | 'workbuddy';
 export function isNativeProducer(producer: string): producer is NativeProducer {
-  return producer === 'claude-code' || producer === 'codex' || producer === 'antigravity' || producer === 'opencode';
+  return producer === 'claude-code' || producer === 'codex' || producer === 'antigravity' || producer === 'opencode' || producer === 'workbuddy';
 }
-export interface NativeSessionSources { claudeConfigDir?: string; codexHome?: string; antigravityDir?: string; opencodeDataDir?: string }
+export interface NativeSessionSources { claudeConfigDir?: string; codexHome?: string; antigravityDir?: string; opencodeDataDir?: string; workbuddyDir?: string }
 export interface NativeSessionListOptions { includeSubagents?: boolean }
 export interface NativeSessionSummary extends ExternalSessionSummary {
   producer: NativeProducer;
@@ -39,12 +39,13 @@ export function nativeSources(env: NodeJS.ProcessEnv = process.env): Required<Na
     claudeConfigDir: env.CLAUDE_CONFIG_DIR || path.join(home(), '.claude'),
     codexHome: env.CODEX_HOME || path.join(home(), '.codex'),
     antigravityDir: env.ANTIGRAVITY_DATA_DIR || path.join(home(), '.gemini', 'antigravity'),
+    workbuddyDir: env.WORKBUDDY_HOME || path.join(home(), '.workbuddy'),
     opencodeDataDir: env.OPENCODE_DATA_DIR || path.join(xdgData, 'opencode')
   };
 }
 const quote = (value: string) => process.platform === 'win32' ? '"' + value.replace(/"/g, '""') + '"' : "'" + value.replace(/'/g, "'\\''") + "'";
 const resumeCommand = (producer: NativeProducer, root: string, sessionId: string) =>
-  producer === 'antigravity'
+  producer === 'antigravity' || producer === 'workbuddy'
     ? ''
     : (process.platform === 'win32' ? 'cd /d ' : 'cd ') + quote(root) + ' && '
       + (producer === 'claude-code' ? 'claude --resume ' : producer === 'codex' ? 'codex resume ' : 'opencode -s ') + sessionId;
@@ -145,7 +146,7 @@ function addTool(turn: ExternalTurn, tool: ExternalTool, b: Builder) {
   turn.tools.push(tool);
 }
 // The words after the last tool are the answer; earlier words are what the Agent said on the way.
-function finish(b: Builder, lastWrite: number, now: number): ExternalTurn[] {
+function finish(b: Builder, lastWrite: number, now: number, inferState = true): ExternalTurn[] {
   const recent = now - lastWrite < nativeSessionLimits.activeMs;
   return b.turns.map((turn, index) => {
     const texts = b.texts.get(turn)!, answer = texts.filter(t => !t.afterTool), along = texts.filter(t => t.afterTool);
@@ -153,7 +154,7 @@ function finish(b: Builder, lastWrite: number, now: number): ExternalTurn[] {
     const replyCut = cut(reply, nativeSessionLimits.maxTextChars);
     const last = index === b.turns.length - 1, pending = turn.tools.some(t => t.outcome === 'requested');
     let state: ExternalTurn['state'] = turn.state;
-    if (state === 'unknown') state = b.ended.has(turn) || (!last && reply) || (last && reply && !pending && !recent) ? 'completed' : last && recent ? 'running' : reply && !pending ? 'completed' : 'unknown';
+    if (inferState && state === 'unknown') state = b.ended.has(turn) || (!last && reply) || (last && reply && !pending && !recent) ? 'completed' : last && recent ? 'running' : reply && !pending ? 'completed' : 'unknown';
     const tools = state === 'running' ? turn.tools : turn.tools.map(t => t.outcome === 'requested' ? { ...t, outcome: 'unknown' as const } : t);
     return { ...turn, state, tools, reply: replyCut, messages: along.slice(-200).map(t => ({ at: t.at, text: cut(t.text, nativeSessionLimits.maxTextChars) })),
       omittedChars: turn.omittedChars + (reply.length > replyCut.length ? 1 : 0) };
@@ -518,7 +519,86 @@ function antigravityReader(lastWrite: number, now: number): TurnReader {
     }
   } };
 }
-function readerFor(producer: NativeProducer, lastWrite: number, now: number): TurnReader {
+// WorkBuddy desktop stores user, context and tool records in the same JSONL.
+// Only the client's explicit query blocks and public assistant text are messages.
+function workbuddyPrompt(r: any): string | null {
+  if (r?.type !== 'message' || r.role !== 'user' || !Array.isArray(r.content)) return null;
+  const queries: string[] = [];
+  for (const part of r.content) {
+    if (part?.type !== 'input_text' || typeof part.text !== 'string') continue;
+    const query = /^<user_query>([\s\S]*)<\/user_query>$/.exec(part.text.trim())?.[1];
+    if (query?.trim()) queries.push(query);
+  }
+  return queries.length ? queries.join('\n') : null;
+}
+
+function workbuddyEnd(reason: unknown): ExternalTurn['state'] {
+  if (reason === 'end_turn') return 'completed';
+  if (reason === 'cancelled') return 'stopped';
+  if (reason === 'error') return 'failed';
+  return 'unknown';
+}
+
+function workbuddyReader(lastWrite: number, now: number, root: string, sessionId: string): TurnReader {
+  const b = newBuilder(), pending = new Map<string, ExternalTool>();
+  let turn: ExternalTurn | undefined, invalid = false;
+  return {
+    push(line) {
+      if (invalid) return;
+      const r = parse(line);
+      if (!r) return;
+      // Project slugs can collide. Recheck the file's own identity on every read,
+      // including deltas after discovery. An unscoped message cannot own a turn.
+      if ((r.sessionId !== undefined && r.sessionId !== sessionId) ||
+          (r.cwd !== undefined && (typeof r.cwd !== 'string' || !path.isAbsolute(r.cwd) ||
+            (!sameFolder(r.cwd, root) && !sameFolder(realpath(r.cwd), root)))) ||
+          (r.type === 'message' && (!r.cwd || !r.sessionId))) { invalid = true; return; }
+      if (r.type === 'resend-fork-notice') {
+        const index = b.turns.findIndex(t => t.id === r.editedUserItemId);
+        if (index >= 0) for (const removed of b.turns.splice(index)) b.texts.delete(removed);
+        turn = undefined; pending.clear();
+        return;
+      }
+      if (typeof r.timestamp !== 'number' || !Number.isFinite(new Date(r.timestamp).getTime())) return;
+      const at = new Date(r.timestamp).toISOString();
+      if (r.type === 'message' && r.role === 'user') {
+        const prompt = workbuddyPrompt(r);
+        pending.clear();
+        turn = prompt && typeof r.id === 'string' && r.id ? startTurn(b, r.id, at, redactSecrets(prompt)) : undefined;
+        if (turn) turn.where = 'WorkBuddy';
+        return;
+      }
+      if (!turn) return;
+      if (r.type === 'message' && r.role === 'assistant' && Array.isArray(r.content)) {
+        for (const part of r.content) if (part?.type === 'output_text' && typeof part.text === 'string')
+          addText(b, turn, at, redactSecrets(part.text));
+      } else if (r.type === 'function_call' && typeof r.name === 'string' && typeof r.callId === 'string') {
+        // Raw tool arguments and results can include private context or file contents.
+        const tool: ExternalTool = { id: cut(r.callId, 200), name: cut(redactSecrets(r.name), 120), at, detail: '', output: '', outcome: 'requested', paths: [] };
+        addTool(turn, tool, b);
+        if (turn.tools.at(-1) === tool) pending.set(r.callId, tool);
+      } else if (r.type === 'function_call_result') {
+        const tool = pending.get(r.callId);
+        if (tool) {
+          tool.outcome = r.status === 'completed' ? 'returned' : r.status === 'failed' ? 'failed' : 'unknown';
+          pending.delete(r.callId);
+        }
+      } else if (r.type === 'acp-terminal-state') {
+        turn.state = workbuddyEnd(r.stopReason); turn.endedAt = at;
+        turn = undefined; pending.clear();
+      }
+    },
+    finish() {
+      if (invalid) return [];
+      // Without a terminal event a partial reply is not proof of completion.
+      if (turn && now - lastWrite < nativeSessionLimits.activeMs) turn.state = 'running';
+      return finish(b, lastWrite, now, false);
+    }
+  };
+}
+
+function readerFor(producer: NativeProducer, lastWrite: number, now: number, root: string, file: string): TurnReader {
+  if (producer === 'workbuddy') return workbuddyReader(lastWrite, now, realpath(root), path.basename(file, '.jsonl'));
   if (producer === 'claude-code') return claudeReader(lastWrite, now);
   if (producer === 'codex') return codexReader(lastWrite, now);
   return antigravityReader(lastWrite, now);
@@ -1029,6 +1109,64 @@ function discoverOpenCode(dataDir: string, root: string, nowMs: number): { found
   return { found, omitted };
 }
 
+// Only inspect top-level session files in this folder's bucket. Never walk the
+// user's other tasks, rollback logs, attachments or nested subagent directories.
+const workbuddyCache = new Map<string, { key: string; summary: NativeSessionSummary }>();
+function workbuddySession(file: string, root: string, now: number): Found | null {
+  const st = fs.lstatSync(file);
+  if (!st.isFile()) return null;
+  const sessionId = path.basename(file, '.jsonl'), key = JSON.stringify([root, st.ino, st.size, st.mtimeMs, st.ctimeMs]);
+  let kept = workbuddyCache.get(file);
+  if (kept?.key !== key) {
+    // A head and tail that would overlap are one window. Never count a turn twice.
+    const { maxHeadBytes, maxTailBytes } = nativeSessionLimits;
+    const head = readLines(file, 'head', st.size <= maxHeadBytes + maxTailBytes ? st.size : maxHeadBytes);
+    const start = head.lines.map(parse).find(r => r?.type === 'message');
+    if (!workbuddyPrompt(start) || start.sessionId !== sessionId || typeof start.cwd !== 'string' ||
+        !path.isAbsolute(start.cwd) || !sameFolder(realpath(start.cwd), root)) return null;
+    const lines = head.truncated ? [...head.lines, ...readLines(file, 'tail', maxTailBytes).lines] : head.lines;
+    const turns = readAll(workbuddyReader(st.mtimeMs, now, root, sessionId), lines);
+    if (!turns.length) return null;
+    const last = turns.at(-1)!;
+    const summary: NativeSessionSummary = {
+      id: externalSessionId('workbuddy', sessionId), producer: 'workbuddy', sessionId,
+      title: titleOf(turns[0]!.prompt), where: 'WorkBuddy', resume: '', inputOwner: 'external', open: null,
+      lastAt: st.mtime.toISOString(), observedAt: new Date(now).toISOString(), state: last.state,
+      turns: turns.length, sourceCursor: st.size, omittedTurns: head.truncated ? 1 : 0, bytes: st.size,
+    };
+    kept = { key, summary };
+    workbuddyCache.set(file, kept);
+    if (workbuddyCache.size > nativeSessionLimits.maxScanFiles) workbuddyCache.delete(workbuddyCache.keys().next().value!);
+  }
+  const state = kept.summary.state === 'running' && now - st.mtimeMs >= nativeSessionLimits.activeMs ? 'unknown' : kept.summary.state;
+  return { producer: 'workbuddy', sessionId, file, summary: { ...kept.summary, state, observedAt: new Date(now).toISOString() } };
+}
+
+function discoverWorkbuddy(homeDir: string, root: string, now: number) {
+  const projects = path.join(homeDir, 'projects'), found: Found[] = [];
+  const slug = root.replace(/^[/\\]+/, '').replace(/[/\\]/g, '-');
+  const names = new Set([slug, slug.replace(/[^\p{L}\p{N}_-]/gu, '-')]);
+  let scanned = 0, omitted = 0;
+  for (const name of names) {
+    if (!name || name === '.' || name === '..' || name.includes(':')) continue;
+    const dir = path.join(projects, name);
+    let files: string[];
+    try {
+      if (!fs.lstatSync(projects).isDirectory() || !fs.lstatSync(dir).isDirectory()) continue;
+      files = fs.readdirSync(dir);
+    } catch { continue; }
+    for (const entry of files) {
+      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jsonl$/i.test(entry)) continue;
+      if (++scanned > nativeSessionLimits.maxScanFiles) { omitted++; continue; }
+      try {
+        const value = workbuddySession(path.join(dir, entry), root, now);
+        if (value) found.push(value);
+      } catch { omitted++; }
+    }
+  }
+  return { found, omitted };
+}
+
 function find(root: string, sources: Required<NativeSessionSources>, options: NativeSessionListOptions = {}) {
   const includeSubagents = Boolean(options.includeSubagents);
   root = realpath(root);
@@ -1070,6 +1208,9 @@ function find(root: string, sources: Required<NativeSessionSources>, options: Na
       add('antigravity', file, value, running ? { where: value.where } : null, running);
     } catch { omitted++; }
   }
+  const wb = discoverWorkbuddy(sources.workbuddyDir, root, now);
+  found.push(...wb.found);
+  omitted += wb.omitted;
   const oc = discoverOpenCode(sources.opencodeDataDir, root, now);
   found.push(...oc.found);
   omitted += oc.omitted;
@@ -1097,7 +1238,7 @@ export async function readNativeSession(root: string, input: { session: string; 
     truncated = oc.truncated;
   } else {
     const stat = fs.statSync(hit.file);
-    const body = await streamInto(hit.file, nativeSessionLimits.maxReadBytes, readerFor(hit.producer, stat.mtimeMs, now));
+    const body = await streamInto(hit.file, nativeSessionLimits.maxReadBytes, readerFor(hit.producer, stat.mtimeMs, now, root, hit.file));
     turns = body.turns;
     truncated = body.truncated;
   }
@@ -1228,7 +1369,7 @@ export interface IncrementalNativeReadResult {
 }
 
 /**
- * Byte-offset tail-seeking reader for external Claude Code, Codex & Antigravity JSONL transcripts.
+ * Byte-offset tail-seeking reader for external JSONL transcripts.
  * Never re-parses completed prefix bytes when `inode` matches and the file only grew.
  */
 export async function readNativeSessionIncremental(input: IncrementalNativeReadInput): Promise<IncrementalNativeReadResult> {
@@ -1257,7 +1398,7 @@ export async function readNativeSessionIncremental(input: IncrementalNativeReadI
     const floorOffset = Math.max(0, size - max);
     const runPass = async (startOffset: number, reset: boolean) => {
       const now = Date.now();
-      const reader = readerFor(input.producer, stat.mtimeMs, now);
+      const reader = readerFor(input.producer, stat.mtimeMs, now, input.scope.root, input.file);
       const stream = fs.createReadStream('', { fd, start: startOffset, autoClose: false });
 
       let cursor = startOffset;
@@ -1270,7 +1411,11 @@ export async function readNativeSessionIncremental(input: IncrementalNativeReadI
       const inspectLine = (line: string, lineStartOffset: number) => {
         const r = parse(line);
         if (!r) return;
-        if (input.producer === 'claude-code') {
+        if (input.producer === 'workbuddy') {
+          if (r.type === 'resend-fork-notice') orphanActivity = true;
+          if (workbuddyPrompt(r) !== null) { sawPrompt = true; lastTurnBoundaryOffset = lineStartOffset; }
+          else if (!sawPrompt && (r.type === 'message' || r.type === 'acp-terminal-state')) orphanActivity = true;
+        } else if (input.producer === 'claude-code') {
           if (!r.isSidechain && claudePrompt(r) !== null) { sawPrompt = true; lastTurnBoundaryOffset = lineStartOffset; }
           else if (!sawPrompt && !r.isSidechain && r.type === 'assistant') orphanActivity = true;
         } else if (input.producer === 'antigravity') {

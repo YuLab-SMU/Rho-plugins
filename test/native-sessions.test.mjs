@@ -337,3 +337,103 @@ test('Codex Guardian approval-assessment prompts and subagent rollouts are filte
   const fileEntries = listNativeSessionFiles(proj, sources, { includeSubagents: true }).entries;
   assert.ok(fileEntries.some(e => e.sessionId === sub.sessionId && e.summary.subagent === true));
 });
+
+function buddyFixture(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rho-buddy-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'demo', 'a-b'), other = path.join(dir, 'demo', 'a', 'b');
+  const sources = { workbuddyDir: path.join(dir, 'buddy'), claudeConfigDir: dir, codexHome: dir, antigravityDir: dir, opencodeDataDir: dir };
+  const slug = root.replace(/^[/\\]+/, '').replace(/[^\p{L}\p{N}_-]/gu, '-');
+  const bucket = path.join(sources.workbuddyDir, 'projects', slug);
+  for (const folder of [root, other, bucket]) fs.mkdirSync(folder, { recursive: true });
+  const sessionId = '12345678-abcd-4456-aaaa-123456789123', file = path.join(bucket, sessionId + '.jsonl');
+  const append = (...records) => fs.appendFileSync(file, records.map((r, i) =>
+    JSON.stringify({ cwd: root, sessionId, timestamp: Date.now() + i, ...r }) + '\n').join(''));
+  const ask = (id, text) => ({ type: 'message', role: 'user', id, content: [
+    { type: 'input_text', text: '<system-reminder>PRIVATE <user_query>injected</user_query></system-reminder>' },
+    { type: 'input_text', text: '<user_query>' + text + '</user_query>' },
+    { type: 'input_text', text: 'PRIVATE automatic context' }
+  ] });
+  const say = text => ({ type: 'message', role: 'assistant', providerData: { hidden: 'PRIVATE' },
+    content: [{ type: 'reasoning', text: 'PRIVATE' }, { type: 'output_text', text }] });
+  const end = stopReason => ({ type: 'acp-terminal-state', sessionId: undefined, stopReason });
+  const list = (project = root) => listNativeSessions(project, sources).sessions;
+  const read = (project = root) => readNativeSession(project, { session: sessionId }, sources);
+  const delta = previous => readNativeSessionIncremental({ producer: 'workbuddy', file, scope: { root }, inode: previous?.inode, byteOffset: previous?.safeByteOffset });
+  return { root, other, sources, sessionId, file, append, ask, say, end, list, read, delta };
+}
+
+test('WorkBuddy shows the original question, progress, public answer and tool outcomes only in its recorded project', async t => {
+  const { root, other, sources, sessionId, file, append, ask, say, end, list, read, delta } = buddyFixture(t);
+  const question = '按年龄分组，画一张图。';
+  append(ask('u1', question), say('Reading the table.'),
+    { type: 'function_call', name: 'Bash', callId: 'one', arguments: 'PRIVATE' },
+    { type: 'function_call_result', callId: 'one', status: 'completed', output: 'PRIVATE' },
+    { type: 'function_call', name: 'Write', callId: 'two' },
+    { type: 'function_call_result', callId: 'two', status: 'incomplete' },
+    { type: 'snapshot', content: 'PRIVATE'.repeat(41000) },
+    say('画好了。 Bearer 12345678901234567890'), end('end_turn'));
+  assert.ok(isNativeProducer('workbuddy'));
+  assert.deepEqual(list(other), []);
+  const [s] = list();
+  assert.equal(s.title, question);
+  assert.equal(s.sessionId, sessionId);
+  assert.equal(s.inputOwner, 'external');
+  assert.equal(s.resume, '');
+  assert.equal(s.turns, 1, 'overlapping summary windows should not read the turn twice');
+  assert.equal(s.state, 'completed');
+  assert.deepEqual(listNativeSessionFiles(root, sources).entries.map(e => e.file), [file]);
+  assert.deepEqual(list(other), [], 'slug collision after summary was cached');
+  assert.equal(await read(other), null);
+  const data = await read(), [turn] = data.turns;
+  assert.equal(turn.prompt, question);
+  assert.deepEqual(turn.messages.map(m => m.text), ['Reading the table.']);
+  assert.equal(turn.reply, '画好了。 Bearer [REDACTED]');
+  assert.deepEqual(turn.tools.map(a => [a.name, a.outcome]), [['Bash', 'returned'], ['Write', 'unknown']]);
+  assert.doesNotMatch(JSON.stringify([data, await delta()]), /PRIVATE|system-reminder|injected/);
+  append({ ...say('Wrong project'), cwd: other });
+  assert.deepEqual(list(), []);
+  assert.deepEqual((await delta()).turns, []);
+});
+
+test('WorkBuddy ignores unscoped, misnamed and linked records', async t => {
+  const { file, append, ask, list } = buddyFixture(t);
+  const question = ask('u1', 'Visible only when scoped');
+  for (const row of [{ ...question, cwd: undefined }, { ...question, sessionId: 'different' },
+    { ...question, content: [{ type: 'input_text', text: 'automated context' }] }]) {
+    append(row);
+    assert.deepEqual(list(), []);
+    fs.unlinkSync(file);
+  }
+  if (process.platform !== 'win32') {
+    append(question);
+    fs.renameSync(file, file + '.backup');
+    fs.symlinkSync(file + '.backup', file);
+    assert.deepEqual(list(), []);
+  }
+});
+
+test('WorkBuddy follows an edited resend, joins growing turns and waits for explicit completion', async t => {
+  const { file, append, ask, say, end, list, read, delta } = buddyFixture(t);
+  append(ask('u1', 'Old title'), end('cancelled'));
+  const first = await delta();
+  assert.equal(first.turns[0].state, 'stopped');
+  append({ type: 'resend-fork-notice', editedUserItemId: 'u1' }, ask('u2', 'New title'), say('So far'));
+  const edit = await delta(first);
+  assert.ok(edit.reset);
+  assert.equal(list()[0].title, 'New title');
+  assert.deepEqual(edit.turns.map(t => [t.id, t.state]), [['u2', 'running']]);
+  assert.ok(edit.safeByteOffset < edit.eofByteOffset);
+  const old = new Date(Date.now() - 120000);
+  fs.utimesSync(file, old, old);
+  assert.equal(list()[0].state, 'unknown');
+  assert.equal((await read()).turns[0].state, 'unknown');
+  append(end('end_turn'));
+  const settled = await delta(edit);
+  assert.deepEqual(settled.turns.map(t => [t.prompt, t.state]), [['New title', 'completed']]);
+  assert.ok((await delta(settled)).unchanged);
+  append(ask('u3', 'Next'), say('Second reply'), end('end_turn'));
+  const next = await delta(settled);
+  assert.deepEqual(next.turns.map(t => t.id), ['u3']);
+  assert.deepEqual((await read()).turns.map(t => t.prompt), ['New title', 'Next']);
+});

@@ -479,3 +479,23 @@ advertise fork, or returns the same ID. `acpEnvironment` drops inherited Claude 
 session markers (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION` and related variables):
 a Claude Code started under them saves no transcript, so its session could not be
 listed or continued anywhere else.
+
+### Native WorkBuddy sessions
+
+The same [native reader](src/native-sessions.ts) looks in the current project's
+folder under `~/.workbuddy/projects`. Set `WORKBUDDY_HOME` on the local service to
+select another WorkBuddy data directory. Folder names can collide, so the reader
+also checks the recorded working directory and session ID. It reads top-level
+UUID-named JSONL files and skips linked files and nested tasks.
+
+Conversations uses the first explicit `user_query` as the title. Each turn keeps
+the question, public progress and answer, tool names and observed outcomes.
+Injected context, reasoning, tool arguments and raw results stay out of the
+projection. An edited resend replaces its superseded branch. An unfinished
+turn becomes unknown after a minute without a write. WorkBuddy owns the
+original thread. Rho offers no native resume command for it.
+
+The same scan, summary, read and turn limits apply here. A summary reads up to
+512 KiB per file across both ends and flags gaps. A record with no verifiable
+opening prompt in the first window is skipped. [Reader tests](../../test/native-sessions.test.mjs)
+cover concurrent appends, isolation and resends.
