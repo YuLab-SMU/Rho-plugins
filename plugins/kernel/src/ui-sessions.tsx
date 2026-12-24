@@ -5,7 +5,7 @@ import { notebookName } from './ui-notebook-pick.js';
 import { slurmSummary, PlaceChip, usePlaces } from './ui-servers.js';
 import { SessionResources, SlurmRemaining } from './ui-session-resources.js';
 import { bytesText } from './ui-variables.js';
-import { call, clock, durationText, environmentOf, type UiClient, type UiSnapshot } from './ui-base.js';
+import { call, clock, durationText, environmentOf, when, type UiClient, type UiSnapshot } from './ui-base.js';
 
 // The processes behind the live sessions: each notebook has an R and a Python session of its own,
 // which its cells run in (the project's own notebook is the one the Agent and a script's line use
@@ -181,7 +181,15 @@ export function SessionsPane({ client, snapshot, onCell, onFork, onOpenSession, 
           </>}
           {active.program && <div><dt>Program</dt><dd><code>{active.program}</code>{environmentOf(active) && <small> · the project's {environmentOf(active)}</small>}</dd></div>}
           <div><dt>Process</dt><dd>{active.pid ? <code>{active.pid}</code> : 'not reported yet'}</dd></div>
-          <div><dt>Started</dt><dd>by {by(active.startedBy)} at {clock(Date.parse(active.startedAt))} <small>· {durationText(Math.max(now, Date.now()) - Date.parse(active.startedAt))} ago</small></dd></div>
+          <div><dt>Started</dt><dd title={when(active.startedAt).full}>{(() => {
+            const startedMs = Date.parse(active.startedAt);
+            const elapsed = Math.max(now, Date.now()) - startedMs;
+            if (elapsed >= 86_400_000) {
+              const stamp = when(active.startedAt);
+              return <>by {by(active.startedBy)} on {stamp.text} <small>· {durationText(elapsed)} ago</small></>;
+            }
+            return <>by {by(active.startedBy)} at {clock(startedMs)} <small>· {durationText(elapsed)} ago</small></>;
+          })()}</dd></div>
           {active.restoredFrom && <div><dt>Restored</dt><dd>{active.restoredFrom.count} {active.restoredFrom.count === 1 ? 'value' : 'values'} after cell {active.restoredFrom.afterCellNumber}{active.restoredFrom.skippedCount ? <small> · {active.restoredFrom.skippedCount} skipped</small> : null}</dd></div>}
           <div><dt>Cells</dt><dd>{active.cells} run{waiting ? ` · ${waiting} waiting` : ''}</dd></div>
           <div><dt>Holds</dt><dd>{active.variables.length + active.variablesOmitted} {active.variables.length + active.variablesOmitted === 1 ? 'value' : 'values'}{held ? <small> · {bytesText(held)} as the session measures them</small> : null}</dd></div>

@@ -718,6 +718,11 @@ const styles = `/* Rho table view: crisp data density, aligned toolbar controls,
 }
 
 .rho-table-num {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono, ui-monospace, Menlo, Consolas, monospace);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -855,6 +860,13 @@ const styles = `/* Rho table view: crisp data density, aligned toolbar controls,
 .rho-table-stage .ag-body-viewport {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--color-meta, #68736f) 70%, transparent) transparent;
+}
+
+.rho-table-stage ::-webkit-scrollbar-corner,
+.rho-table-stage .ag-body-horizontal-scroll-viewport::-webkit-scrollbar-corner,
+.rho-table-stage .ag-body-vertical-scroll-viewport::-webkit-scrollbar-corner,
+.rho-table-stage .ag-body-viewport::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .rho-table-none {
@@ -1212,8 +1224,8 @@ const styles = `/* Rho table view: crisp data density, aligned toolbar controls,
 }
 
 .rho-table-ctx-item:hover {
-  background: #fffbeb;
-  color: #92400e;
+  background: var(--color-hover, #eef2ef);
+  color: var(--color-ink, #202927);
 }
 
 .rho-table-minimap {

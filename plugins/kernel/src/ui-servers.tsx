@@ -45,7 +45,23 @@ export function usePlaces(client: UiClient, projectId: string, cursor: number) {
 // The servers Hoploom manages and their skills, read when the view opens and when asked.
 function useServers(client: UiClient, projectId: string) {
   const [servers, setServers] = useState<Servers | null>(null);
-  const again = () => call(client, 'kernel.servers', { projectId }).then(setServers, error => setServers({ tool: { program: 'hoploom', ok: false, problem: failure(error) }, servers: [], readAt: new Date().toISOString() }));
+  const again = () => {
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(5000)
+      : undefined;
+    return call(client, 'kernel.servers', { projectId }, signal).then(setServers, error => {
+      const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+      setServers({
+        tool: {
+          program: 'hoploom',
+          ok: false,
+          problem: timedOut ? 'Timed out reading saved hosts. Refresh or add an SSH server.' : failure(error),
+        },
+        servers: [],
+        readAt: new Date().toISOString(),
+      });
+    });
+  };
   useEffect(() => { void again(); }, [client, projectId]);
   return { servers, again };
 }

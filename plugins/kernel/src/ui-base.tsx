@@ -122,8 +122,16 @@ export const clock = (ms: number, seconds = false) => new Date(ms).toLocaleTimeS
 export function durationText(ms: number) {
   if (ms < 10_000) return (Math.max(ms, 100) / 1000).toFixed(1) + ' s';
   if (ms < 60_000) return Math.round(ms / 1000) + ' s';
-  const minutes = Math.floor(ms / 60_000), seconds = Math.round((ms % 60_000) / 1000);
-  return minutes + ' min' + (seconds ? ' ' + seconds + ' s' : '');
+  if (ms < 3_600_000) {
+    const minutes = Math.floor(ms / 60_000), seconds = Math.round((ms % 60_000) / 1000);
+    return minutes + ' min' + (seconds ? ' ' + seconds + ' s' : '');
+  }
+  if (ms < 86_400_000) {
+    const hours = Math.floor(ms / 3_600_000), minutes = Math.floor((ms % 3_600_000) / 60_000);
+    return hours + ' hr' + (minutes ? ' ' + minutes + ' min' : '');
+  }
+  const days = Math.floor(ms / 86_400_000), hours = Math.floor((ms % 86_400_000) / 3_600_000);
+  return days + (days === 1 ? ' day' : ' days') + (hours ? ' ' + hours + ' hr' : '');
 }
 export const agentName = (client?: string | null) => client === 'codex' ? 'Codex' : client === 'claude-code' ? 'Claude Code' : 'Agent';
 export function when(iso: string, now = new Date()) {

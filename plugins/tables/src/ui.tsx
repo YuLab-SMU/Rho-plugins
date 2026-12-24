@@ -110,6 +110,22 @@ const StickyMiniIcon = ({ plus = false }: { plus?: boolean }) => (
 const wideThreshold = 24;
 const autoPinThreshold = 10;
 
+// Format numeric cells cleanly: long IEEE-754 decimal tails (7+ fractional digits) and scientific
+// magnitudes use compact 4-significant-digit formatting by default, while preserving exact short
+// decimals (<= 6 fractional digits), integers, raw tooltips, and an instant Raw precision toggle.
+function formatNumericCell(value: unknown, rawPrecision: boolean): string {
+  if (rawPrecision) return String(value ?? '');
+  if (typeof value === 'number') return formatCell(value);
+  const raw = String(value ?? '');
+  const trimmed = raw.trim();
+  if (!trimmed || /^0\d+$/.test(trimmed)) return raw;
+  if (/^-?\d+\.\d{7,}$/.test(trimmed) || /^-?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) return formatCell(parsed);
+  }
+  return raw;
+}
+
 const normCell = (v: unknown) => v === null || v === undefined ? '\u0000' : typeof v === 'number' ? String(Number(v.toPrecision(8))) : String(v);
 function buildFigureMatcher(columns: Column[] | undefined, entityKey: string | null | undefined, linked: LinkedFigureSelection | null | undefined) {
   if (!columns?.length || !linked?.selectedRows.length) return null;
@@ -217,6 +233,8 @@ function TableHeaderCell(params: TableHeaderCellParams) {
           className={'rho-th-sticky-pin' + (overlay?.hasAgentNote ? ' agent' : ' human')}
           title={overlay?.notePreview || `Open sticky note on ${colName}`}
           aria-label={`Open sticky note on column ${colName}`}
+          onMouseDown={e => e.stopPropagation()}
+          onPointerDown={e => e.stopPropagation()}
           onClick={e => {
             e.stopPropagation();
             onOpenColumnNote?.(colName, e.currentTarget.getBoundingClientRect());
@@ -232,6 +250,8 @@ function TableHeaderCell(params: TableHeaderCellParams) {
           className="rho-th-sticky-add"
           title={`Stick a note on column ${colName}`}
           aria-label={`Stick a note on column ${colName}`}
+          onMouseDown={e => e.stopPropagation()}
+          onPointerDown={e => e.stopPropagation()}
           onClick={e => {
             e.stopPropagation();
             onAddColumnNote?.(colName, e.currentTarget.getBoundingClientRect());
@@ -283,6 +303,7 @@ function BoundTable({
   const [jumpDraft, setJumpDraft] = useState('');
   const [viewRange, setViewRange] = useState<{ from: number; to: number } | null>(null);
   const [density, setDensity] = useState<Density>(readDensity);
+  const [rawPrecision, setRawPrecision] = useState(false);
   const [failure, setFailure] = useState('');
   const [filterFailed, setFilterFailed] = useState(false);
   const [selected, setSelected] = useState(0);
@@ -477,12 +498,41 @@ function BoundTable({
       const viewport = root.current.querySelector<HTMLElement>('.ag-grid-viewport, .ag-body-viewport');
       const available = viewport?.clientWidth ?? root.current.clientWidth;
       const cols = api.current.getAllDisplayedColumns?.() ?? [];
+      if (available > 160 && cols.length) {
+        const cap = Math.max(116, Math.min(rawPrecision ? 240 : 176, Math.floor(available * 0.45)));
+        const adjusted: Array<{ key: string; newWidth: number }> = [];
+        let cursor = 0;
+        for (const col of cols) {
+          const id = col.getColId();
+          const def = col.getColDef();
+          let w = col.getActualWidth();
+          if (id !== '__rho_gutter' && id !== 'ag-Grid-SelectionColumn' && w > cap) {
+            w = cap;
+            adjusted.push({ key: id, newWidth: w });
+          }
+          // Prevent a right-aligned numeric column from straddling the right edge of a narrow pane,
+          // which would push short decimals past the clip boundary and make valid numbers look blank.
+          if (def.type === 'rightAligned' && cursor < available - 76 && cursor + w > available) {
+            const safeW = Math.max(76, available - cursor - 2);
+            if (safeW < w) {
+              w = safeW;
+              const prev = adjusted.find(a => a.key === id);
+              if (prev) prev.newWidth = w;
+              else adjusted.push({ key: id, newWidth: w });
+            }
+          }
+          cursor += w;
+        }
+        if (adjusted.length && typeof api.current.setColumnWidths === 'function') {
+          api.current.setColumnWidths(adjusted);
+        }
+      }
       const totalWidth = cols.reduce((sum, col) => sum + col.getActualWidth(), 0);
       if (totalWidth > 0 && totalWidth < available - 2) api.current.sizeColumnsToFit();
     }
     requestAnimationFrame(() => { measureScroll(); updateRange(); });
-  }), [isWide, measureScroll, updateRange]);
-  useEffect(() => { if (active) fitColumns(); }, [active, density, fitColumns]);
+  }), [isWide, rawPrecision, measureScroll, updateRange]);
+  useEffect(() => { if (active) fitColumns(); }, [active, density, rawPrecision, fitColumns]);
   // Re-fit auto-sized columns when a Studio split or panel dynamically resizes this pane.
   useEffect(() => {
     const el = root.current;
@@ -742,6 +792,8 @@ function BoundTable({
               className={'rho-row-sticky-pin' + (lead.isAgent ? ' agent' : ' human') + (isOpen ? ' active' : '')}
               title={lead.preview || lead.label}
               aria-label={`Open sticky note on ${lead.label}`}
+              onMouseDown={e => e.stopPropagation()}
+              onPointerDown={e => e.stopPropagation()}
               onClick={e => {
                 e.stopPropagation();
                 onOpenRowNote?.(lead.annotationId, e.currentTarget.getBoundingClientRect());
@@ -759,6 +811,8 @@ function BoundTable({
             className="rho-row-sticky-add"
             title="Stick a note on this row"
             aria-label="Stick a note on this row"
+            onMouseDown={e => e.stopPropagation()}
+            onPointerDown={e => e.stopPropagation()}
             onClick={e => {
               e.stopPropagation();
               const rect = e.currentTarget.getBoundingClientRect();
@@ -802,18 +856,18 @@ function BoundTable({
           + (ov?.noteCount ? (ov.hasAgentNote ? ' rho-th-has-agent-note' : ' rho-th-has-note') : ''),
         type: numericLike ? 'rightAligned' : undefined,
         ...(isWide ? { initialWidth: estimateColWidth(c, sampleRows.current, density, isKey) } : {}),
-        ...(numericLike ? {} : { maxWidth: 280 }),
+        ...(numericLike ? { minWidth: 72, maxWidth: rawPrecision ? 240 : 176 } : { maxWidth: 280 }),
         cellRenderer: (p: { value: unknown; data?: Record<string, unknown> }) => {
           if (p.data === undefined) return <span className="rho-table-skel" aria-hidden="true" />;
           const matchedDisp = dispForCol.find(d => rowMatchesDisposition(p.data!, d, meta?.entityKey));
           const inner = p.value === null || p.value === ''
             ? <Empty />
             : typeof p.value === 'number'
-              ? <span className="rho-table-num" title={String(p.value)}>{formatCell(p.value)}</span>
+              ? <span className="rho-table-num" title={String(p.value)}>{formatNumericCell(p.value, rawPrecision)}</span>
               : typeof p.value === 'boolean'
                 ? <span className="rho-table-bool">{String(p.value)}</span>
                 : numericLike
-                  ? <span className="rho-table-num" title={String(p.value ?? '')}>{String(p.value ?? '')}</span>
+                  ? <span className="rho-table-num" title={String(p.value ?? '')}>{formatNumericCell(p.value, rawPrecision)}</span>
                   : <span className="rho-table-text" title={String(p.value ?? '').length > 24 ? String(p.value ?? '') : undefined}>{String(p.value ?? '')}</span>;
           if (!matchedDisp) return inner;
           return <>{inner}<span className="rho-disp-tag" title={matchedDisp.summary ?? `${matchedDisp.agentName ?? 'Agent'} preview`}>{matchedDisp.badgeLabel}</span></>;
@@ -822,7 +876,7 @@ function BoundTable({
     });
 
     return [...gutterCol, ...realCols];
-  }, [meta?.columns, meta?.entityKey, hiddenCols, activePinned, flashCol, isWide, density, overlayByCol, plansByCol, rowDispositions, rowNoteMarks.length, !!onAddRowNote, !!onAddColumnNote, onOpenColumnNote, onAddColumnNote, onOpenRowNote, togglePlanCard]);
+  }, [meta?.columns, meta?.entityKey, hiddenCols, activePinned, flashCol, isWide, density, rawPrecision, overlayByCol, plansByCol, rowDispositions, rowNoteMarks.length, !!onAddRowNote, !!onAddColumnNote, onOpenColumnNote, onAddColumnNote, onOpenRowNote, togglePlanCard]);
 
   const applyFilter = (next: Filter | null) => {
     const saved = clientFilters.get(client) ?? new Map<string, Filter>();
@@ -1067,6 +1121,17 @@ function BoundTable({
         </div>
       </form>, document.body)}
     </div>}
+    {meta?.columns.some(c => isNumericColumn(c, sampleRows.current)) && (
+      <button
+        type="button"
+        className={'rho-table-btn rho-table-precision-btn' + (rawPrecision ? ' active' : '')}
+        aria-pressed={rawPrecision}
+        title={rawPrecision ? 'Showing full raw numbers (click for compact precision)' : 'Showing compact numbers (click for full raw precision)'}
+        onClick={() => setRawPrecision(v => !v)}
+      >
+        <code style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, fontWeight: 600 }}>{rawPrecision ? 'Raw' : '.00'}</code>
+      </button>
+    )}
     <button type="button" className="rho-table-btn rho-table-density-btn" aria-pressed={density === 'comfortable'} title={density === 'compact' ? 'Row spacing: Compact (click for Cozy)' : 'Row spacing: Cozy (click for Compact)'} onClick={() => chooseDensity(density === 'compact' ? 'comfortable' : 'compact')}>
       <DensityIcon /><span>{density === 'compact' ? 'Compact' : 'Cozy'}</span>
     </button>
