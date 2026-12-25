@@ -2,12 +2,12 @@
 // the exact bound table version; the shell supplies the scoped client.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AgGridReact } from 'ag-grid-react';
+import { TableGrid, useGridFrame } from './ui-grid.js';
 import { CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, ModuleRegistry, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule, type ColDef, type GridApi, type IDatasource, type RowClickedEvent, type RowSelectedEvent } from 'ag-grid-community';
 import { observeTableDom, canonicalDom, type TableRenderObservation } from './dom-observation.js';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { estimateColWidth, isNumericColumn, opLabel, pageRows, readDensity, rowHeights, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
+import { checkboxSelection, defaultColDef, estimateColWidth, isNumericColumn, opLabel, pageRows, readDensity, rowHeights, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
 
 ModuleRegistry.registerModules([CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule]);
 
@@ -107,6 +107,11 @@ const StickyMiniIcon = ({ plus = false }: { plus?: boolean }) => (
     {plus && <path d="M11 8.5v5M8.5 11h5" />}
   </svg>
 );
+const selectionColumnDef = {
+  pinned: 'left', width: 28, minWidth: 28, maxWidth: 30, resizable: false, sortable: false,
+  suppressMovable: true, suppressAutoSize: true, suppressSizeToFit: true,
+  headerClass: 'rho-th rho-th-check', cellClass: 'rho-col-check',
+} as const;
 const wideThreshold = 24;
 const autoPinThreshold = 10;
 
@@ -613,6 +618,7 @@ function BoundTable({
   figureMatcherRef.current = figureMatcher;
   const linkedFigureRef = useRef(linkedFigure);
   linkedFigureRef.current = linkedFigure;
+  const redrawRows = useGridFrame(() => api.current?.redrawRows());
   const refreshFigureMatch = useCallback((scrollToFirst: boolean) => {
     const grid = api.current, matcher = figureMatcherRef.current;
     if (!grid || !matcher) { setLinkedMatchCount(0); return; }
@@ -624,9 +630,9 @@ function BoundTable({
       }
     });
     setLinkedMatchCount(count);
-    grid.redrawRows();
+    redrawRows();
     if (scrollToFirst && firstIdx >= 0) grid.ensureIndexVisible(firstIdx, 'middle');
-  }, []);
+  }, [redrawRows]);
   useEffect(() => { refreshFigureMatch(true); }, [figureMatcher, linkedFigure?.isAgent, refreshFigureMatch]);
   const [flashRowIndices, setFlashRowIndices] = useState<Set<number>>(() => new Set());
   const flashRowIndicesRef = useRef(flashRowIndices);
@@ -635,7 +641,7 @@ function BoundTable({
   useEffect(() => () => clearTimeout(rowFlashTimer.current), []);
   const activeNoteIdsRef = useRef(activeNoteIds);
   activeNoteIdsRef.current = activeNoteIds;
-  useEffect(() => { api.current?.redrawRows(); }, [rowDispositions, rowNoteMarks, pickedIndices, flashRowIndices, activeNoteIds]);
+  useEffect(redrawRows, [redrawRows, rowDispositions, rowNoteMarks, pickedIndices, flashRowIndices, activeNoteIds]);
   useEffect(() => {
     if (!focusTarget) return;
     if (focusTarget.column) jumpToColumn(focusTarget.column);
@@ -1234,24 +1240,12 @@ function BoundTable({
     </div>}
     {observationFailure && <div role="status" className="rho-table-status">{observationFailure}</div>}
     <div className={'rho-table-stage' + (more ? ' has-more' : '') + (scrolledLeft && activePinned.size > 0 ? ' has-left-scroll' : '')} onContextMenu={handleStageContextMenu}>
-      {meta && <AgGridReact theme={themes[density]} rowModelType="infinite" datasource={datasource} cacheBlockSize={pageRows} maxBlocksInCache={8} blockLoadDebounceMillis={60} suppressMultiSort maxConcurrentDatasourceRequests={1} columnDefs={columnDefs}
+      {meta && <TableGrid theme={themes[density]} rowModelType="infinite" datasource={datasource} cacheBlockSize={pageRows} maxBlocksInCache={8} blockLoadDebounceMillis={60} suppressMultiSort maxConcurrentDatasourceRequests={1} columnDefs={columnDefs}
         overlayNoRowsTemplate={filterFailed ? '<span class="rho-table-empty">Filter could not be applied. Edit or remove the filter above.</span>' : filter ? '<span class="rho-table-empty">No matching rows.</span>' : '<span class="rho-table-empty">No rows.</span>'}
         // Columns take their contents' width, headers included, so a number is never cut to
         // an ellipsis that hides its exponent; wide tables virtualize horizontally and pre-size from a sample.
-        defaultColDef={{ resizable: true, minWidth: 64 }} suppressColumnVirtualisation={!isWide}
-        selectionColumnDef={{
-          pinned: 'left',
-          width: 28,
-          minWidth: 28,
-          maxWidth: 30,
-          resizable: false,
-          sortable: false,
-          suppressMovable: true,
-          suppressAutoSize: true,
-          suppressSizeToFit: true,
-          headerClass: 'rho-th rho-th-check',
-          cellClass: 'rho-col-check',
-        }}
+        defaultColDef={defaultColDef} suppressColumnVirtualisation={!isWide}
+        selectionColumnDef={selectionColumnDef}
         onFirstDataRendered={fitColumns}
         getRowId={meta?.entityKey && meta.namespace ? p => meta.namespace + ':' + String(p.data[meta.entityKey!]) : undefined}
         getRowClass={p => {
@@ -1272,7 +1266,7 @@ function BoundTable({
           }
           return classes.length ? classes.join(' ') : undefined;
         }}
-        rowSelection={meta?.entityKey && meta.namespace && selectable ? { mode: 'multiRow', checkboxes: true, headerCheckbox: false, enableClickSelection: false } : undefined}
+        rowSelection={meta?.entityKey && meta.namespace && selectable ? checkboxSelection : undefined}
         onModelUpdated={e => { if (meta.entityKey) e.api.forEachNode(node => { if (node.data) { const on = entities.current.has(String(node.data[meta.entityKey!])); if (node.isSelected() !== on) node.setSelected(on); } }); refreshFigureMatch(false); updateRange(); schedule.current(); }}
         onViewportChanged={() => { updateRange(); schedule.current(); }}
         onBodyScroll={e => { schedule.current(); if (e.direction === 'horizontal') measureScroll(); else updateRange(); }}

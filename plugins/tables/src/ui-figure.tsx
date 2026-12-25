@@ -4,11 +4,11 @@
 // onto the figure's SVG marks.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AgGridReact } from 'ag-grid-react';
+import { TableGrid, useGridFrame } from './ui-grid.js';
 import type { ColDef, GridApi, IDatasource, RowSelectedEvent } from 'ag-grid-community';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { estimateColWidth, opLabel, pageRows, readDensity, rowHeights, themes, typedValue, writeDensity, type Density, type TableColumn, type TableFilter } from './ui-shared.js';
+import { checkboxSelection, defaultColDef, estimateColWidth, opLabel, pageRows, readDensity, rowHeights, themes, typedValue, writeDensity, type Density, type TableColumn, type TableFilter } from './ui-shared.js';
 
 export interface FigureTableRow {
   __id: string;
@@ -49,6 +49,8 @@ function matchesFilter(row: FigureTableRow, filter: TableFilter): boolean {
   if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
   return filter.op === 'lt' ? a < b : a > b;
 }
+
+const clickSelection = { ...checkboxSelection, enableClickSelection: true } as const;
 
 function compareValues(a: unknown, b: unknown, dir: 'asc' | 'desc'): number {
   const an = a === null || a === undefined, bn = b === null || b === undefined;
@@ -190,6 +192,7 @@ export function FigureTableView({
   }, []);
 
   const sortedCache = useRef<{ source: FigureTableRow[]; key: string; sorted: FigureTableRow[] }>({ source: [], key: '', sorted: [] });
+  const syncRows = useGridFrame(() => { syncGridSelection(); updateRange(); });
   const datasource = useMemo<IDatasource>(() => ({
     getRows(params) {
       const sort = params.sortModel[0];
@@ -205,18 +208,13 @@ export function FigureTableView({
         }
       }
       params.successCallback(list.slice(params.startRow, params.endRow), list.length);
-      requestAnimationFrame(() => { syncGridSelection(); updateRange(); });
+      syncRows();
     },
-  }), [syncGridSelection, updateRange]);
+  }), [syncRows]);
 
   // Refresh grid rows when data, filter, or selected-scope subset changes.
-  useEffect(() => {
-    const grid = api.current;
-    if (!grid) return;
-    if (effectiveScope === 'selected' || filter || rows) {
-      grid.purgeInfiniteCache();
-    }
-  }, [filteredRows, effectiveScope, filter, rows]);
+  const refreshRows = useGridFrame(() => api.current?.purgeInfiniteCache());
+  useEffect(refreshRows, [refreshRows, filteredRows, effectiveScope, filter, rows]);
 
   // In "All" mode, update row highlights in-place when selection changes from the figure,
   // and scroll the first matched row into view.
@@ -532,7 +530,7 @@ export function FigureTableView({
       <span>{selection.note}</span>
     </div>}
     <div className={'rho-table-stage' + (more ? ' has-more' : '') + (scrolledLeft && activePinned.size > 0 ? ' has-left-scroll' : '')}>
-      <AgGridReact
+      <TableGrid
         theme={themes[density]}
         rowModelType="infinite"
         datasource={datasource}
@@ -542,11 +540,11 @@ export function FigureTableView({
         suppressMultiSort
         maxConcurrentDatasourceRequests={1}
         columnDefs={columnDefs}
-        defaultColDef={{ resizable: true, minWidth: 64 }}
+        defaultColDef={defaultColDef}
         suppressColumnVirtualisation={!isWide}
         onFirstDataRendered={fitColumns}
         getRowId={p => p.data.__id}
-        rowSelection={{ mode: 'multiRow', checkboxes: true, headerCheckbox: false, enableClickSelection: effectiveScope === 'all' }}
+        rowSelection={effectiveScope === 'all' ? clickSelection : checkboxSelection}
         getRowClass={p => p.data && rowSelected(p.data as FigureTableRow) ? (isAgent ? 'rho-row-fig-agent' : 'rho-row-fig-linked') : undefined}
         onModelUpdated={() => { syncGridSelection(); updateRange(); }}
         onViewportChanged={updateRange}

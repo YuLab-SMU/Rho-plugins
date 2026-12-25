@@ -7,6 +7,11 @@ export type TableColumn = { name: string; type: 'string' | 'number' | 'boolean' 
 export type TableFilter = { column: string; op: 'eq' | 'contains' | 'lt' | 'gt' | 'isNull'; value?: string | number | boolean | null };
 export type Density = 'compact' | 'comfortable';
 
+// AG Grid applies new object identities as option changes, even for equal values.
+// Rebuilding unchanged columns schedules per-row work while a background tab cannot paint.
+export const defaultColDef = { resizable: true, minWidth: 64 };
+export const checkboxSelection = { mode: 'multiRow', checkboxes: true, headerCheckbox: false, enableClickSelection: false } as const;
+
 export const pageRows = 200;
 const densityKey = 'rho.table.density.v1';
 
