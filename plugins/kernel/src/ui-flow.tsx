@@ -1,3 +1,4 @@
+import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { scriptFlow, scriptFlowLimits } from './script-flow.js';
 import { graphPath, graphRows, scriptGraph, sessionGraph, type GraphNode, type Making, type ValueGraph } from './value-graph.js';
@@ -30,8 +31,8 @@ const short = (name: string, most = 24) => {
 const labelOf = (n: GraphNode) => short(isFile(n) ? fileName(n.name) : n.name);
 // What a reader is told a node is: what the code says it is, else its name.
 const titleOf = (n: GraphNode) => n.means ?? labelOf(n);
-const plural = (count: number, one: string, many = one + 's') => `${count} ${count === 1 ? one : many}`;
-const linesText = (m: Making) => m.from === m.to ? 'line ' + m.from : `lines ${m.from}–${m.to}`;
+const plural = (count: number, one: string, many = uiLocale() === 'zh-CN' ? one : one + 's') => `${count} ${count === 1 ? one : many}`;
+const linesText = (m: Making) => m.from === m.to ? 'line ' + m.from : uiText("lines {0}–{1}", m.from, m.to);
 type Facts = Map<string, { type: string; size?: string | null; summary?: string | null }>;
 
 // What is drawn: what leads to the chosen result, or to any result; past the limit, what is nearest
@@ -97,16 +98,16 @@ function Lineage({ graph, language, selected: given, onSelect, onGo, canGo, onOb
     if (made && onGo && !code && (!canGo || canGo(made))) onGo(made);
   };
   const trace = (id: string | null) => { setResult(id); if (id) choose(id, true); };
-  if (graph.tooLong) return <p className="nb-empty-line">This script is larger than {Math.round(scriptFlowLimits.bytes / 1024)} KB, so how its values are made is not read.</p>;
-  if (!graph.nodes.size) return <p className="nb-empty-line">Nothing here makes a value or writes a file that can be read from the code.</p>;
+  if (graph.tooLong) return <p className="nb-empty-line">{uiText("This script is larger than")} {Math.round(scriptFlowLimits.bytes / 1024)} {uiText("KB, so how its values are made is not read.")}</p>;
+  if (!graph.nodes.size) return <p className="nb-empty-line">{uiText("Nothing here makes a value or writes a file that can be read from the code.")}</p>;
   const results = everyResult ? graph.results : graph.results.slice(0, lineageViewLimits.results);
   const state = (id: string) => !path ? '' : id === focus ? ' here' : path.up.has(id) ? ' from' : path.down.has(id) ? ' into' : ' dim';
   return <div className="lin">
-    {graph.results.length > 1 && <div className="lin-results" role="group" aria-label="Which result to trace">
-      <span>Results</span>
-      <button aria-pressed={!traced} onClick={() => trace(null)}>All</button>
+    {graph.results.length > 1 && <div className="lin-results" role="group" aria-label={uiText("Which result to trace")}>
+      <span>{uiText("Results")}</span>
+      <button aria-pressed={!traced} onClick={() => trace(null)}>{uiText("All")}</button>
       {[...results, ...traced && !results.includes(traced) ? [traced] : []].map(id => { const n = graph.nodes.get(id)!; return <button key={id} aria-pressed={id === traced} className={n.kind} title={n.name} onClick={() => trace(id)}><Icon name={n.kind === 'plot' ? 'chart' : isFile(n) ? 'file' : 'braces'} size={11} stroke={1.8} /><span>{titleOf(n)}</span></button>; })}
-      {results.length < graph.results.length && <button className="text-button" onClick={() => setEveryResult(true)}>{graph.results.length - results.length} more</button>}
+      {results.length < graph.results.length && <button className="text-button" onClick={() => setEveryResult(true)}>{graph.results.length - results.length} {uiText("more")}</button>}
     </div>}
     <div className={'lin-main' + (pinned ? ' pinned' : '')}>
       <Detail graph={graph} node={chosen} language={language} facts={facts} code={code} onGo={onGo} canGo={canGo} onObject={onObject} onPath={onPath} folders={folders} onChoose={choose} more={more} hint={hint} />
@@ -125,10 +126,10 @@ function Lineage({ graph, language, selected: given, onSelect, onGo, canGo, onOb
         })}</div>)}
       </div>
     </div>
-    {drawn.cut > 0 && <p className="nb-note">{plural(drawn.cut, 'value')} further from the results {drawn.cut === 1 ? 'is' : 'are'} not drawn. Choose a result, or a value, to follow it.</p>}
-    {graph.others.length > 0 && <p className="nb-note lin-others">Leading to no result: {graph.others.map(id => <button key={id} className={'lin-chip' + (id === traced ? ' chosen' : '')} title={'Draw what leads to ' + graph.nodes.get(id)!.name} onClick={() => trace(id)}><span>{titleOf(graph.nodes.get(id)!)}</span></button>)}</p>}
-    {graph.quiet > 0 && <p className="nb-note">{plural(graph.quiet, 'statement makes', 'statements make')} nothing and {graph.quiet === 1 ? 'is' : 'are'} not drawn: prints, checks and library calls.</p>}
-    {graph.cut > 0 && <p className="nb-note">The last {plural(graph.cut, 'step is', 'steps are')} not read.</p>}
+    {drawn.cut > 0 && <p className="nb-note">{plural(drawn.cut, uiText("value"))} {uiText("further from the results")} {drawn.cut === 1 ? uiText("is") : uiText("are")} {uiText("not drawn. Choose a result, or a value, to follow it.")}</p>}
+    {graph.others.length > 0 && <p className="nb-note lin-others">{uiText("Leading to no result:")} {graph.others.map(id => <button key={id} className={'lin-chip' + (id === traced ? ' chosen' : '')} title={(uiText("Draw what leads to") + " ") + graph.nodes.get(id)!.name} onClick={() => trace(id)}><span>{titleOf(graph.nodes.get(id)!)}</span></button>)}</p>}
+    {graph.quiet > 0 && <p className="nb-note">{plural(graph.quiet, uiText("statement makes"), uiText("statements make"))} {uiText("nothing and")} {graph.quiet === 1 ? uiText("is") : uiText("are")} {uiText("not drawn: prints, checks and library calls.")}</p>}
+    {graph.cut > 0 && <p className="nb-note">{uiText("The last")} {plural(graph.cut, uiText("step is"), uiText("steps are"))} {uiText("not read.")}</p>}
   </div>;
 }
 
@@ -139,15 +140,15 @@ function Detail({ graph, node, language, facts, code, onGo, canGo, onObject, onP
     const values = [...graph.nodes.values()].filter(n => n.kind === 'value').length, sources = graph.inputs.length;
     const explained = [...graph.nodes.values()].filter(n => n.kind === 'value' && n.means).length;
     return <section className="lin-detail empty">
-      <p className="lin-sum"><b>{sources}</b> {sources === 1 ? 'source' : 'sources'}<span aria-hidden="true">→</span><b>{values}</b> {values === 1 ? 'value' : 'values'}<span aria-hidden="true">→</span><b>{graph.results.length}</b> {graph.results.length === 1 ? 'result' : 'results'}</p>
-      <p>{explained} of {values} {values === 1 ? 'value has' : 'values have'} a meaning written in the code.</p>
-      <p>Choose a value to see what it comes from and what comes of it.{hint ? ' ' + hint : ''}</p>
+      <p className="lin-sum"><b>{sources}</b> {sources === 1 ? uiText("source") : uiText("sources")}<span aria-hidden="true">→</span><b>{values}</b> {values === 1 ? uiText("value") : uiText("values")}<span aria-hidden="true">→</span><b>{graph.results.length}</b> {graph.results.length === 1 ? uiText("result") : uiText("results")}</p>
+      <p>{explained} {uiText("of")} {values} {values === 1 ? uiText("value has") : uiText("values have")} {uiText("a meaning written in the code.")}</p>
+      <p>{uiText("Choose a value to see what it comes from and what comes of it.")}{hint ? ' ' + hint : ''}</p>
     </section>;
   }
   const { down } = graphPath(graph, node.id), fact = facts?.get(node.name);
   const reaches = graph.results.filter(r => r !== node.id && down.has(r) && !node.children.includes(r));
   const chips = (ids: string[], kind: 'from' | 'into') => ids.map(id => { const n = graph.nodes.get(id)!; return <button key={id} className={'lin-chip ' + kind} title={[n.means, n.name].filter(Boolean).join('\n')} onClick={() => onChoose(id)}><span>{titleOf(n)}</span></button>; });
-  const what = node.kind === 'input' ? (isFile(node) ? 'Data file' : 'Value already in the session') : node.kind === 'output' ? 'Written file' : node.kind === 'plot' ? 'Plot' : 'Value';
+  const what = node.kind === 'input' ? (isFile(node) ? uiText("Data file") : uiText("Value already in the session")) : node.kind === 'output' ? uiText("Written file") : node.kind === 'plot' ? uiText("Plot") : uiText("Value");
   const file = isFile(node), openable = file && onPath && !(folder(node.name) && !folders);
   // The statements of one cell that make it are named once, with that cell.
   const groups: Making[][] = [];
@@ -155,30 +156,30 @@ function Detail({ graph, node, language, facts, code, onGo, canGo, onObject, onP
   const made = groups.map((group, i) => {
     const m = group[0]!, where = m.cell ? `${languageName[language]} ${m.cell.number}` : linesText(m), go = onGo && (!canGo || canGo(m));
     const whole = group.length === 1 && m.from === 1 && m.to === m.code.split('\n').length;
-    return <span key={i} className="lin-made">{i === 0 ? (node.kind === 'output' ? 'Written ' : 'Made ') + (m.cell ? 'by ' : 'at ') : 'changed ' + (m.cell ? 'by ' : 'at ')}
-      {go ? <button className="text-button" title={m.cell ? 'Show this cell in the Notebook' : 'Go to ' + linesText(m)} onClick={() => onGo!(m)}>{where}</button> : <b>{where}</b>}
+    return <span key={i} className="lin-made">{i === 0 ? (node.kind === 'output' ? (uiText("Written") + " ") : (uiText("Made") + " ")) + (m.cell ? (uiText("by") + " ") : (uiText("at") + " ")) : (uiText("changed") + " ") + (m.cell ? (uiText("by") + " ") : (uiText("at") + " "))}
+      {go ? <button className="text-button" title={m.cell ? uiText("Show this cell in the Notebook") : (uiText("Go to") + " ") + linesText(m)} onClick={() => onGo!(m)}>{where}</button> : <b>{where}</b>}
       {m.cell && !whole && <span>, {group.map(linesText).join(', ').replace(/, line /g, ', ').replace(/, lines /g, ', ')}</span>}
       {m.cell && m.cell.label && i === groups.length - 1 && <span className="lin-purpose"><span aria-hidden="true"> · </span>{m.cell.label}</span>}</span>;
   });
-  return <section className="lin-detail" aria-label={'About ' + titleOf(node)}>
+  return <section className="lin-detail" aria-label={(uiText("About") + " ") + titleOf(node)}>
     <header>
       <Icon name={node.kind === 'plot' ? 'chart' : file ? 'file' : 'braces'} size={14} stroke={1.8} />
       <h3 title={node.name} className={node.means ? undefined : 'lin-bare'}>{titleOf(node)}</h3>
       <span className="lin-kind">{what}{fact ? ` · ${fact.type}${fact.size ? ' · ' + fact.size : ''}` : ''}</span>
-      {!file && node.kind !== 'plot' && onObject && fact && <button className="text-button" onClick={() => onObject(node.name)}>Look at</button>}
-      {openable && <button className="text-button" onClick={() => onPath!(node.name)}>Open</button>}
+      {!file && node.kind !== 'plot' && onObject && fact && <button className="text-button" onClick={() => onObject(node.name)}>{uiText("Look at")}</button>}
+      {openable && <button className="text-button" onClick={() => onPath!(node.name)}>{uiText("Open")}</button>}
     </header>
-    <p className="lin-said">{node.means || file ? <><code className="lin-ident">{node.name}</code>{node.means ? ' · written in the code' : ' · no meaning written in the code'}</> : 'No meaning written in the code'}</p>
+    <p className="lin-said">{node.means || file ? <><code className="lin-ident">{node.name}</code>{node.means ? (" " + uiText("· written in the code")) : (" " + uiText("· no meaning written in the code"))}</> : uiText("No meaning written in the code")}</p>
     {made.length > 0 && <p className="lin-made-line">{made}</p>}
     {more?.(node)}
     <dl>
-      <dt>From</dt><dd>{node.parents.length ? chips(node.parents, 'from') : <span>{node.kind === 'input' ? (file ? 'Read from the project' : 'Made before Rho kept a record') : 'Nothing read from the code'}</span>}</dd>
-      {node.uses.length > 0 && <><dt>Uses</dt><dd className="lin-uses">{node.uses.map(u => { const helper = graph.folded.get(u); return <span key={u} className="lin-use"><code>{u}</code>{helper?.means && <span className="lin-use-means"> — {helper.means}</span>}</span>; })}</dd></>}
-      <dt>Leads to</dt><dd>{node.children.length ? chips(node.children, 'into') : <span>{graph.results.includes(node.id) ? 'Nothing yet: this is a result' : 'Nothing'}</span>}</dd>
-      {!graph.results.includes(node.id) && (reaches.length > 0 || !node.children.some(c => graph.results.includes(c))) && <><dt>Reaches</dt><dd>{reaches.length ? chips(reaches, 'into') : <span>No result</span>}</dd></>}
+      <dt>{uiText("From")}</dt><dd>{node.parents.length ? chips(node.parents, 'from') : <span>{node.kind === 'input' ? (file ? uiText("Read from the project") : uiText("Made before Rho kept a record")) : uiText("Nothing read from the code")}</span>}</dd>
+      {node.uses.length > 0 && <><dt>{uiText("Uses")}</dt><dd className="lin-uses">{node.uses.map(u => { const helper = graph.folded.get(u); return <span key={u} className="lin-use"><code>{u}</code>{helper?.means && <span className="lin-use-means"> — {helper.means}</span>}</span>; })}</dd></>}
+      <dt>{uiText("Leads to")}</dt><dd>{node.children.length ? chips(node.children, 'into') : <span>{graph.results.includes(node.id) ? uiText("Nothing yet: this is a result") : uiText("Nothing")}</span>}</dd>
+      {!graph.results.includes(node.id) && (reaches.length > 0 || !node.children.some(c => graph.results.includes(c))) && <><dt>{uiText("Reaches")}</dt><dd>{reaches.length ? chips(reaches, 'into') : <span>{uiText("No result")}</span>}</dd></>}
     </dl>
-    {node.stale && <p className="lin-stale">Its cell also read {node.stale.map(fileName).join(', ')}, made again since.</p>}
-    {code && node.made.length > 0 && <details className="lin-code"><summary>The code that made it</summary>{node.made.map((m, i) => <Code key={i} code={m.code} language={language} />)}</details>}
+    {node.stale && <p className="lin-stale">{uiText("Its cell also read")} {node.stale.map(fileName).join(', ')}{uiText(", made again since.")}</p>}
+    {code && node.made.length > 0 && <details className="lin-code"><summary>{uiText("The code that made it")}</summary>{node.made.map((m, i) => <Code key={i} code={m.code} language={language} />)}</details>}
   </section>;
 }
 
@@ -253,7 +254,7 @@ function FlowBody({ client, snapshot, onObject: open, onPath, onRemote, notebook
   const who = useAuthors(snapshot);
   const id = useId();
   if (off || (problem && !read)) return <div className="nb-pane" data-rho-view-state="error"><p className="nb-empty-line">{problem}</p></div>;
-  if (!read) return <div className="nb-pane" data-rho-view-state="loading"><p className="nb-empty-line">Reading the live sessions…</p></div>;
+  if (!read) return <div className="nb-pane" data-rho-view-state="loading"><p className="nb-empty-line">{uiText("Reading the live sessions…")}</p></div>;
   const inNotebook = (m: Making) => !!m.cell && !!document.getElementById('cell-' + m.cell.cellId);
   const toCell = (m: Making) => { const element = m.cell && document.getElementById('cell-' + m.cell.cellId); element?.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
   // A plot shows with the cell that drew it, and a value with who ran that cell and when.
@@ -263,43 +264,43 @@ function FlowBody({ client, snapshot, onObject: open, onPath, onRemote, notebook
     const plots = node.kind === 'plot' ? cell.outputs.filter(o => o.kind === 'plot') : [];
     return <>
       {plots.length > 0 && <div className="flow-cell-plots">{plots.map(o => <CellPlot key={o.plot} client={client} projectId={projectId} cellId={cell.cellId} plot={o.plot!} />)}</div>}
-      <p className="lin-who">Ran for {who(cell.by).name} at {at(cell.queuedAt)}</p>
+      <p className="lin-who">{uiText("Ran for")} {who(cell.by).name} {uiText("at")} {at(cell.queuedAt)}</p>
     </>;
   };
   const unknown = cells.some(c => c.state !== 'queued' && c.state !== 'running' && c.used === undefined);
   return <div className="nb-pane flow-pane" data-rho-view-state={(!session && !checkpoint) || !graph || !shown || !graph.nodes.size ? 'empty' : 'ready'} aria-labelledby={id}>
     <header className="flow-head">
       <NotebookPick sessions={read.sessions} checkpoints={read.checkpoints} shown={notebook} names={notebooks} />
-      <h2 id={id} className="nb-pane-state">{session ? <><span className={'nb-dot ' + session.state} aria-hidden="true" />{[versionOf(session), whereOf(session), session.state === 'busy' ? 'running a cell' : session.state === 'starting' ? 'starting' : 'idle'].filter(Boolean).join(' · ')}</> : checkpoint && shown ? <><span className="nb-dot saved" aria-hidden="true" />{languageName[shown]} · saved checkpoint</> : 'Data flow'}</h2>
-      {available.length > 1 && <div className="nb-tabs" role="group" aria-label="Session">{available.map(l => <button key={l} aria-pressed={l === shown} onClick={() => setChosen(l)}>{languageName[l]}</button>)}</div>}
+      <h2 id={id} className="nb-pane-state">{session ? <><span className={'nb-dot ' + session.state} aria-hidden="true" />{[versionOf(session), whereOf(session), session.state === 'busy' ? uiText("running a cell") : session.state === 'starting' ? uiText("starting") : uiText("idle")].filter(Boolean).join(' · ')}</> : checkpoint && shown ? <><span className="nb-dot saved" aria-hidden="true" />{languageName[shown]} {uiText("· saved checkpoint")}</> : uiText("Data flow")}</h2>
+      {available.length > 1 && <div className="nb-tabs" role="group" aria-label={uiText("Session")}>{available.map(l => <button key={l} aria-pressed={l === shown} onClick={() => setChosen(l)}>{languageName[l]}</button>)}</div>}
     </header>
-    {(!session && !checkpoint) || !graph || !shown ? <p className="nb-empty-line">No live session. Once a cell runs in R or Python, this shows how each of its values came about: the files and values it comes from, and what comes of it.</p>
-      : !graph.nodes.size ? <p className="nb-empty-line">Nothing made in {languageName[shown]} yet.</p>
+    {(!session && !checkpoint) || !graph || !shown ? <p className="nb-empty-line">{uiText("No live session. Once a cell runs in R or Python, this shows how each of its values came about: the files and values it comes from, and what comes of it.")}</p>
+      : !graph.nodes.size ? <p className="nb-empty-line">{uiText("Nothing made in")} {languageName[shown]} {uiText("yet.")}</p>
       : <>
-          <p className="flow-lede">From the files the session read, at the top, to what it wrote and plotted, at the bottom.</p>
+          <p className="flow-lede">{uiText("From the files the session read, at the top, to what it wrote and plotted, at the bottom.")}</p>
           <Lineage key={targetSessionId ?? shown} graph={graph} language={shown} facts={facts} pinned onObject={session && onObject ? (name => onObject(shown, name)) : undefined}
             onPath={session?.place ? (onRemote && (file => onRemote(session.place!.placeId, file))) : onPath} folders={!!session?.place} onGo={toCell} canGo={inNotebook} more={more} />
-          {unknown && <p className="nb-note">Cells run before Rho kept what each cell read show what they made, without what it came from.</p>}
-          {graph.omitted.values + graph.omitted.plots + graph.omitted.files > 0 && <p className="nb-note">Not drawn: {[graph.omitted.values && `${graph.omitted.values} older ${graph.omitted.values === 1 ? 'value' : 'values'}`, graph.omitted.plots && `${graph.omitted.plots} older ${graph.omitted.plots === 1 ? 'plot' : 'plots'}`, graph.omitted.files && `${graph.omitted.files} older written ${graph.omitted.files === 1 ? 'file' : 'files'}`].filter(Boolean).join(', ')}.</p>}
-          {targetOmitted > 0 && <p className="nb-note">{targetOmitted} more {targetOmitted === 1 ? 'value' : 'values'} in the session are not listed.</p>}
+          {unknown && <p className="nb-note">{uiText("Cells run before Rho kept what each cell read show what they made, without what it came from.")}</p>}
+          {graph.omitted.values + graph.omitted.plots + graph.omitted.files > 0 && <p className="nb-note">{uiText("Not drawn:")} {[graph.omitted.values && uiText("{0} older {1}", graph.omitted.values, graph.omitted.values === 1 ? uiText("value") : uiText("values")), graph.omitted.plots && uiText("{0} older {1}", graph.omitted.plots, graph.omitted.plots === 1 ? uiText("plot") : uiText("plots")), graph.omitted.files && uiText("{0} older written {1}", graph.omitted.files, graph.omitted.files === 1 ? uiText("file") : uiText("files"))].filter(Boolean).join(', ')}.</p>}
+          {targetOmitted > 0 && <p className="nb-note">{targetOmitted} {uiText("more")} {targetOmitted === 1 ? uiText("value") : uiText("values")} {uiText("in the session are not listed.")}</p>}
         </>}
   </div>;
 }
 function CellPlot({ client, projectId, cellId, plot }: { client: UiClient; projectId: string; cellId: string; plot: number }) {
   const { src, problem } = usePlot(client, projectId, cellId, plot);
-  if (problem) return <p className="nb-note">This plot could not be read. {problem}</p>;
-  return src ? <img src={src} alt={`Plot ${plot + 1}`} /> : <span className="nb-plot-wait" aria-label="Reading the plot" />;
+  if (problem) return <p className="nb-note">{uiText("This plot could not be read.")} {problem}</p>;
+  return src ? <img src={src} alt={uiText("Plot {0}", plot + 1)} /> : <span className="nb-plot-wait" aria-label={uiText("Reading the plot")} />;
 }
 
 // A script's values, read from its text, for a page that shows the script: its editor follows
 // the value chosen (marking the lines behind it) and goes to where a value is made.
 export function ScriptFlowView({ shell, ...props }: Omit<LineageProps, 'code'> & { shell?: KernelShell }) {
-  return withShell(shell, <Lineage {...props} code={false} pinned hint="Read from the code; nothing runs. The code marks the same path." />);
+  return withShell(shell, <Lineage {...props} code={false} pinned hint={uiText("Read from the code; nothing runs. The code marks the same path.")} />);
 }
 // A cell that makes its values over several statements shows how, as its script would.
 export const innerFlowLimits = { values: 3 };
 export function CellScriptFlow({ code, language }: { code: string; language: Language }) {
   const graph = useMemo(() => scriptGraph(scriptFlow(code, language), language), [code, language]);
   if ([...graph.nodes.values()].filter(n => n.kind !== 'input').length < innerFlowLimits.values) return null;
-  return <details className="flow-inner"><summary>How its values came about</summary><Lineage graph={graph} language={language} /></details>;
+  return <details className="flow-inner"><summary>{uiText("How its values came about")}</summary><Lineage graph={graph} language={language} /></details>;
 }

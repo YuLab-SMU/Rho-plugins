@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // An HTML document shown as the page it makes, from the same buffer every view of the document
 // shares: a report, a widget or a page an Agent wrote shows here as it is confirmed. The page
 // runs in a sandbox of its own, in a frame the application serves for this: its scripts run,
@@ -209,7 +210,7 @@ export function HtmlView(props: HtmlViewProps) {
     let live = true;
     const timer = setTimeout(() => preparePage(buffer.content, buffer.path, shell?.fileBytes, !!shell?.panelSelection, isPanel ? readHostTheme() : undefined).then(
       prepared => { if (live) { setPage({ key: ++made.current, prepared }); setProblem(''); } },
-      error => { if (live) setProblem(error instanceof Error ? error.message : 'The page could not be made.'); }), made.current ? 400 : 0);
+      error => { if (live) setProblem(error instanceof Error ? error.message : uiText("The page could not be made.")); }), made.current ? 400 : 0);
     return () => { live = false; clearTimeout(timer); };
   }, [buffer?.content, buffer?.path, showSource, shell, isPanel]);
   // The frame asks for the page once it is ready; a link it hands back opens a project file.
@@ -305,30 +306,30 @@ export function HtmlView(props: HtmlViewProps) {
   }, [page, buffer?.path, shell, showSource, isPanel]);
 
   const editable = ['document.edit', 'document.undoOwn', 'document.revert', 'document.change.read'].every(m => allowed(ops, m));
-  const modes = <div className="rho-html-modes" role="group" aria-label="Show as">
-    <button aria-pressed={!showSource} disabled={large || !framed} onClick={() => setMode('read')}>Page</button>
-    <button aria-pressed={showSource} onClick={() => setMode('source')}>{editable ? 'Edit' : 'Source'}</button>
+  const modes = <div className="rho-html-modes" role="group" aria-label={uiText("Show as")}>
+    <button aria-pressed={!showSource} disabled={large || !framed} onClick={() => setMode('read')}>{uiText("Page")}</button>
+    <button aria-pressed={showSource} onClick={() => setMode('source')}>{editable ? uiText("Edit") : uiText("Source")}</button>
   </div>;
   const header = props.headerTarget ? createPortal(modes, props.headerTarget) : null;
-  if (!binding?.documentId) return <p className="rho-html-wait">This view has no document bound.</p>;
+  if (!binding?.documentId) return <p className="rho-html-wait">{uiText("This view has no document bound.")}</p>;
   if (showSource) return <div className="rho-html-source">
     {header}{!header && <div className="rho-html-bar">{modes}</div>}
-    {large && <p className="rho-html-note">This page is larger than {Math.round(htmlLimits.maxRenderBytes / 1024 / 1024)} MB, so it shows as its source.</p>}
-    {!framed && <p className="rho-html-note">Pages cannot be shown here, so this shows the source.</p>}
+    {large && <p className="rho-html-note">{uiText("This page is larger than")} {Math.round(htmlLimits.maxRenderBytes / 1024 / 1024)} {uiText("MB, so it shows as its source.")}</p>}
+    {!framed && <p className="rho-html-note">{uiText("Pages cannot be shown here, so this shows the source.")}</p>}
     <DocumentEditorView view={props.view} projectId={props.projectId} client={props.client} active={props.active} documentVersion={doc?.version} documentRevision={doc?.revision}
       principalId={props.principalId} contextTarget={props.contextTarget} headerTarget={props.headerTarget} maxUnconfirmedBytes={maxUnconfirmedBytes}
       editable={editable} saveable={allowed(ops, 'document.save')} askable={allowed(ops, 'context.create')} extensionsFor={shell?.languageExtensions} />
   </div>;
   const prepared = page?.prepared, unread = prepared?.unread ?? [];
   const viewState = failure || problem ? 'error' : !page || !frameReady ? 'loading' : 'ready';
-  return <div className="rho-html" data-rho-view-state={viewState} aria-label={buffer ? buffer.path : 'HTML page'}>
+  return <div className="rho-html" data-rho-view-state={viewState} aria-label={buffer ? buffer.path : uiText("HTML page")}>
     {header ?? <div className="rho-html-bar">{modes}</div>}
-    {prepared && prepared.web > 0 && <p className="rho-html-note">This page names {prepared.web} {prepared.web === 1 ? 'file' : 'files'} on the web, which it shows without.</p>}
-    {unread.length > 0 && <p className="rho-html-note">Shown without {unread.length === 1 ? 'a project file it names' : unread.length + ' project files it names'}: {unread.slice(0, 4).join(', ')}{unread.length > 4 ? '…' : ''}</p>}
-    {outside && <p className="rho-html-note">Links outside the project are not opened here: {outside}</p>}
-    {failure ? <p className="rho-html-wait" role="alert">{failure} <button onClick={retry}>Try again</button></p>
+    {prepared && prepared.web > 0 && <p className="rho-html-note">{uiText("This page names")} {prepared.web} {prepared.web === 1 ? uiText("file") : uiText("files")} {uiText("on the web, which it shows without.")}</p>}
+    {unread.length > 0 && <p className="rho-html-note">{uiText("Shown without")} {unread.length === 1 ? uiText("a project file it names") : unread.length + (" " + uiText("project files it names"))}: {unread.slice(0, 4).join(', ')}{unread.length > 4 ? '…' : ''}</p>}
+    {outside && <p className="rho-html-note">{uiText("Links outside the project are not opened here:")} {outside}</p>}
+    {failure ? <p className="rho-html-wait" role="alert">{failure} <button onClick={retry}>{uiText("Try again")}</button></p>
       : problem ? <p className="rho-html-wait" role="alert">{problem}</p>
-      : !page ? <p className="rho-html-wait" role="status">Making the page…</p>
-      : <iframe key={page.key} ref={frame} className={'rho-html-frame' + (isPanel ? ' panel' : '')} src={shell!.pageFrame} sandbox="allow-scripts" referrerPolicy="no-referrer" title={buffer?.path ?? 'HTML page'} />}
+      : !page ? <p className="rho-html-wait" role="status">{uiText("Making the page…")}</p>
+      : <iframe key={page.key} ref={frame} className={'rho-html-frame' + (isPanel ? ' panel' : '')} src={shell!.pageFrame} sandbox="allow-scripts" referrerPolicy="no-referrer" title={buffer?.path ?? uiText("HTML page")} />}
   </div>;
 }

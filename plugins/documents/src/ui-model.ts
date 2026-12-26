@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Browser adapter for one Documents buffer. It has no DOM dependency so its
 // identity, retry and conflict rules are checked in Node. Documents remains the
 // only buffer and undo owner; this keeps unconfirmed input until acknowledged.
@@ -30,16 +31,16 @@ export async function readPinned(client: UiClient, projectId: string, documentId
     if (change.after.version === version) return { content: change.after.content, path: current.path };
     if (change.before.version === version) return { content: change.before.content, path: current.path };
   }
-  throw new Error(`Version ${version} is no longer available. This view keeps its original reference.`);
+  throw new Error(uiText("Version {0} is no longer available. This view keeps its original reference.", version));
 }
 
 export function authorLabel(author: string, me?: string) {
-  if (me && author === me) return 'You';
+  if (me && author === me) return uiText("You");
   if (author.startsWith('agent:')) return 'Claude Code';
   if (author === 'operator') return 'Rho';
-  if (author === 'disk') return 'File on disk';
-  if (author.startsWith('browser:')) return 'Another tab';
-  return 'Someone else';
+  if (author === 'disk') return uiText("File on disk");
+  if (author.startsWith('browser:')) return uiText("Another tab");
+  return uiText("Someone else");
 }
 
 const kindOf = (error: any): string | undefined => error?.error?.kind ?? error?.kind;
@@ -160,7 +161,7 @@ export class DocumentSync {
     };
   }
   get busy() { return this.inflight || this.pending; }
-  refuseInput() { this.notice = 'This document reached its input byte limit. Existing text is kept.'; this.changed(); }
+  refuseInput() { this.notice = uiText("This document reached its input byte limit. Existing text is kept."); this.changed(); }
 
   load(): Promise<Buffer> {
     if (this.loading) return this.loading;
@@ -237,10 +238,10 @@ export class DocumentSync {
   private async keepAside(text: string, kind?: string) {
     const unconfirmed = diff(this.confirmed?.content ?? '', text);
     if (unconfirmed) this.aside ??= { text, at: new Date().toISOString() };
-    this.notice = kind && !['stale', 'conflict', 'condition'].includes(kind) ? 'Your last edit could not be applied.' : '';
+    this.notice = kind && !['stale', 'conflict', 'condition'].includes(kind) ? uiText("Your last edit could not be applied.") : '';
     this.pending = false;
     this.changed();
-    try { await this.load(); } catch { this.notice = 'Your input is kept aside. Reconnect to read the current text.'; this.changed(); }
+    try { await this.load(); } catch { this.notice = uiText("Your input is kept aside. Reconnect to read the current text."); this.changed(); }
     this.settle();
   }
   private settle() {
@@ -284,7 +285,7 @@ export class DocumentSync {
       if (this.pending && this.source) { await this.keepAside(this.source.text(), kindOf(error)); return false; }
       const kind = kindOf(error);
       if (method === 'document.undoOwn' && kind === 'not_found') this.undoExhaustedAt = stateKey;
-      this.notice = kind === 'not_found' ? '' : kind === 'conflict' ? 'Later edits overlap that change, so it was left as it is.' : kind === 'stale' ? 'The text changed meanwhile; nothing was undone.' : 'That change could not be undone.';
+      this.notice = kind === 'not_found' ? '' : kind === 'conflict' ? uiText("Later edits overlap that change, so it was left as it is.") : kind === 'stale' ? uiText("The text changed meanwhile; nothing was undone.") : uiText("That change could not be undone.");
       if (kind === 'stale') await this.load(); else this.changed();
       return false;
     } finally {
@@ -311,7 +312,7 @@ export class DocumentSync {
             const saved: Buffer = await this.deliver('document.save', { projectId: this.projectId, documentId: this.documentId,
               expectedVersion: base.version, expectedRevision: base.revision, expectedDiskDigest: base.diskDigest,
               changeId: (base.server && base.pendingSave?.change?.changeId) || identity() });
-            this.accept(saved); this.notice = merged ? 'Saved, together with the change made to the file on disk.' : ''; return true;
+            this.accept(saved); this.notice = merged ? uiText("Saved, together with the change made to the file on disk.") : ''; return true;
           } catch (error) {
             // The file changed on disk: its owner takes the change into this buffer when it
             // touches other lines, and the save then writes both, once. Typing meanwhile stops it.
@@ -322,7 +323,7 @@ export class DocumentSync {
             this.accept(current); this.sent = current.content; this.draft = current.content;
             for (const port of this.ports) port.replace(current.content);
             base = current; merged = true; this.changed();
-            if (!current.dirty) { this.notice = 'The file on disk already had your text.'; return true; }
+            if (!current.dirty) { this.notice = uiText("The file on disk already had your text."); return true; }
           }
         }
       } catch (error) {
@@ -332,12 +333,12 @@ export class DocumentSync {
           // the original change ID for the next explicit save, including after reload.
           const current: Buffer | null = await this.client.call('document.read', { projectId: this.projectId, documentId: this.documentId }).catch(() => null);
           if (current?.version === base.version && current.revision === base.revision) this.accept(current);
-          this.notice = kindOf(error) === 'conflict' ? 'The file changed on the server. Your draft is kept. Reopen the file to merge changes on other lines.'
-            : error instanceof Error ? error.message : 'Save could not be confirmed. Your draft is kept.';
+          this.notice = kindOf(error) === 'conflict' ? uiText("The file changed on the server. Your draft is kept. Reopen the file to merge changes on other lines.")
+            : error instanceof Error ? error.message : uiText("Save could not be confirmed. Your draft is kept.");
           return false;
         }
-        this.notice = kindOf(error) === 'conflict' ? 'The file changed on disk where you also edited. Your text is kept and was not saved.'
-          : kindOf(error) === 'stale' ? 'The shared document changed before saving. Read its current version and save again.' : 'The document could not be saved. Your buffer is kept.';
+        this.notice = kindOf(error) === 'conflict' ? uiText("The file changed on disk where you also edited. Your text is kept and was not saved.")
+          : kindOf(error) === 'stale' ? uiText("The shared document changed before saving. Read its current version and save again.") : uiText("The document could not be saved. Your buffer is kept.");
         return false;
       } finally {
         this.saving = false; this.inflight = false; this.changed();

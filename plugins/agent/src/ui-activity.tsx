@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { summarizeActivity, type ActivityEntry } from './activity-summary.js';
 
@@ -132,7 +133,7 @@ export function ActivityFeed({ read, outputs, open, root }: ActivityFeedProps) {
           cursor.current = p.nextCursor;
         }
         timer = setTimeout(poll, result.page?.more ? 100 : 1500);
-      } catch (e: any) { if (!stopped) { setConnected(false); setProblem(e.message ?? 'Activity could not be read.'); } }
+      } catch (e: any) { if (!stopped) { setConnected(false); setProblem(e.message ?? uiText("Activity could not be read.")); } }
     };
     void poll();
     return () => { stopped = true; clearTimeout(timer); abort.abort(); };
@@ -142,7 +143,7 @@ export function ActivityFeed({ read, outputs, open, root }: ActivityFeedProps) {
     const abort = new AbortController();
     const poll = async () => {
       try { const result = await outputs(directory, abort.signal); if (stopped) return; setFiles(result.files); setFileProblem(''); timer = setTimeout(poll, 5000); }
-      catch (e: any) { if (!stopped) setFileProblem(e.message ?? 'Outputs could not be read.'); }
+      catch (e: any) { if (!stopped) setFileProblem(e.message ?? uiText("Outputs could not be read.")); }
     };
     if (currentDirectory.current !== directory) { currentDirectory.current = directory; setFiles([]); }
     void poll();
@@ -153,56 +154,56 @@ export function ActivityFeed({ read, outputs, open, root }: ActivityFeedProps) {
   const last = entries.at(-1)?.received_at_ms;
   const errors = calls.filter(c => c.tool_error === true || c.observation === 'rejected' || (c.exit_code !== null && c.exit_code !== 0));
   const pending = calls.filter(c => !c.returned);
-  const status = connected ? 'Following recorded activity' : problem ? 'Observation disconnected' : 'Reading activity…';
-  const outputsPanel = <section className="rho-act-outputs" aria-label="Observed outputs">
-    <header><h3>Outputs</h3>
-      <form onSubmit={e => { e.preventDefault(); setDirectory(draft); setRetry(n => n + 1); }}><label>Project folder<input aria-label="Output folder" value={draft} onChange={e => setDraft(e.target.value)} /></label><button>Refresh outputs</button></form>
+  const status = connected ? uiText("Following recorded activity") : problem ? uiText("Observation disconnected") : uiText("Reading activity…");
+  const outputsPanel = <section className="rho-act-outputs" aria-label={uiText("Observed outputs")}>
+    <header><h3>{uiText("Outputs")}</h3>
+      <form onSubmit={e => { e.preventDefault(); setDirectory(draft); setRetry(n => n + 1); }}><label>{uiText("Project folder")}<input aria-label={uiText("Output folder")} value={draft} onChange={e => setDraft(e.target.value)} /></label><button>{uiText("Refresh outputs")}</button></form>
     </header>
-    <p>Files in this folder now. Being here does not show which Agent wrote them. CSV and images open as captured versions and CSV values stay text; text opens in the editor.</p>
-    {fileProblem && <p role="alert" className="rho-act-note">Outputs could not be updated: {fileProblem}</p>}
-    {!files.length && !fileProblem ? <div className="rho-act-empty">{glyph(glyphs.folder)}<span>No files in <code>{directory}/</code> yet.</span></div>
+    <p>{uiText("Files in this folder now. Being here does not show which Agent wrote them. CSV and images open as captured versions and CSV values stay text; text opens in the editor.")}</p>
+    {fileProblem && <p role="alert" className="rho-act-note">{uiText("Outputs could not be updated:")} {fileProblem}</p>}
+    {!files.length && !fileProblem ? <div className="rho-act-empty">{glyph(glyphs.folder)}<span>{uiText("No files in")} <code>{directory}/</code> {uiText("yet.")}</span></div>
       : <ul className="rho-act-files">{files.map(f => <li key={f.path}>
         <span className="rho-act-kind">{kindOf(f.path)}</span>
         <span>{f.path}<small>{f.state === 'observed' ? `${bytes(f.bytes)} · ${f.sha256?.slice(0, 12)}` : f.state}</small></span>
-        {f.state === 'observed' && <button aria-label={'Open ' + f.path} disabled={!!opening} onClick={async () => { setOpening(f.path); try { await open(f); setFileProblem(''); } catch (e: any) { setFileProblem(e.message); } finally { setOpening(''); } }}>{opening === f.path ? 'Opening…' : 'Open'}</button>}
+        {f.state === 'observed' && <button aria-label={(uiText("Open") + " ") + f.path} disabled={!!opening} onClick={async () => { setOpening(f.path); try { await open(f); setFileProblem(''); } catch (e: any) { setFileProblem(e.message); } finally { setOpening(''); } }}>{opening === f.path ? uiText("Opening…") : uiText("Open")}</button>}
       </li>)}</ul>}
   </section>;
-  return <section className="rho-act" aria-label="Agent activity" data-agent-activity>
-    <header className="rho-act-head"><span className={'rho-act-dot' + (connected ? ' live' : problem ? ' lost' : '')} aria-hidden="true" /><h3>Agent activity</h3><span className="rho-act-status" role="status">{status}</span></header>
+  return <section className="rho-act" aria-label={uiText("Agent activity")} data-agent-activity>
+    <header className="rho-act-head"><span className={'rho-act-dot' + (connected ? ' live' : problem ? ' lost' : '')} aria-hidden="true" /><h3>{uiText("Agent activity")}</h3><span className="rho-act-status" role="status">{status}</span></header>
     {problem && <div role="alert" className="rho-act-card warn">{glyph(glyphs.lost)}<div>
-      <strong>The project Host did not answer</strong>
-      <p>Actions received earlier stay below. Reconnecting only observes the Host; it never starts or restarts it.</p>
-      <details><summary>Connection details</summary><p>{problem}</p></details>
-      <div className="rho-act-row"><button onClick={() => setRetry(n => n + 1)}>Reconnect activity</button></div>
+      <strong>{uiText("The project Host did not answer")}</strong>
+      <p>{uiText("Actions received earlier stay below. Reconnecting only observes the Host; it never starts or restarts it.")}</p>
+      <details><summary>{uiText("Connection details")}</summary><p>{problem}</p></details>
+      <div className="rho-act-row"><button onClick={() => setRetry(n => n + 1)}>{uiText("Reconnect activity")}</button></div>
     </div></div>}
     {!streams.length && connected && <div className="rho-act-card">{glyph(glyphs.waiting)}<div>
-      <strong>No collected activity yet</strong>
-      <p>Attach Claude Code or dsh with <code>rho-agent-observe</code>, using this project's Host and caller <code>rho-agent-observe</code>. Keep talking to the Agent in its own window; what it does shows here.</p>
+      <strong>{uiText("No collected activity yet")}</strong>
+      <p>{uiText("Attach Claude Code or dsh with")} <code>rho-agent-observe</code>{uiText(", using this project's Host and caller")} <code>rho-agent-observe</code>{uiText(". Keep talking to the Agent in its own window; what it does shows here.")}</p>
     </div></div>}
     {!!streams.length && <div className="rho-act-session">
-      <label>Session <select aria-label="Activity session" value={selected} onChange={e => setSelected(e.target.value)}>{streams.map(s => <option key={s.id} value={s.id}>{label(s)}</option>)}</select></label>
-      {selectedStream && <span>Native session {selectedStream.sessionId}{last ? ' · last received ' + new Date(last).toLocaleTimeString() : ''}</span>}
+      <label>{uiText("Session")} <select aria-label={uiText("Activity session")} value={selected} onChange={e => setSelected(e.target.value)}>{streams.map(s => <option key={s.id} value={s.id}>{label(s)}</option>)}</select></label>
+      {selectedStream && <span>{uiText("Native session")} {selectedStream.sessionId}{last ? (" " + uiText("· last received") + " ") + new Date(last).toLocaleTimeString() : ''}</span>}
     </div>}
-    {(gap || omitted || !!selectedStream?.droppedEvents) && <p role="status" className="rho-act-note">Earlier activity is omitted. This view keeps at most 256 events / 1 MiB; Core may also have a retention gap. Missing results remain unknown.</p>}
-    {!!calls.length && <div className="rho-act-stats" aria-label="Observed calls">
-      <span className="rho-act-stat"><b>{calls.length}</b><span>observed calls</span></span>
-      <span className={'rho-act-stat' + (errors.length ? ' bad' : '')}><b>{errors.length}</b><span>with errors</span></span>
-      <span className={'rho-act-stat' + (pending.length ? ' wait' : '')}><b>{pending.length}</b><span>awaiting a result</span></span>
+    {(gap || omitted || !!selectedStream?.droppedEvents) && <p role="status" className="rho-act-note">{uiText("Earlier activity is omitted. This view keeps at most 256 events / 1 MiB; Core may also have a retention gap. Missing results remain unknown.")}</p>}
+    {!!calls.length && <div className="rho-act-stats" aria-label={uiText("Observed calls")}>
+      <span className="rho-act-stat"><b>{calls.length}</b><span>{uiText("observed calls")}</span></span>
+      <span className={'rho-act-stat' + (errors.length ? ' bad' : '')}><b>{errors.length}</b><span>{uiText("with errors")}</span></span>
+      <span className={'rho-act-stat' + (pending.length ? ' wait' : '')}><b>{pending.length}</b><span>{uiText("awaiting a result")}</span></span>
     </div>}
     {!!selected || !!calls.length ? <div className="rho-act-cols"><div>
-      {!calls.length && <div className="rho-act-empty">{glyph(glyphs.waiting)}<span>No tool actions received yet.</span></div>}
-      <ol className="rho-act-list" aria-label="Observed actions">
+      {!calls.length && <div className="rho-act-empty">{glyph(glyphs.waiting)}<span>{uiText("No tool actions received yet.")}</span></div>}
+      <ol className="rho-act-list" aria-label={uiText("Observed actions")}>
       {calls.map(c => {
         const failed = errors.includes(c);
-        const state = c.observation === 'rejected' ? 'Tool refused' : c.exit_code !== null && c.exit_code !== 0 ? `Exit ${c.exit_code}` : c.tool_error ? 'Tool error' : !c.returned ? 'Awaiting result' : c.exit_code === 0 ? 'Exit 0' : 'Tool returned';
+        const state = c.observation === 'rejected' ? uiText("Tool refused") : c.exit_code !== null && c.exit_code !== 0 ? uiText("Exit {0}", c.exit_code) : c.tool_error ? uiText("Tool error") : !c.returned ? uiText("Awaiting result") : c.exit_code === 0 ? uiText("Exit 0") : uiText("Tool returned");
         return <li key={c.call_id} className="rho-act-item" data-action-state={failed ? 'error' : c.returned ? 'returned' : 'pending'}>
-          <header><strong>{c.tool ?? 'Tool result'}{!c.requested ? ' · request not retained' : ''}</strong><span className="rho-act-pill">{state}</span></header>
+          <header><strong>{c.tool ?? uiText("Tool result")}{!c.requested ? (" " + uiText("· request not retained")) : ''}</strong><span className="rho-act-pill">{state}</span></header>
           {outputName(c.input, root) && <pre>{outputName(c.input, root)}</pre>}
-          <details><summary>Action details</summary><p>Call {c.call_id}</p><pre>{JSON.stringify(c.input, null, 2)}</pre>
-            {c.returned && <p>Native tool result: {c.observation === 'rejected' ? 'refused' : c.tool_error === true ? 'marked as error' : c.tool_error === false ? 'not marked as error' : 'unknown error flag'}{c.denial_kind ? ' · ' + c.denial_kind : ''}. {c.exit_code !== null ? `Process exit: ${c.exit_code}.` : 'No process exit code observed.'}</p>}
-            {c.result_detail !== null ? <pre>{typeof c.result_detail === 'string' ? c.result_detail : JSON.stringify(c.result_detail, null, 2)}</pre> : c.returned && <p>Result body was not captured.</p>}
-            {(c.truncated || c.redacted) && <p>{c.truncated ? 'Some captured detail was omitted. ' : ''}{c.redacted ? 'Sensitive fields were redacted.' : ''}</p>}
-            <p>Evidence: {c.evidence.map((e: any) => '#' + e.cursor).join(', ')}{c.exit_basis ? ' · ' + c.exit_basis : ''}</p></details>
+          <details><summary>{uiText("Action details")}</summary><p>{uiText("Call")} {c.call_id}</p><pre>{JSON.stringify(c.input, null, 2)}</pre>
+            {c.returned && <p>{uiText("Native tool result:")} {c.observation === 'rejected' ? uiText("refused") : c.tool_error === true ? uiText("marked as error") : c.tool_error === false ? uiText("not marked as error") : uiText("unknown error flag")}{c.denial_kind ? ' · ' + c.denial_kind : ''}. {c.exit_code !== null ? uiText("Process exit: {0}.", c.exit_code) : uiText("No process exit code observed.")}</p>}
+            {c.result_detail !== null ? <pre>{typeof c.result_detail === 'string' ? c.result_detail : JSON.stringify(c.result_detail, null, 2)}</pre> : c.returned && <p>{uiText("Result body was not captured.")}</p>}
+            {(c.truncated || c.redacted) && <p>{c.truncated ? (uiText("Some captured detail was omitted.") + " ") : ''}{c.redacted ? uiText("Sensitive fields were redacted.") : ''}</p>}
+            <p>{uiText("Evidence:")} {c.evidence.map((e: any) => '#' + e.cursor).join(', ')}{c.exit_basis ? ' · ' + c.exit_basis : ''}</p></details>
         </li>;
       })}
       </ol></div>

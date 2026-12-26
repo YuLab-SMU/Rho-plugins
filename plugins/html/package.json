@@ -29,5 +29,8 @@
     "@rho-workspace/plugin-documents": "0.4.9 || 0.4.10 || 0.4.11",
     "react": "19.3.1",
     "react-dom": "19.3.1"
+  },
+  "dependencies": {
+    "@rho-workspace/plugin-contracts": "0.4.0"
   }
 }

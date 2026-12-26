@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Optional contextual entry. Documents owns the live question buffer and undo;
 // Agent owns submission/delivery, and Annotations owns the immutable message.
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -32,11 +33,11 @@ export function FeedbackComposer({ view, projectId, client, active, principalId,
   }, [client, projectId]);
   useEffect(() => {
     let stopped = false;
-    if (intent) { void readStatus(intent).catch(error => { if (!stopped && error?.error?.kind !== 'not_found') setFailure('The original delivery status could not be read. Your question and identity are kept.'); }); return () => { stopped = true; }; }
+    if (intent) { void readStatus(intent).catch(error => { if (!stopped && error?.error?.kind !== 'not_found') setFailure(uiText("The original delivery status could not be read. Your question and identity are kept.")); }); return () => { stopped = true; }; }
     if (anchor) return;
     void client.call('interaction.selection.read', { projectId, scope: view.props.sourceSelectionScope }).then(value => {
       if (!stopped) setAnchor(value.selection?.resource ? { kind: 'table', resource: value.selection.resource, entities: value.selection.entities } : null);
-    }, () => { if (!stopped) setFailure('The selected rows could not be confirmed. Your draft is kept.'); });
+    }, () => { if (!stopped) setFailure(uiText("The selected rows could not be confirmed. Your draft is kept.")); });
     return () => { stopped = true; };
   }, [client, projectId, view.props.sourceSelectionScope.id, intent?.submissionId, observationCursor, readStatus]);
   async function submit() {
@@ -45,44 +46,44 @@ export function FeedbackComposer({ view, projectId, client, active, principalId,
       let input = intent;
       if (!input) {
         const selectedDraft = draftState.current;
-        if (!selectedDraft.ready || selectedDraft.version === null || !anchor) throw new Error('Wait for the draft and selected rows to be confirmed.');
+        if (!selectedDraft.ready || selectedDraft.version === null || !anchor) throw new Error(uiText("Wait for the draft and selected rows to be confirmed."));
         const current = await client.call('document.read', { projectId, documentId: selectedDraft.documentId });
-        if (!draftState.current.ready || draftState.current.version !== selectedDraft.version || current.version !== selectedDraft.version || !current.content.trim()) throw new Error('Write a question and wait for its current draft to be confirmed.');
+        if (!draftState.current.ready || draftState.current.version !== selectedDraft.version || current.version !== selectedDraft.version || !current.content.trim()) throw new Error(uiText("Write a question and wait for its current draft to be confirmed."));
         input = { projectId, taskId: configuration.taskId, compositionId: configuration.compositionId, submissionId: 'question:' + crypto.randomUUID(), draft: { documentId: selectedDraft.documentId, version: selectedDraft.version }, anchor, relatedDocumentId: configuration.relatedDocumentId, routeExpectation: { taskVersion: configuration.taskVersion, targetBindingId: configuration.targetBindingId } };
-        if (new TextEncoder().encode(JSON.stringify(input)).length > 16384) throw new Error('This selection exceeds the 16 KiB browser intent limit. Your draft is kept; select fewer rows.');
+        if (new TextEncoder().encode(JSON.stringify(input)).length > 16384) throw new Error(uiText("This selection exceeds the 16 KiB browser intent limit. Your draft is kept; select fewer rows."));
         sessionStorage.setItem(storageKey, JSON.stringify(input)); setIntent(input);
       }
       await client.call('feedback.submit', input);
       await readStatus(input);
-    } catch (error: any) { setFailure(error?.message ?? 'The original question could not be confirmed. Retrying keeps its original identity.'); }
+    } catch (error: any) { setFailure(error?.message ?? uiText("The original question could not be confirmed. Retrying keeps its original identity.")); }
     finally { setBusy(false); }
   }
   const submission = status?.submission;
   const facts = status ? [
-    submission.stages.annotation === 'committed' ? 'Question submitted with its original source' : 'Original question still needs confirmation',
-    status.queue.transport === 'unknown' ? 'Delivery outcome unknown; original identity retained' : status.queue.inboxReceipt?.emission === 'attempt-recorded' ? 'Emission attempt recorded; emission is unconfirmed' : status.queue.inboxReceipt?.emission === 'emitted' ? 'Hook context emitted; consumption is not acknowledged' : status.queue.transport === 'accepted' ? 'Accepted by the original session inbox' : 'Waiting for the original business session',
-    status.fetches.some((r: any) => r.observation === 'client-tool-returned') ? 'Claude Code tool returned the feedback' : status.fetches.some((r: any) => r.observation === 'owner-served') ? 'Rho served the feedback; client return is not confirmed' : 'Feedback has not been fetched',
-    status.responses.some((r: any) => r.fromAssignedBusiness) ? 'Linked response from the original Agent' : status.snapshot.annotationVersion === null ? 'Reply owner is unavailable' : 'No linked response from the original Agent yet',
+    submission.stages.annotation === 'committed' ? uiText("Question submitted with its original source") : uiText("Original question still needs confirmation"),
+    status.queue.transport === 'unknown' ? uiText("Delivery outcome unknown; original identity retained") : status.queue.inboxReceipt?.emission === 'attempt-recorded' ? uiText("Emission attempt recorded; emission is unconfirmed") : status.queue.inboxReceipt?.emission === 'emitted' ? uiText("Hook context emitted; consumption is not acknowledged") : status.queue.transport === 'accepted' ? uiText("Accepted by the original session inbox") : uiText("Waiting for the original business session"),
+    status.fetches.some((r: any) => r.observation === 'client-tool-returned') ? uiText("Claude Code tool returned the feedback") : status.fetches.some((r: any) => r.observation === 'owner-served') ? uiText("Rho served the feedback; client return is not confirmed") : uiText("Feedback has not been fetched"),
+    status.responses.some((r: any) => r.fromAssignedBusiness) ? uiText("Linked response from the original Agent") : status.snapshot.annotationVersion === null ? uiText("Reply owner is unavailable") : uiText("No linked response from the original Agent yet"),
   ] : [];
   const originalMessageId = submission?.annotation?.messageId;
   const replies = thread?.messages.filter((message: any) => message.replyTo === originalMessageId) ?? [];
-  const editorView = { id: view.id + ':draft', props: { title: 'Question draft' }, bindings: { document: { kind: 'live-document', documentId: configuration.draftDocumentId } } };
-  return <section className="rho-feedback" aria-label="Ask Claude Code">
+  const editorView = { id: view.id + ':draft', props: { title: uiText("Question draft") }, bindings: { document: { kind: 'live-document', documentId: configuration.draftDocumentId } } };
+  return <section className="rho-feedback" aria-label={uiText("Ask Claude Code")}>
     <style>{styles}</style>
-    <h3 ref={heading} tabIndex={-1}>Your question</h3>
-    <p>{anchor?.entities?.join(', ') ?? 'Select rows in the table to ask about them.'}</p>
-    {anchor && <details><summary>Source reference</summary><p>{anchor.resource.id}@{anchor.resource.version}</p></details>}
+    <h3 ref={heading} tabIndex={-1}>{uiText("Your question")}</h3>
+    <p>{anchor?.entities?.join(', ') ?? uiText("Select rows in the table to ask about them.")}</p>
+    {anchor && <details><summary>{uiText("Source reference")}</summary><p>{anchor.resource.id}@{anchor.resource.version}</p></details>}
     <div className="rho-feedback-editor"><DocumentEditorView view={editorView} projectId={projectId} client={client} active={active} principalId={principalId} documentVersion={documentVersion} appearance="message" onDraftState={onDraftState} contextTarget={null} editable /></div>
     <div className="rho-feedback-actions">
-      <button className="feedback-primary" disabled={busy || !intent && (!draft.ready || !anchor)} onClick={() => { if (intent && status?.submission.stages.queue === 'queued') void readStatus(intent).catch(() => setFailure('The original status is unavailable; your question is kept.')); else void submit(); }}>{busy ? 'Submitting…' : intent && status?.submission.stages.queue === 'queued' ? 'Refresh status' : intent ? 'Retry original question' : 'Send question'}</button>
-      {intent && <button disabled={busy} onClick={() => { readGeneration.current++; sessionStorage.removeItem(storageKey); setIntent(null); setAnchor(null); setStatus(null); setThread(null); setFailure(''); }}>New question</button>}
-      <span role="status">{draft.ready ? 'Draft saved in workspace' : 'Confirming draft…'}</span>
+      <button className="feedback-primary" disabled={busy || !intent && (!draft.ready || !anchor)} onClick={() => { if (intent && status?.submission.stages.queue === 'queued') void readStatus(intent).catch(() => setFailure(uiText("The original status is unavailable; your question is kept."))); else void submit(); }}>{busy ? uiText("Submitting…") : intent && status?.submission.stages.queue === 'queued' ? uiText("Refresh status") : intent ? uiText("Retry original question") : uiText("Send question")}</button>
+      {intent && <button disabled={busy} onClick={() => { readGeneration.current++; sessionStorage.removeItem(storageKey); setIntent(null); setAnchor(null); setStatus(null); setThread(null); setFailure(''); }}>{uiText("New question")}</button>}
+      <span role="status">{draft.ready ? uiText("Draft saved in workspace") : uiText("Confirming draft…")}</span>
     </div>
     {failure && <p role="alert">{failure}</p>}
-    {status && <div className="rho-feedback-trail"><h3>Where your question is</h3><ol>{facts.map(f => <li key={f}>{f}</li>)}</ol>{status.next && <p>Additional delivery history is retained by the owner.</p>}
-      {submission.reason && <p role="status">Question retained: {submission.reason}. Retry uses its original source and target.</p>}
+    {status && <div className="rho-feedback-trail"><h3>{uiText("Where your question is")}</h3><ol>{facts.map(f => <li key={f}>{f}</li>)}</ol>{status.next && <p>{uiText("Additional delivery history is retained by the owner.")}</p>}
+      {submission.reason && <p role="status">{uiText("Question retained:")} {submission.reason}{uiText(". Retry uses its original source and target.")}</p>}
     </div>}
-    {replies.map((reply: any) => <div key={reply.id} className="rho-feedback-reply"><h3>{status.responses.find((r: any) => r.messageId === reply.id)?.fromAssignedBusiness ? 'Agent response' : 'Participant response'}</h3><p>{reply.draft.text}</p></div>)}
+    {replies.map((reply: any) => <div key={reply.id} className="rho-feedback-reply"><h3>{status.responses.find((r: any) => r.messageId === reply.id)?.fromAssignedBusiness ? uiText("Agent response") : uiText("Participant response")}</h3><p>{reply.draft.text}</p></div>)}
   </section>;
 }
 export const feedbackEntry = { component: 'rho.feedback', componentVersion: '0.2.0', owner: 'rho-plugins.annotations', package: '@rho-workspace/plugin-annotations', propsSchema: feedbackComposerPropsSchema, bindings: { draft: 'document' as const }, requiredOperations: ['feedback.submit', 'feedback.status', 'interaction.selection.read', 'annotation.read', 'document.read', 'document.edit', 'document.undoOwn', 'document.revert', 'document.history', 'document.change.read'], selection: ['table-entities' as const] };

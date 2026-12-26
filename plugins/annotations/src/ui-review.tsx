@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { useEffect, useState, type ReactNode } from 'react';
 import { DocumentEditorView } from '@rho-workspace/plugin-documents/ui';
 type Ref = { id: string; version: string };
@@ -132,7 +133,7 @@ function ProjectReview({
       r?.provenance?.originalPath ??
       r?.provenance?.restoredFrom?.path ??
       r?.path ??
-      'Result ' + ref.version.slice(0, 8)
+      (uiText("Result") + " ") + ref.version.slice(0, 8)
     );
   };
   useEffect(() => {
@@ -163,7 +164,7 @@ function ProjectReview({
     const entities = t?.anchor?.kind === 'table' && t.anchor.entities;
     if (entities?.length)
       return entities.slice(0, 3).join(', ') + (entities.length > 3 ? '…' : '');
-    return (t && pathOf(t).split('/').at(-1)) || 'Review results';
+    return (t && pathOf(t).split('/').at(-1)) || uiText("Review results");
   };
   // Lead with recent files and keep the current target in the bounded picker.
   const latest = (() => {
@@ -256,7 +257,7 @@ function ProjectReview({
               ' in Rho, answer its original question with annotation.reply, and link exact result resource versions.'
           );
           setError(
-            'Copied request. It has not been sent to the external Agent.'
+            uiText("Copied request. It has not been sent to the external Agent.")
           );
         } else {
           const sent = await client.call(
@@ -274,7 +275,7 @@ function ProjectReview({
       remember(null);
     } catch (e: any) {
       setError(
-        e.message ?? 'Outcome unknown. Retry keeps the original identity.'
+        e.message ?? uiText("Outcome unknown. Retry keeps the original identity.")
       );
       if (e.error?.kind) remember(null);
     } finally {
@@ -361,7 +362,7 @@ function ProjectReview({
         view={{
           id: 'review-draft',
           props: {
-            title: compose ? 'Your question' : 'Reason for this decision'
+            title: compose ? uiText("Your question") : uiText("Reason for this decision")
           },
           bindings: {
             document: { kind: 'live-document', documentId: draft.id }
@@ -383,35 +384,35 @@ function ProjectReview({
   const showResults = picking || retargeting || !threads.length;
   const writing = opening || busy || !!pending || !!draft;
   return (
-    <section className="rho-review" aria-label="Result review">
+    <section className="rho-review" aria-label={uiText("Result review")}>
       <header>
         <div className="review-title">
-          <small>Result review</small>
-          <h1>{choosing ? (canAsk ? 'New question' : 'Review results') : subjectLine(thread)}</h1>
+          <small>{uiText("Result review")}</small>
+          <h1>{choosing ? (canAsk ? uiText("New question") : uiText("Review results")) : subjectLine(thread)}</h1>
         </div>
         <div className="review-tools">
           {threads.length > 1 && !choosing && <button disabled={writing}
             aria-expanded={switching} onClick={() => setSwitching(!switching)}>
-            {threads.length} questions
+            {threads.length} {uiText("questions")}
           </button>}
           {canAsk && threads.length > 0 && !compose && <button disabled={writing}
             onClick={() => { setSwitching(false); setPicking(!picking); }}>
-            {picking ? 'Back to question' : 'New question'}
+            {picking ? uiText("Back to question") : uiText("New question")}
           </button>}
         </div>
       </header>
       {error && !compose && <p className="review-alert" role="alert">{error}</p>}
       {pending && (
         <p>
-          Original {pending.kind} retained.{' '}
+          {uiText("Original")} {pending.kind} {uiText("retained.")}{' '}
           <button disabled={busy} onClick={() => void perform(pending)}>
-            Retry original {pending.kind}
+            {uiText("Retry original")} {pending.kind}
           </button>
         </p>
       )}
       {switching && !choosing && threads.length > 1 && (
-        <section className="review-threads" aria-label="Your questions">
-          <h2>Your questions</h2>
+        <section className="review-threads" aria-label={uiText("Your questions")}>
+          <h2>{uiText("Your questions")}</h2>
           <ul>
             {[...threads].reverse().map((t) => (
               <li key={t.annotationId}>
@@ -429,7 +430,7 @@ function ProjectReview({
                   <small>
                     {pathOf(t)}
                     {t.decisions?.length
-                      ? ' · ' + t.decisions.length + (t.decisions.length === 1 ? ' decision' : ' decisions')
+                      ? ' · ' + t.decisions.length + (t.decisions.length === 1 ? (" " + uiText("decision")) : (" " + uiText("decisions")))
                       : ''}
                   </small>
                 </button>
@@ -439,23 +440,22 @@ function ProjectReview({
         </section>
       )}
       <div className="review-compose">
-      {(showResults || !canAsk) && <section className="review-results" aria-label="Kept results">
+      {(showResults || !canAsk) && <section className="review-results" aria-label={uiText("Kept results")}>
         {!canAsk ? (
           <p role="status">
-            New questions are unavailable. This project needs the Annotations
-            plugin and permission to edit drafts and keep questions.
+            {uiText("New questions are unavailable. This project needs the Annotations\n            plugin and permission to edit drafts and keep questions.")}
           </p>
         ) : (
           <>
-            <h2>{compose ? 'Result for this question' : 'Ask about a result'}</h2>
+            <h2>{compose ? uiText("Result for this question") : uiText("Ask about a result")}</h2>
             {latest.length ? (
               <>
               <div className="review-search">
-                <input type="search" aria-label="Find a result" placeholder="Search by path, type or latest version"
+                <input type="search" aria-label={uiText("Find a result")} placeholder={uiText("Search by path, type or latest version")}
                   value={resultQuery} onChange={event => setResultQuery(event.target.value)} />
-                <small role="status">{matches.length === 0 ? 'No matches' :
-                  matches.length > reviewLimits.results ? 'Latest ' + reviewLimits.results + ' of ' + matches.length :
-                  matches.length + (matches.length === 1 ? ' result' : ' results')}</small>
+                <small role="status">{matches.length === 0 ? uiText("No matches") :
+                  matches.length > reviewLimits.results ? (uiText("Latest") + " ") + reviewLimits.results + (" " + uiText("of") + " ") + matches.length :
+                  matches.length + (matches.length === 1 ? (" " + uiText("result")) : (" " + uiText("results")))}</small>
               </div>
               <ul>
                 {matches.slice(0, reviewLimits.results).map(({ resource: r, earlier }) => (
@@ -470,8 +470,8 @@ function ProjectReview({
                         {name(r).includes('/') && <small>{name(r).slice(0, name(r).lastIndexOf('/'))}</small>}
                       </span>
                       <small>
-                        {selectedFile(r) && 'Selected · '}{r.kind}
-                        {earlier ? ' · ' + earlier + (earlier === 1 ? ' earlier version' : ' earlier versions') : ''}
+                        {selectedFile(r) && (uiText("Selected ·") + " ")}{r.kind}
+                        {earlier ? ' · ' + earlier + (earlier === 1 ? (" " + uiText("earlier version")) : (" " + uiText("earlier versions"))) : ''}
                       </small>
                       <code title={selectedFile(r) && subject ? subject.version : r.version}>
                         {(selectedFile(r) && subject ? subject.version : r.version).slice(0, 8)}
@@ -482,13 +482,13 @@ function ProjectReview({
               </ul>
               </>
             ) : (
-              emptyResults ?? <p>No version is available for review yet. A question needs a saved result and its exact version.</p>
+              emptyResults ?? <p>{uiText("No version is available for review yet. A question needs a saved result and its exact version.")}</p>
             )}
             {resources.length > 0 && (
               <label className="review-version">
-                Result version{' '}
+                {uiText("Result version")}{' '}
                 <select
-                  aria-label="Choose an exact result version"
+                  aria-label={uiText("Choose an exact result version")}
                   disabled={opening || busy || !!pending}
                   value={subject ? versionKey(versions.find(r => name(r) === name(subject) && r.version === subject.version) ?? subject) : ''}
                   onChange={(e) => {
@@ -496,7 +496,7 @@ function ProjectReview({
                     if (r) void newQuestion(r);
                   }}
                 >
-                  <option value="" disabled>Choose a version</option>
+                  <option value="" disabled>{uiText("Choose a version")}</option>
                   {versions.map((r) => (
                     <option key={versionKey(r)} value={versionKey(r)}>
                       {name(r)} · {r.version.slice(0, 8)}
@@ -506,22 +506,22 @@ function ProjectReview({
               </label>
             )}
             {dedupedResources.length > reviewLimits.versions && (
-              <small>Showing {reviewLimits.versions} unique versions. Older versions may be omitted.</small>
+              <small>{uiText("Showing")} {reviewLimits.versions} {uiText("unique versions. Older versions may be omitted.")}</small>
             )}
           </>
         )}
       </section>}
       {compose && (
         <section className="review-writing">
-          <h2>Your question</h2>
+          <h2>{uiText("Your question")}</h2>
           {subject && (
             <div className="review-subject" role="status">
-              <span><strong>{name(subject)}</strong> · Version <code>{subject.version.slice(0, 8)}</code></span>
+              <span><strong>{name(subject)}</strong> {uiText("· Version")} <code>{subject.version.slice(0, 8)}</code></span>
               {subjectVersions.length > 1 && (
                 <label className="review-inline-version">
-                  <span>Version</span>
+                  <span>{uiText("Version")}</span>
                   <select
-                    aria-label={'Choose version of ' + name(subject)}
+                    aria-label={(uiText("Choose version of") + " ") + name(subject)}
                     disabled={opening || busy || !!pending}
                     value={versionKey(subjectVersions.find(r => r.version === subject.version) ?? subject)}
                     onChange={(e) => {
@@ -531,7 +531,7 @@ function ProjectReview({
                   >
                     {subjectVersions.map((r, idx) => (
                       <option key={versionKey(r)} value={versionKey(r)}>
-                        {idx === 0 ? 'Latest' : `Earlier #${subjectVersions.length - idx}`} · {r.version.slice(0, 8)}
+                        {idx === 0 ? uiText("Latest") : uiText("Earlier #{0}", subjectVersions.length - idx)} · {r.version.slice(0, 8)}
                       </option>
                     ))}
                   </select>
@@ -541,31 +541,31 @@ function ProjectReview({
           )}
           {!picking && threads.length > 0 && <button disabled={opening || busy || !!pending}
             aria-expanded={retargeting} onClick={() => setRetargeting(!retargeting)}>
-            {retargeting ? 'Hide results' : 'Change result'}
+            {retargeting ? uiText("Hide results") : uiText("Change result")}
           </button>}
-          <p className="review-delivery">Keep this question in the project. You can send it to an Agent afterwards.</p>
+          <p className="review-delivery">{uiText("Keep this question in the project. You can send it to an Agent afterwards.")}</p>
           {draftView}
           {error && <p className="review-alert" role="alert">{error}</p>}
           <button className="review-submit"
             disabled={!canAsk || opening || busy || !!pending || !draftState.ready}
             onClick={() => void ask()}
           >
-            Keep question
+            {uiText("Keep question")}
           </button>
-          <button disabled={opening || busy || !!pending} onClick={() => { setPicking(false); setRetargeting(false); setCompose(false); setDraft(null); }}>Cancel</button>
+          <button disabled={opening || busy || !!pending} onClick={() => { setPicking(false); setRetargeting(false); setCompose(false); setDraft(null); }}>{uiText("Cancel")}</button>
         </section>
       )}
       </div>
       {thread && !choosing && (
         <div className="review-body">
           <article className="review-question">
-            <h2>The question</h2>
+            <h2>{uiText("The question")}</h2>
             <small className="review-subject">{thread.anchor.resource
               ? <>{pathOf(thread)} · <code>{thread.anchor.resource.version.slice(0, 8)}</code>
                 {onOpenResource && exact.has(versionKey(thread.anchor.resource)) &&
-                  <button onClick={() => onOpenResource(thread.anchor.resource)}>Open original</button>}
+                  <button onClick={() => onOpenResource(thread.anchor.resource)}>{uiText("Open original")}</button>}
               </>
-              : <>Original {thread.anchor.kind} version retained</>}</small>
+              : <>{uiText("Original")} {thread.anchor.kind} {uiText("version retained")}</>}</small>
             {renderText ? renderText(thread.messages[0].draft.text)
               : <p style={{ whiteSpace: 'pre-wrap' }}>{thread.messages[0].draft.text}</p>}
           </article>
@@ -575,9 +575,9 @@ function ProjectReview({
           <div className="review-rest">
           {thread.messages.slice(1).map((m: any) => (
             <article key={m.id} className="review-reply">
-              <h2>{m.author.startsWith('agent:') ? 'Agent reply' : 'Reply'}</h2>
+              <h2>{m.author.startsWith('agent:') ? uiText("Agent reply") : uiText("Reply")}</h2>
               {m.author.startsWith('agent:') && !m.resources?.length && (
-                <small className="reply-unlinked">No file versions linked to this reply</small>
+                <small className="reply-unlinked">{uiText("No file versions linked to this reply")}</small>
               )}
               {renderText ? (
                 renderText(m.draft.text)
@@ -590,10 +590,10 @@ function ProjectReview({
                     <button onClick={() => onOpenResource?.(r)}>
                       {name(r)}
                     </button>{' '}
-                    <small>version {r.version.slice(0, 8)}</small>
+                    <small>{uiText("version")} {r.version.slice(0, 8)}</small>
                     {onGraphResource && (
                       <button onClick={() => onGraphResource(r)}>
-                        View in Graph
+                        {uiText("View in Graph")}
                       </button>
                     )}
                     {thread.anchor.kind === 'table' &&
@@ -605,7 +605,7 @@ function ProjectReview({
                             setCompare([thread.anchor.resource, r])
                           }
                         >
-                          Compare with the original
+                          {uiText("Compare with the original")}
                         </button>
                       )}
                   </li>
@@ -615,25 +615,24 @@ function ProjectReview({
           ))}
           {compare && renderComparison?.(...compare)}
           <section className="review-decision">
-            <h2>Your decision</h2>
+            <h2>{uiText("Your decision")}</h2>
             {!reply ? (
               <p>
                 {agentReplies.length
-                  ? 'No result versions are linked to an Agent reply. Ask the Agent to link the files before you decide.'
-                  : 'You can decide once an Agent replies with specific result versions.'}
+                  ? uiText("No result versions are linked to an Agent reply. Ask the Agent to link the files before you decide.")
+                  : uiText("You can decide once an Agent replies with specific result versions.")}
               </p>
             ) : (
               <>
                 <p>
-                  This decision covers only {reply.resources.map((r: Ref) =>
-                    name(r).split('/').at(-1) + ' · ' + r.version.slice(0, 8)).join(', ')}.
-                  New versions need their own decision.
+                  {uiText("This decision covers only")} {reply.resources.map((r: Ref) =>
+                    name(r).split('/').at(-1) + ' · ' + r.version.slice(0, 8)).join(', ')}{uiText(".\n                  New versions need their own decision.")}
                 </p>
                 <button
                   disabled={busy || !!pending}
                   onClick={() => void decide('accepted')}
                 >
-                  Accept these versions
+                  {uiText("Accept these versions")}
                 </button>{' '}
                 <button
                   disabled={writing}
@@ -645,17 +644,17 @@ function ProjectReview({
                     ).finally(() => setOpening(false));
                   }}
                 >
-                  Write a reason
+                  {uiText("Write a reason")}
                 </button>
                 {draft && !compose && (
                   <>
                     {draftView}
-                    <button disabled={busy || !!pending} onClick={() => setDraft(null)}>Cancel reason</button>
+                    <button disabled={busy || !!pending} onClick={() => setDraft(null)}>{uiText("Cancel reason")}</button>
                     <button
                       disabled={busy || !draftState.ready || !!pending}
                       onClick={() => void decide('needs-changes')}
                     >
-                      Record needs changes
+                      {uiText("Record needs changes")}
                     </button>
                   </>
                 )}
@@ -664,7 +663,7 @@ function ProjectReview({
                     disabled={busy || !!pending}
                     onClick={() => void decide('withdrawn')}
                   >
-                    Withdraw decision
+                    {uiText("Withdraw decision")}
                   </button>
                 )}
               </>
@@ -673,10 +672,10 @@ function ProjectReview({
               <article key={d.id} className="review-history">
                 <strong>
                   {d.status === 'accepted'
-                    ? 'Accepted'
+                    ? uiText("Accepted")
                     : d.status === 'needs-changes'
-                      ? 'Needs changes'
-                      : 'Decision withdrawn'}
+                      ? uiText("Needs changes")
+                      : uiText("Decision withdrawn")}
                 </strong>
                 <p>{d.reason}</p>
                 <small>
@@ -684,35 +683,35 @@ function ProjectReview({
                   {d.resources
                     .map((r: Ref) => r.version.slice(0, 8))
                     .join(', ')}
-                  {d.supersedes ? ' · corrects a previous decision' : ''}
+                  {d.supersedes ? (" " + uiText("· corrects a previous decision")) : ''}
                 </small>
               </article>
             ))}
-            <p className="review-decision-note">Recording a decision does not send a message or change files.</p>
+            <p className="review-decision-note">{uiText("Recording a decision does not send a message or change files.")}</p>
           </section>
           <section>
-            <h2>Continue with an Agent</h2>
+            <h2>{uiText("Continue with an Agent")}</h2>
             <p role="status">
               {delivery?.responses?.some(
                 (r: any) =>
                   r.annotationId === thread.annotationId &&
                   r.state === 'explicit-linked-response'
               )
-                ? 'Explicit Agent reply recorded for the sent context.'
+                ? uiText("Explicit Agent reply recorded for the sent context.")
                 : delivery?.delivery === 'tool-fetched'
-                  ? 'The Agent read the frozen context. No explicit reply is recorded for it yet.'
+                  ? uiText("The Agent read the frozen context. No explicit reply is recorded for it yet.")
                   : delivery
-                    ? 'Frozen context prepared. No Agent read of this context is recorded yet.'
+                    ? uiText("Frozen context prepared. No Agent read of this context is recorded yet.")
                     : agentReplies.length
-                      ? 'An Agent replied to this question. No frozen context is recorded for it.'
+                      ? uiText("An Agent replied to this question. No frozen context is recorded for it.")
                       : thread.reads?.some((read: any) => read.principal.startsWith('agent:'))
-                        ? 'An Agent read this question. No frozen context is recorded for it.'
-                        : 'This review has not been sent to an Agent.'}
+                        ? uiText("An Agent read this question. No frozen context is recorded for it.")
+                        : uiText("This review has not been sent to an Agent.")}
             </p>
             <label>
-              Send to{' '}
+              {uiText("Send to")}{' '}
               <select
-                aria-label="Review target Agent" disabled={busy || !!pending}
+                aria-label={uiText("Review target Agent")} disabled={busy || !!pending}
                 value={target}
                 onChange={(e) => {
                   setTarget(e.target.value);
@@ -722,48 +721,48 @@ function ProjectReview({
                   );
                 }}
               >
-                <option value="">Choose a conversation</option>
+                <option value="">{uiText("Choose a conversation")}</option>
                 {conversations.map((c) => (
                   <option key={c.conversationId} value={c.conversationId}>
                     {c.title}
-                    {c.state === 'running' ? ' · answering' : ''}
+                    {c.state === 'running' ? (" " + uiText("· answering")) : ''}
                   </option>
                 ))}
                 <option value="new">
-                  New conversation with the selected Agent
+                  {uiText("New conversation with the selected Agent")}
                 </option>
-                <option value="copy">External Agent · copy request</option>
+                <option value="copy">{uiText("External Agent · copy request")}</option>
               </select>
             </label>
             <button
               disabled={!target || busy || !!pending}
               onClick={() => void send()}
             >
-              {target === 'copy' ? 'Copy request' : 'Ask Agent to respond'}
+              {target === 'copy' ? uiText("Copy request") : uiText("Ask Agent to respond")}
             </button>
           </section>
           {onExport && (
             <button onClick={() => onExport(thread.annotationId)}>
-              Export evidence…
+              {uiText("Export evidence…")}
             </button>
           )}
           {renderCodeChanges && <details>
-            <summary>Code observations</summary>
+            <summary>{uiText("Code observations")}</summary>
             {renderCodeChanges(thread.annotationId)}
           </details>}
           <details>
-            <summary>Versions and source details</summary>
+            <summary>{uiText("Versions and source details")}</summary>
             <dl className="review-record">
-              <dt>Question</dt><dd>{thread.messages[0].at}</dd>
+              <dt>{uiText("Question")}</dt><dd>{thread.messages[0].at}</dd>
               {thread.anchor.resource && <>
-                <dt>Original</dt><dd>{pathOf(thread)} · {thread.anchor.resource.version.slice(0, 12)}</dd>
+                <dt>{uiText("Original")}</dt><dd>{pathOf(thread)} · {thread.anchor.resource.version.slice(0, 12)}</dd>
               </>}
               {agentReplies.length > 0 && <>
-                <dt>Latest Agent reply</dt><dd>{agentReplies.at(-1).at}</dd>
+                <dt>{uiText("Latest Agent reply")}</dt><dd>{agentReplies.at(-1).at}</dd>
               </>}
             </dl>
             <details>
-              <summary>Raw record</summary>
+              <summary>{uiText("Raw record")}</summary>
               <pre>{JSON.stringify({
                 annotationId: thread.annotationId,
                 version: thread.version,
@@ -776,7 +775,7 @@ function ProjectReview({
         </div>
       )}
       {!thread && !choosing && threads.length > 0 && !error && (
-        <p role="status">Opening question…</p>
+        <p role="status">{uiText("Opening question…")}</p>
       )}
     </section>
   );

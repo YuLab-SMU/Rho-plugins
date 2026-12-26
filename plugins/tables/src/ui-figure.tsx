@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Live figure-linked table view built on Rho's AG Grid TableView styling and controls.
 // Displays the full bound dataset of an interactive figure (or only its brushed/Agent-marked
 // subset), with sorting, filtering, column pinning/search and live bidirectional brushing back
@@ -387,110 +388,110 @@ export function FigureTableView({
   const canJumpRows = filteredRows.length > pageRows;
   const colLabel = hiddenCols.size > 0 ? `${visibleColsCount}/${colsCount} cols` : `${colsCount} ${colsCount === 1 ? 'col' : 'cols'}`;
   const countBody = filter
-    ? <><strong>{filteredRows.length.toLocaleString()}</strong> of {rows.length.toLocaleString()} rows · {colLabel}</>
+    ? <><strong>{filteredRows.length.toLocaleString()}</strong> {uiText("of")} {rows.length.toLocaleString()} {uiText("rows ·")} {colLabel}</>
     : viewRange && viewRange.from > 1
-      ? <>Rows <strong>{viewRange.from.toLocaleString()}–{viewRange.to.toLocaleString()}</strong> of {filteredRows.length.toLocaleString()} · {colLabel}</>
-      : <><strong>{rows.length.toLocaleString()}</strong> {rows.length === 1 ? 'row' : 'rows'} · {colLabel}</>;
+      ? <>{uiText("Rows")} <strong>{viewRange.from.toLocaleString()}–{viewRange.to.toLocaleString()}</strong> {uiText("of")} {filteredRows.length.toLocaleString()} · {colLabel}</>
+      : <><strong>{rows.length.toLocaleString()}</strong> {rows.length === 1 ? uiText("row") : uiText("rows")} · {colLabel}</>;
 
   const isAgent = !!selection?.isAgent;
   const metaControls = <div className="rho-table-meta" data-toolbar-lead="">
-    {hasSelection ? <div className={'rho-table-scope' + (isAgent ? ' agent' : '')} role="group" aria-label="Show rows">
+    {hasSelection ? <div className={'rho-table-scope' + (isAgent ? ' agent' : '')} role="group" aria-label={uiText("Show rows")}>
       <button type="button" aria-pressed={effectiveScope === 'selected'} onClick={() => setScope('selected')}>
-        {isAgent ? 'Marked' : 'Selected'} <strong>{selectedRowCount.toLocaleString()}</strong>
+        {isAgent ? uiText("Marked") : uiText("Selected")} <strong>{selectedRowCount.toLocaleString()}</strong>
       </button>
       <button type="button" aria-pressed={effectiveScope === 'all'} onClick={() => setScope('all')}>
-        All <strong>{rows.length.toLocaleString()}</strong>
+        {uiText("All")} <strong>{rows.length.toLocaleString()}</strong>
       </button>
     </div>
       : canJumpRows ? <div ref={jumpWrap} className="rho-table-jump-wrap">
-        <button type="button" className="rho-table-count-btn" aria-haspopup="dialog" aria-expanded={jumpOpen} title="Click to jump to a row" onClick={openJump}>
+        <button type="button" className="rho-table-count-btn" aria-haspopup="dialog" aria-expanded={jumpOpen} title={uiText("Click to jump to a row")} onClick={openJump}>
           {countBody}<span className="rho-table-count-caret" aria-hidden="true">▾</span>
         </button>
-        {jumpOpen && <form className="rho-table-jump-pop" role="dialog" aria-label="Go to row" onSubmit={e => { e.preventDefault(); const n = Number(jumpDraft); if (Number.isFinite(n) && n >= 1) jumpToRow(n); }}>
-          <div className="rho-table-filter-head"><span>Go to row</span><small>1 – {filteredRows.length.toLocaleString()}</small></div>
+        {jumpOpen && <form className="rho-table-jump-pop" role="dialog" aria-label={uiText("Go to row")} onSubmit={e => { e.preventDefault(); const n = Number(jumpDraft); if (Number.isFinite(n) && n >= 1) jumpToRow(n); }}>
+          <div className="rho-table-filter-head"><span>{uiText("Go to row")}</span><small>1 – {filteredRows.length.toLocaleString()}</small></div>
           <div className="rho-table-jump-row">
-            <input ref={jumpInput} type="number" min={1} max={filteredRows.length} aria-label="Row number" value={jumpDraft} onChange={e => setJumpDraft(e.target.value)} />
-            <button className="rho-table-btn primary" type="submit">Go</button>
+            <input ref={jumpInput} type="number" min={1} max={filteredRows.length} aria-label={uiText("Row number")} value={jumpDraft} onChange={e => setJumpDraft(e.target.value)} />
+            <button className="rho-table-btn primary" type="submit">{uiText("Go")}</button>
           </div>
           <div className="rho-table-jump-quick">
-            <button type="button" className="rho-table-cols-link" onClick={() => jumpToRow(1)}>First row</button>
-            <button type="button" className="rho-table-cols-link" onClick={() => jumpToRow(filteredRows.length)}>Last row</button>
+            <button type="button" className="rho-table-cols-link" onClick={() => jumpToRow(1)}>{uiText("First row")}</button>
+            <button type="button" className="rho-table-cols-link" onClick={() => jumpToRow(filteredRows.length)}>{uiText("Last row")}</button>
           </div>
         </form>}
       </div>
         : <span className="rho-table-count" title={origin}>{countBody}</span>}
-    {hasSelection && onAsk && <button type="button" className="rho-table-btn primary rho-table-ask-btn" onClick={onAsk} title="Ask the Agent about these selected rows">Ask<span className="rho-table-ask-extra"> Agent</span></button>}
-    {hasSelection && onClear && <button type="button" className="rho-table-btn quiet rho-table-clear-btn" onClick={onClear} aria-label="Clear selection" title="Clear selection on figure and table"><span className="rho-table-clear-text">Clear</span><span className="rho-table-clear-icon" aria-hidden="true">×</span></button>}
+    {hasSelection && onAsk && <button type="button" className="rho-table-btn primary rho-table-ask-btn" onClick={onAsk} title={uiText("Ask the Agent about these selected rows")}>{uiText("Ask")}<span className="rho-table-ask-extra"> Agent</span></button>}
+    {hasSelection && onClear && <button type="button" className="rho-table-btn quiet rho-table-clear-btn" onClick={onClear} aria-label={uiText("Clear selection")} title={uiText("Clear selection on figure and table")}><span className="rho-table-clear-text">{uiText("Clear")}</span><span className="rho-table-clear-icon" aria-hidden="true">×</span></button>}
     {filter && <span className="rho-table-chip">
       <span className="rho-table-chip-text">{filter.column} {opLabel[filter.op]}{filter.op !== 'isNull' && ' ' + String(filter.value)}</span>
-      <button type="button" className="rho-table-chip-clear" aria-label="Remove filter" title="Remove filter" onClick={() => setFilter(null)}>×</button>
+      <button type="button" className="rho-table-chip-clear" aria-label={uiText("Remove filter")} title={uiText("Remove filter")} onClick={() => setFilter(null)}>×</button>
     </span>}
   </div>;
 
   const actionControls = <div className="rho-table-actions">
     {colsCount > 1 && <div ref={colsWrap} className="rho-table-cols-wrap">
-      <button type="button" className={'rho-table-btn' + (colsOpen || hiddenCols.size > 0 ? ' active' : '')} aria-haspopup="dialog" aria-expanded={colsOpen} title="Find, pin, show or hide columns" onClick={openColumns}>
-        <ColumnsIcon /><span>{hiddenCols.size > 0 ? `Cols ${visibleColsCount}/${colsCount}` : 'Columns'}</span>
+      <button type="button" className={'rho-table-btn' + (colsOpen || hiddenCols.size > 0 ? ' active' : '')} aria-haspopup="dialog" aria-expanded={colsOpen} title={uiText("Find, pin, show or hide columns")} onClick={openColumns}>
+        <ColumnsIcon /><span>{hiddenCols.size > 0 ? uiText("Cols {0}/{1}", visibleColsCount, colsCount) : uiText("Columns")}</span>
       </button>
-      {colsOpen && <div className="rho-table-cols-pop" role="dialog" aria-label="Columns">
+      {colsOpen && <div className="rho-table-cols-pop" role="dialog" aria-label={uiText("Columns")}>
         <div className="rho-table-cols-head">
-          <span>Columns ({visibleColsCount}/{colsCount})</span>
+          <span>{uiText("Columns (")}{visibleColsCount}/{colsCount})</span>
           <div className="rho-table-cols-head-actions">
-            {colWords && matchingCols.length > 0 && matchingCols.length < colsCount && <button type="button" className="rho-table-cols-link" onClick={isolateMatchingCols}>Only these</button>}
-            {hiddenCols.size > 0 && <button type="button" className="rho-table-cols-link" onClick={() => { setHiddenCols(new Set()); api.current?.setColumnsVisible(columns.map(c => c.name), true); requestAnimationFrame(measureScroll); }}>Show all</button>}
-            {hasColCustomization && <button type="button" className="rho-table-cols-link" onClick={resetColumns}>Reset</button>}
+            {colWords && matchingCols.length > 0 && matchingCols.length < colsCount && <button type="button" className="rho-table-cols-link" onClick={isolateMatchingCols}>{uiText("Only these")}</button>}
+            {hiddenCols.size > 0 && <button type="button" className="rho-table-cols-link" onClick={() => { setHiddenCols(new Set()); api.current?.setColumnsVisible(columns.map(c => c.name), true); requestAnimationFrame(measureScroll); }}>{uiText("Show all")}</button>}
+            {hasColCustomization && <button type="button" className="rho-table-cols-link" onClick={resetColumns}>{uiText("Reset")}</button>}
           </div>
         </div>
-        <input ref={colSearchInput} className="rho-table-cols-search" type="search" aria-label="Find column" placeholder="Find column to jump or pin…" value={colQuery} onChange={e => setColQuery(e.target.value)} />
+        <input ref={colSearchInput} className="rho-table-cols-search" type="search" aria-label={uiText("Find column")} placeholder={uiText("Find column to jump or pin…")} value={colQuery} onChange={e => setColQuery(e.target.value)} />
         <div className="rho-table-cols-list">
           {matchingCols.length > 0 ? matchingCols.map(c => {
             const visible = !hiddenCols.has(c.name), pinned = activePinned.has(c.name);
             return <div key={c.name} className="rho-table-col-row">
-              <input type="checkbox" aria-label={'Show ' + c.name} checked={visible} disabled={visible && visibleColsCount <= 1} onChange={() => toggleColumnVisible(c.name)} />
+              <input type="checkbox" aria-label={(uiText("Show") + " ") + c.name} checked={visible} disabled={visible && visibleColsCount <= 1} onChange={() => toggleColumnVisible(c.name)} />
               <button type="button" className={'rho-table-col-jump' + (visible ? '' : ' hidden')} onClick={() => jumpToColumn(c.name)}>
                 <span>{c.name}</span>
                 {c.type !== 'string' && <span className="rho-table-col-badge">{c.type === 'number' ? '#' : 'T/F'}</span>}
               </button>
-              <button type="button" className={'rho-table-col-pin' + (pinned ? ' on' : '')} aria-pressed={pinned} aria-label={(pinned ? 'Unpin ' : 'Pin ') + c.name} onClick={() => toggleColumnPin(c.name)}><PinIcon /></button>
+              <button type="button" className={'rho-table-col-pin' + (pinned ? ' on' : '')} aria-pressed={pinned} aria-label={(pinned ? (uiText("Unpin") + " ") : (uiText("Pin") + " ")) + c.name} onClick={() => toggleColumnPin(c.name)}><PinIcon /></button>
             </div>;
-          }) : <p className="rho-table-cols-empty">No columns match “{colQuery.trim()}”.</p>}
+          }) : <p className="rho-table-cols-empty">{uiText("No columns match “")}{colQuery.trim()}”.</p>}
         </div>
       </div>}
     </div>}
     {colsCount > 0 && <div ref={filterWrap} className="rho-table-filter-wrap">
-      <button type="button" className={'rho-table-btn' + (draft || filter ? ' active' : '')} aria-haspopup="dialog" aria-expanded={!!draft} onClick={openFilter}><FilterIcon /><span>Filter</span></button>
-      {draft && draftColumn && <form className="rho-table-filter-pop" role="dialog" aria-label="Filter rows" onSubmit={e => { e.preventDefault(); submitDraft(); }}>
-        <div className="rho-table-filter-head"><span>Filter rows</span></div>
+      <button type="button" className={'rho-table-btn' + (draft || filter ? ' active' : '')} aria-haspopup="dialog" aria-expanded={!!draft} onClick={openFilter}><FilterIcon /><span>{uiText("Filter")}</span></button>
+      {draft && draftColumn && <form className="rho-table-filter-pop" role="dialog" aria-label={uiText("Filter rows")} onSubmit={e => { e.preventDefault(); submitDraft(); }}>
+        <div className="rho-table-filter-head"><span>{uiText("Filter rows")}</span></div>
         <label className="rho-table-filter-field">
-          <span>Column</span>
-          {colsCount > 16 && <input className="rho-table-cols-search" type="search" aria-label="Search filter columns" placeholder="Filter column list…" value={filterColQuery} onChange={e => setFilterColQuery(e.target.value)} />}
-          <select aria-label="Column" value={draft.column} onChange={e => setDraft({ ...draft, column: e.target.value, op: 'eq', value: '' })}>
+          <span>{uiText("Column")}</span>
+          {colsCount > 16 && <input className="rho-table-cols-search" type="search" aria-label={uiText("Search filter columns")} placeholder={uiText("Filter column list…")} value={filterColQuery} onChange={e => setFilterColQuery(e.target.value)} />}
+          <select aria-label={uiText("Column")} value={draft.column} onChange={e => setDraft({ ...draft, column: e.target.value, op: 'eq', value: '' })}>
             {filterCols.map(c => <option key={c.name} value={c.name}>{c.type === 'string' ? c.name : `${c.name} (${c.type})`}</option>)}
           </select>
         </label>
         <label className="rho-table-filter-field">
-          <span>Condition</span>
-          <select aria-label="Condition" value={draft.op} onChange={e => setDraft({ ...draft, op: e.target.value as TableFilter['op'] })}>
+          <span>{uiText("Condition")}</span>
+          <select aria-label={uiText("Condition")} value={draft.op} onChange={e => setDraft({ ...draft, op: e.target.value as TableFilter['op'] })}>
             {(Object.keys(opLabel) as TableFilter['op'][]).filter(op => !(['lt', 'gt'].includes(op) && draftColumn.type === 'boolean')).map(op => <option key={op} value={op}>{opLabel[op]}</option>)}
           </select>
         </label>
         {draft.op !== 'isNull' && <label className="rho-table-filter-field">
-          <span>Value</span>
-          <input ref={filterValueInput} aria-label="Value" placeholder={draftColumn.type === 'number' ? 'e.g. 25' : draftColumn.type === 'boolean' ? 'true or false' : 'Enter value…'} value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
+          <span>{uiText("Value")}</span>
+          <input ref={filterValueInput} aria-label={uiText("Value")} placeholder={draftColumn.type === 'number' ? 'e.g. 25' : draftColumn.type === 'boolean' ? uiText("true or false") : uiText("Enter value…")} value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
         </label>}
         <div className="rho-table-filter-foot">
-          <button className="rho-table-btn quiet" type="button" onClick={() => setDraft(null)}>Cancel</button>
-          <button className="rho-table-btn primary" type="submit" disabled={!draftValid}>Apply</button>
+          <button className="rho-table-btn quiet" type="button" onClick={() => setDraft(null)}>{uiText("Cancel")}</button>
+          <button className="rho-table-btn primary" type="submit" disabled={!draftValid}>{uiText("Apply")}</button>
         </div>
       </form>}
     </div>}
-    <button type="button" className="rho-table-btn rho-table-density-btn" aria-pressed={density === 'comfortable'} title={density === 'compact' ? 'Row spacing: Compact (click for Cozy)' : 'Row spacing: Cozy (click for Compact)'} onClick={() => chooseDensity(density === 'compact' ? 'comfortable' : 'compact')}>
-      <DensityIcon /><span>{density === 'compact' ? 'Compact' : 'Cozy'}</span>
+    <button type="button" className="rho-table-btn rho-table-density-btn" aria-pressed={density === 'comfortable'} title={density === 'compact' ? uiText("Row spacing: Compact (click for Cozy)") : uiText("Row spacing: Cozy (click for Compact)")} onClick={() => chooseDensity(density === 'compact' ? 'comfortable' : 'compact')}>
+      <DensityIcon /><span>{density === 'compact' ? uiText("Compact") : uiText("Cozy")}</span>
     </button>
   </div>;
 
-  return <div ref={root} className={'rho-table' + (isAgent ? ' is-agent-sel' : '')} data-rho-view-state="ready" aria-label={`Table linked to ${figureLabel}`}>
-    {headerTarget ? (active ? createPortal(<>{metaControls}{actionControls}</>, headerTarget, 'fig-table-bar-' + viewId) : null) : <div className="rho-table-bar" role="toolbar" aria-label="Figure table">
+  return <div ref={root} className={'rho-table' + (isAgent ? ' is-agent-sel' : '')} data-rho-view-state="ready" aria-label={uiText("Table linked to {0}", figureLabel)}>
+    {headerTarget ? (active ? createPortal(<>{metaControls}{actionControls}</>, headerTarget, 'fig-table-bar-' + viewId) : null) : <div className="rho-table-bar" role="toolbar" aria-label={uiText("Figure table")}>
       {metaControls}
       {actionControls}
     </div>}

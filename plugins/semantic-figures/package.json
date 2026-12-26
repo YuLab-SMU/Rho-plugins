@@ -1,6 +1,6 @@
 {
   "name": "@rho-workspace/plugin-semantic-figures",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "license": "AGPL-3.0-only",
   "description": "Select clades in native ggtree figures and link terms and genes across enrichplot figures.",

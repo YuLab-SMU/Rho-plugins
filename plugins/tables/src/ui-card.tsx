@@ -1,3 +1,4 @@
+import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Tables' bodies inside the application's item frame: a reference, a card, a
 // summary and a recorded comparison. The full form is the grid. Each form reads
 // bounded pages of published versions and names what it leaves out; none starts
@@ -22,11 +23,11 @@ export interface TableCardProps {
 // Forms this entry draws below its grid. Compare is reached by naming a recorded
 // comparison, not by zooming, so stepping up from the card arrives at the summary.
 export const tableForms = {
-  inline: { scale: 0, label: 'Reference' },
-  card: { scale: 1, label: 'Card', params: { show: [...tableShows] } },
-  summary: { scale: 2, label: 'Summary' },
-  compare: { scale: 2, label: 'Compare', zoom: false as const },
-  full: { scale: 3, label: 'Table' },
+  inline: { scale: 0, get label() { return uiText("Reference"); } },
+  card: { scale: 1, get label() { return uiText("Card"); }, params: { show: [...tableShows] } },
+  summary: { scale: 2, get label() { return uiText("Summary"); } },
+  compare: { scale: 2, get label() { return uiText("Compare"); }, zoom: false as const },
+  full: { scale: 3, get label() { return uiText("Table"); } },
 };
 
 const styles = `
@@ -91,7 +92,7 @@ function usePages(client: UiClient, projectId: string, requests: Request[] | nul
     let live = true;
     Promise.all(requests.map(r => client.call('data.page', { projectId, ...r }) as Promise<Page>)).then(
       pages => { if (live) setState({ key, pages }); },
-      error => { if (live) setState({ key, failure: error?.message ?? 'Rows could not be read.' }); });
+      error => { if (live) setState({ key, failure: error?.message ?? uiText("Rows could not be read.") }); });
     return () => { live = false; };
   }, [client, key, attempt]);
   const current = state.key === key ? state : null;
@@ -104,27 +105,27 @@ function useHidden(note: string, report?: (note: string) => void) {
 }
 
 function Value({ value }: { value: unknown }) {
-  return value === null || value === undefined ? <span className="rho-tc-empty">empty</span> : <>{formatValue(value)}</>;
+  return value === null || value === undefined ? <span className="rho-tc-empty">{uiText("empty")}</span> : <>{formatValue(value)}</>;
 }
 function Rows({ columns, rows, entityKey, highlight, keys }: { columns: Column[]; rows: (Record<string, unknown> | null)[]; entityKey: string | null; highlight: string[]; keys?: string[] }) {
   return <div className="rho-tc-scroll"><table>
-    <thead><tr>{!entityKey && <th className="rho-tc-n" title="Row position, for reading only">#</th>}{columns.map(c => <th key={c.name} className={[c.name === entityKey && 'rho-tc-key', c.type === 'number' && 'rho-tc-n', highlight.includes(c.name) && 'rho-tc-hl'].filter(Boolean).join(' ') || undefined}>{c.name}{c.name === entityKey ? ' · key' : ''}</th>)}</tr></thead>
+    <thead><tr>{!entityKey && <th className="rho-tc-n" title={uiText("Row position, for reading only")}>#</th>}{columns.map(c => <th key={c.name} className={[c.name === entityKey && 'rho-tc-key', c.type === 'number' && 'rho-tc-n', highlight.includes(c.name) && 'rho-tc-hl'].filter(Boolean).join(' ') || undefined}>{c.name}{c.name === entityKey ? (" " + uiText("· key")) : ''}</th>)}</tr></thead>
     <tbody>{rows.map((row, i) => row ? <tr key={entityKey ? String(row[entityKey]) : i}>
       {!entityKey && <td className="rho-tc-n rho-tc-num">{i + 1}</td>}
       {columns.map(c => <td key={c.name} className={[c.name === entityKey && 'rho-tc-key', c.type === 'number' && 'rho-tc-n rho-tc-num', highlight.includes(c.name) && 'rho-tc-hl'].filter(Boolean).join(' ') || undefined}><Value value={row[c.name]} /></td>)}
-    </tr> : <tr key={'missing:' + keys?.[i]} className="rho-tc-missing"><td className="rho-tc-key">{keys?.[i]}</td><td colSpan={Math.max(1, columns.length - 1)}>Not in this version</td></tr>)}</tbody>
+    </tr> : <tr key={'missing:' + keys?.[i]} className="rho-tc-missing"><td className="rho-tc-key">{keys?.[i]}</td><td colSpan={Math.max(1, columns.length - 1)}>{uiText("Not in this version")}</td></tr>)}</tbody>
   </table></div>;
 }
 function Shows({ show, params, onParams }: { show: string; params: Record<string, unknown>; onParams?: TableCardProps['onParams'] }) {
   if (!onParams) return null;
   const options = tableShows.filter(s => s !== 'cell' || typeof params.key === 'string' && typeof params.column === 'string');
-  return <span className="rho-tc-shows" role="group" aria-label="Show in this card">
+  return <span className="rho-tc-shows" role="group" aria-label={uiText("Show in this card")}>
     {options.map(s => <button key={s} aria-pressed={s === show} onClick={() => s !== show && onParams({ ...params, show: s })}>{s[0]!.toUpperCase() + s.slice(1)}</button>)}
   </span>;
 }
 function Reading({ failure, retry, inline }: { failure: string; retry: () => void; inline?: boolean }) {
-  if (inline) return <span>{failure ? 'Unreadable' : 'Reading…'}</span>;
-  return <div className="rho-tc">{failure ? <><p className="rho-tc-note" role="alert">{failure}</p><div><button className="rho-tc-link" onClick={retry}>Try again</button></div></> : <p className="rho-tc-note">Reading rows…</p>}</div>;
+  if (inline) return <span>{failure ? uiText("Unreadable") : uiText("Reading…")}</span>;
+  return <div className="rho-tc">{failure ? <><p className="rho-tc-note" role="alert">{failure}</p><div><button className="rho-tc-link" onClick={retry}>{uiText("Try again")}</button></div></> : <p className="rho-tc-note">{uiText("Reading rows…")}</p>}</div>;
 }
 
 // The rows of one subset, after the table's key is known.
@@ -150,13 +151,13 @@ function CountCard({ props, resource, subset, inline }: { props: TableCardProps;
   const earlier = was.pages?.[0]?.total, named = !!subset && ('keys' in subset || !!subset.filter);
   const big = earlier !== undefined ? page.total : size;
   const rows = (n: number) => n === 1 ? 'row' : 'rows';
-  if (inline) return <span className="rho-tc-inline rho-tc-num">{earlier !== undefined ? <>{earlier.toLocaleString('en-US')} → {big.toLocaleString('en-US')}</> : big.toLocaleString('en-US')}<span className="rho-tc-q">{rows(big)}</span></span>;
+  if (inline) return <span className="rho-tc-inline rho-tc-num">{earlier !== undefined ? <>{earlier.toLocaleString(uiLocale())} → {big.toLocaleString(uiLocale())}</> : big.toLocaleString(uiLocale())}<span className="rho-tc-q">{rows(big)}</span></span>;
   const change = earlier !== undefined ? page.total - earlier : null;
   return <div className="rho-tc">
-    <div className="rho-tc-crumb"><span className="rho-tc-fill">{named ? `${describeSubset(subset)} · ${size.toLocaleString('en-US')} of ${count(page.total, 'row')}` : 'All rows'}</span><Shows show="count" params={props.params} onParams={props.onParams} /></div>
-    <div className="rho-tc-big">{earlier !== undefined && <s>{earlier.toLocaleString('en-US')}</s>}{earlier !== undefined && <span aria-hidden="true">→</span>}<strong>{big.toLocaleString('en-US')}</strong><span>{rows(big)}</span></div>
-    {earlier ? <div className="rho-tc-meter" role="meter" aria-label="Rows compared with the earlier version" aria-valuemin={0} aria-valuemax={earlier} aria-valuenow={Math.min(page.total, earlier)}><span style={{ width: Math.min(100, 100 * page.total / earlier) + '%' }} /></div> : null}
-    {change !== null && <p className="rho-tc-note rho-tc-num">{change < 0 ? `${count(-change, 'row')} fewer than before` : change > 0 ? `${count(change, 'row')} more than before` : 'Same number of rows as before'}</p>}
+    <div className="rho-tc-crumb"><span className="rho-tc-fill">{named ? uiText("{0} · {1} of {2}", describeSubset(subset), size.toLocaleString(uiLocale()), count(page.total, uiText("row"))) : uiText("All rows")}</span><Shows show="count" params={props.params} onParams={props.onParams} /></div>
+    <div className="rho-tc-big">{earlier !== undefined && <s>{earlier.toLocaleString(uiLocale())}</s>}{earlier !== undefined && <span aria-hidden="true">→</span>}<strong>{big.toLocaleString(uiLocale())}</strong><span>{rows(big)}</span></div>
+    {earlier ? <div className="rho-tc-meter" role="meter" aria-label={uiText("Rows compared with the earlier version")} aria-valuemin={0} aria-valuemax={earlier} aria-valuenow={Math.min(page.total, earlier)}><span style={{ width: Math.min(100, 100 * page.total / earlier) + '%' }} /></div> : null}
+    {change !== null && <p className="rho-tc-note rho-tc-num">{change < 0 ? uiText("{0} fewer than before", count(-change, uiText("row"))) : change > 0 ? uiText("{0} more than before", count(change, uiText("row"))) : uiText("Same number of rows as before")}</p>}
   </div>;
 }
 
@@ -169,9 +170,9 @@ function RowsCard({ props, resource, subset }: { props: TableCardProps; resource
   if (!head || !read.ready) return <Reading failure={read.failure} retry={read.retry} />;
   return <div className="rho-tc">
     <div className="rho-tc-crumb"><span className="rho-tc-fill">{describeSubset(subset)}</span><Shows show="rows" params={props.params} onParams={props.onParams} /></div>
-    {read.unreadable ? <p className="rho-tc-note">These rows are named by key, but this table declares no key.</p>
+    {read.unreadable ? <p className="rho-tc-note">{uiText("These rows are named by key, but this table declares no key.")}</p>
       : <Rows columns={columns} rows={read.rows!} entityKey={head.entityKey} highlight={highlightOf(props.params)} keys={subset && 'keys' in subset ? subset.keys : undefined} />}
-    {!head.entityKey && <p className="rho-tc-note">No declared key: rows can be read here but not referred to elsewhere.</p>}
+    {!head.entityKey && <p className="rho-tc-note">{uiText("No declared key: rows can be read here but not referred to elsewhere.")}</p>}
   </div>;
 }
 
@@ -184,15 +185,15 @@ function CellCard({ props, resource, inline }: { props: TableCardProps; resource
   if (!head || !read.pages) return <Reading failure={meta.failure || read.failure} retry={() => { meta.retry(); read.retry(); }} inline={inline} />;
   const row = read.pages[0]?.rows[0], known = !!column && head.columns.some(c => c.name === column);
   const value = row && known ? row[column!] : undefined;
-  const problem = !key || !column ? 'This card names no key and column.' : !head.entityKey ? 'This table declares no key, so a cell cannot be found by key.' : !known ? `This version has no column ${column}.` : !row ? `${key} is not in this version.` : '';
-  if (inline) return <span className="rho-tc-inline"><span>{key} · {column}</span><span className="rho-tc-num">{problem ? 'not found' : formatValue(value)}</span></span>;
+  const problem = !key || !column ? uiText("This card names no key and column.") : !head.entityKey ? uiText("This table declares no key, so a cell cannot be found by key.") : !known ? uiText("This version has no column {0}.", column) : !row ? uiText("{0} is not in this version.", key) : '';
+  if (inline) return <span className="rho-tc-inline"><span>{key} · {column}</span><span className="rho-tc-num">{problem ? uiText("not found") : formatValue(value)}</span></span>;
   const threshold = props.params.threshold as { op?: string; value?: unknown } | undefined;
   const t = threshold && (threshold.op === 'lt' || threshold.op === 'gt') && typeof threshold.value === 'number' ? threshold as { op: 'lt' | 'gt'; value: number } : null;
   const scale = t && typeof value === 'number' ? Math.max(Math.abs(value), Math.abs(t.value)) * 1.25 || 1 : 0;
   const at = (v: number) => Math.max(0, Math.min(100, 100 * Math.abs(v) / scale)) + '%';
   return <div className="rho-tc">
-    <div className="rho-tc-crumb"><span className="rho-tc-fill rho-tc-num">{key} · {column}{source.id !== resource.id || source.version !== resource.version ? ' · from another version' : ''}</span><Shows show="cell" params={props.params} onParams={props.onParams} /></div>
-    {problem ? <p className="rho-tc-note">{problem}</p> : <div className="rho-tc-big"><strong><Value value={value} /></strong>{t && <span className="rho-tc-note rho-tc-num">condition {t.op === 'lt' ? '<' : '>'} {formatValue(t.value)}</span>}</div>}
+    <div className="rho-tc-crumb"><span className="rho-tc-fill rho-tc-num">{key} · {column}{source.id !== resource.id || source.version !== resource.version ? (" " + uiText("· from another version")) : ''}</span><Shows show="cell" params={props.params} onParams={props.onParams} /></div>
+    {problem ? <p className="rho-tc-note">{problem}</p> : <div className="rho-tc-big"><strong><Value value={value} /></strong>{t && <span className="rho-tc-note rho-tc-num">{uiText("condition")} {t.op === 'lt' ? '<' : '>'} {formatValue(t.value)}</span>}</div>}
     {!problem && t && typeof value === 'number' && <div className="rho-tc-ruler" aria-hidden="true"><span className="rho-tc-tick" style={{ left: at(t.value) }} /><span className="rho-tc-dot" style={{ left: at(value) }} /></div>}
   </div>;
 }
@@ -209,16 +210,16 @@ function Summary({ props, resource }: { props: TableCardProps; resource: Resourc
   const sort = subset && !('keys' in subset) ? subset.sort : undefined;
   return <div className="rho-tc">
     <div className="rho-tc-subsets">
-      <span>Subset</span>
+      <span>{uiText("Subset")}</span>
       {list.length > 1 ? list.map((s, i) => <button key={i} className="rho-tc-chip" aria-pressed={i === picked} disabled={!props.onParams} onClick={() => i !== picked && props.onParams?.({ ...props.params, picked: i })}>{describeSubset(s)}</button>)
         : <span className="rho-tc-chip-static">{describeSubset(subset)}</span>}
       <span style={{ flex: 1 }} />
       {sort && <span className="rho-tc-num">{sort.direction === 'desc' ? '↓' : '↑'} {sort.column}</span>}
-      <span className="rho-tc-num">{count(read.size ?? head.total, 'row')}</span>
+      <span className="rho-tc-num">{count(read.size ?? head.total, uiText("row"))}</span>
     </div>
-    {read.unreadable ? <p className="rho-tc-note">These rows are named by key, but this table declares no key.</p>
+    {read.unreadable ? <p className="rho-tc-note">{uiText("These rows are named by key, but this table declares no key.")}</p>
       : <Rows columns={columns} rows={read.rows!} entityKey={head.entityKey} highlight={highlight} keys={subset && 'keys' in subset ? subset.keys : undefined} />}
-    {!head.entityKey && <p className="rho-tc-note">No declared key: rows can be read here but not referred to elsewhere.</p>}
+    {!head.entityKey && <p className="rho-tc-note">{uiText("No declared key: rows can be read here but not referred to elsewhere.")}</p>}
   </div>;
 }
 
@@ -235,27 +236,27 @@ function Compare({ props }: { props: TableCardProps }) {
     : [{ resource: comparison, offset: 0, limit: wanted, ...(focus ? { filter: { column: focus, op: 'isNull' } } : {}) }];
   const listed = usePages(props.client, props.projectId, listRequests);
   const labels = Array.isArray(props.params.labels) ? props.params.labels : [];
-  const name = (i: 0 | 1) => typeof labels[i] === 'string' ? labels[i] as string : sides.pages?.[i]?.resource.path?.split(/[\\/]/).pop() ?? (i ? 'Right' : 'Left');
+  const name = (i: 0 | 1) => typeof labels[i] === 'string' ? labels[i] as string : sides.pages?.[i]?.resource.path?.split(/[\\/]/).pop() ?? (i ? uiText("Right") : uiText("Left"));
   const rows = listed.pages ? picked.length ? listed.pages.map(p => p.rows[0] ?? null) : listed.pages[0]?.rows ?? [] : null;
   useHidden(counts && rows ? hiddenNote('compare', '', { total: 0, columns: 0, compared: { total: counts.total, listed: rows.filter(Boolean).length } }) : '', props.reportHidden);
-  if (!comparison) return <div className="rho-tc"><p className="rho-tc-note">No comparison recorded yet.</p></div>;
+  if (!comparison) return <div className="rho-tc"><p className="rho-tc-note">{uiText("No comparison recorded yet.")}</p></div>;
   if (!head || !sides.pages || !rows) return <Reading failure={record.failure || sides.failure || listed.failure} retry={() => { record.retry(); sides.retry(); listed.retry(); }} />;
-  if (!counts) return <div className="rho-tc"><p className="rho-tc-note">This table is not a recorded comparison.</p></div>;
+  if (!counts) return <div className="rho-tc"><p className="rho-tc-note">{uiText("This table is not a recorded comparison.")}</p></div>;
   const left = name(0), right = name(1), key = (head.resource.provenance?.transform as Record<string, unknown> | undefined)?.leftKey;
-  const heading = picked.length ? `${count(picked.length, 'row')} Claude Code picked` : focus === 'y' ? `No ${right} value: first ${rows.length}` : focus === 'x' ? `No ${left} value: first ${rows.length}` : `First ${rows.length}`;
+  const heading = picked.length ? uiText("{0} Claude Code picked", count(picked.length, uiText("row"))) : focus === 'y' ? uiText("No {0} value: first {1}", right, rows.length) : focus === 'x' ? uiText("No {0} value: first {1}", left, rows.length) : uiText("First {0}", rows.length);
   const keyName = typeof key === 'string' ? key : 'key', same = counts.leftField === counts.rightField;
   const xName = same ? left : counts.leftField, yName = same ? right : counts.rightField;
   const cells: ReactNode = <Rows columns={[{ name: keyName, type: 'string' }, { name: xName, type: 'number' }, { name: yName, type: 'number' }]}
     rows={rows.map(r => r && { [keyName]: r.key, [xName]: r.x, [yName]: r.y })} entityKey={keyName} highlight={[]} keys={picked} />;
   return <div className="rho-tc">
     <div className="rho-tc-crumb"><span className="rho-tc-pair rho-tc-fill">
-      <span className="rho-tc-side"><span>{left}</span>{sides.pages[0] && <span className="rho-tc-num">{sides.pages[0].total.toLocaleString('en-US')}</span>}</span><span aria-hidden="true">⟷</span>
-      <span className="rho-tc-side"><span>{right}</span>{sides.pages[1] && <span className="rho-tc-num">{sides.pages[1].total.toLocaleString('en-US')}</span>}</span>
-    </span>{typeof key === 'string' && <span>Aligned by {key}</span>}</div>
+      <span className="rho-tc-side"><span>{left}</span>{sides.pages[0] && <span className="rho-tc-num">{sides.pages[0].total.toLocaleString(uiLocale())}</span>}</span><span aria-hidden="true">⟷</span>
+      <span className="rho-tc-side"><span>{right}</span>{sides.pages[1] && <span className="rho-tc-num">{sides.pages[1].total.toLocaleString(uiLocale())}</span>}</span>
+    </span>{typeof key === 'string' && <span>{uiText("Aligned by")} {key}</span>}</div>
     <div className="rho-tc-counts">
-      <div><strong>{counts.total.toLocaleString('en-US')}</strong><span>rows compared</span></div>
-      <div><strong>{counts.missingY.toLocaleString('en-US')}</strong><span>no {right} value</span></div>
-      <div><strong>{counts.missingX.toLocaleString('en-US')}</strong><span>no {left} value</span></div>
+      <div><strong>{counts.total.toLocaleString(uiLocale())}</strong><span>{uiText("rows compared")}</span></div>
+      <div><strong>{counts.missingY.toLocaleString(uiLocale())}</strong><span>{uiText("no")} {right} {uiText("value")}</span></div>
+      <div><strong>{counts.missingX.toLocaleString(uiLocale())}</strong><span>{uiText("no")} {left} {uiText("value")}</span></div>
     </div>
     <p className="rho-tc-note">{heading}</p>
     {cells}
@@ -267,7 +268,7 @@ export function TableCardBody(props: TableCardProps) {
   const resource = props.resource, params = props.params;
   const { subset } = subsetsOf(params);
   if (props.form === 'compare') return <Compare props={props} />;
-  if (!resource) return props.form === 'inline' ? <span>No table</span> : <p className="rho-tc-note">This item has no table.</p>;
+  if (!resource) return props.form === 'inline' ? <span>{uiText("No table")}</span> : <p className="rho-tc-note">{uiText("This item has no table.")}</p>;
   if (props.form === 'summary') return <Summary props={props} resource={resource} />;
   const hasSource = !!readRef(params.before);
   if (props.form === 'inline') return typeof params.key === 'string' && typeof params.column === 'string' && params.show !== 'count' ? <CellCard props={props} resource={resource} inline /> : <CountCard props={props} resource={resource} subset={subset} inline />;

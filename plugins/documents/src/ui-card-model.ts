@@ -1,3 +1,4 @@
+import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // What a Documents card shows below the full editor: one passage, one change,
 // the outline or one section. DOM-free so anchor mapping and the hidden notes
 // are checked in Node. Every form reads the same shared buffer as the editor.
@@ -5,12 +6,12 @@ import { currentRanges, diff, groups, type Buffer, type Group, type HistoryEntry
 
 // How one change group reads in a list of changes.
 export function describe(group: Pick<Group, 'kind' | 'active' | 'lines'>) {
-  if (group.kind === 'undo-own') return 'Undid their edit';
-  if (group.kind === 'revert') return 'Reverted a change';
-  if (group.kind === 'undo') return 'Undid the last edit';
-  if (!group.active) return 'Edit, since reverted';
-  if (!group.lines) return 'Edit, since overwritten';
-  return group.lines[0] === group.lines[1] ? `Changed line ${group.lines[0]}` : `Changed lines ${group.lines[0]}–${group.lines[1]}`;
+  if (group.kind === 'undo-own') return uiText("Undid their edit");
+  if (group.kind === 'revert') return uiText("Reverted a change");
+  if (group.kind === 'undo') return uiText("Undid the last edit");
+  if (!group.active) return uiText("Edit, since reverted");
+  if (!group.lines) return uiText("Edit, since overwritten");
+  return group.lines[0] === group.lines[1] ? uiText("Changed line {0}", group.lines[0]) : uiText("Changed lines {0}–{1}", group.lines[0], group.lines[1]);
 }
 
 // The changed span of one edit with the rest of its first and last lines.
@@ -128,23 +129,23 @@ export function quote(text: string, chars = documentCardLimits.quoteChars) {
   const flat = text.replace(/\s+/g, ' ').trim();
   return [...flat].length > chars ? [...flat].slice(0, chars).join('') + '…' : flat;
 }
-export const sectionName = (section: Section | undefined) => section?.title || 'Opening';
-export const count = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+export const sectionName = (section: Section | undefined) => section?.title || uiText("Opening");
+export const count = (n: number, one: string, many = uiLocale() === 'zh-CN' ? one : one + 's') => `${n} ${n === 1 ? one : many}`;
 
 // What a form leaves out, counted from the whole document.
 export function hiddenNote(form: string, show: string, facts: { paragraphsInSection?: number; shownParagraphs?: number; sections: number; shownSections?: number; olderChanges?: number }) {
-  if (form === 'card' && show === 'change') return 'Not shown: the text around this change';
-  if (form === 'compare') return 'Not shown: changes outside this one';
+  if (form === 'card' && show === 'change') return uiText("Not shown: the text around this change");
+  if (form === 'compare') return uiText("Not shown: changes outside this one");
   const parts: string[] = [];
   if (form === 'card' && show === 'outline') {
     const more = facts.sections - (facts.shownSections ?? facts.sections);
-    return 'Not shown: all text' + (more > 0 ? ' · ' + count(more, 'more section') : '');
+    return uiText("Not shown: all text") + (more > 0 ? ' · ' + count(more, uiText("more section")) : '');
   }
   const rest = (facts.paragraphsInSection ?? 0) - (facts.shownParagraphs ?? 0), others = facts.sections - 1;
-  if (rest > 0) parts.push(count(rest, 'more paragraph') + ' in this section');
-  if (others > 0) parts.push(count(others, 'other section'));
-  if (facts.olderChanges) parts.push(count(facts.olderChanges, 'earlier change'));
-  return parts.length ? 'Not shown: ' + parts.join(' · ') : '';
+  if (rest > 0) parts.push(count(rest, uiText("more paragraph")) + (" " + uiText("in this section")));
+  if (others > 0) parts.push(count(others, uiText("other section")));
+  if (facts.olderChanges) parts.push(count(facts.olderChanges, uiText("earlier change")));
+  return parts.length ? (uiText("Not shown:") + " ") + parts.join(' · ') : '';
 }
 
 // Which card the Agent meant when it did not say: an anchor is a passage, a

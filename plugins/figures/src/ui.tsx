@@ -1,3 +1,4 @@
+import { presentationText, uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // The browser entry: a plot whose marks are bound to their rows. Pointing at a mark reads its
 // row; a click selects it (Shift or ⌘/Ctrl adds), a drag selects the marks it crosses, Esc clears.
 // The selected rows show below the plot, and Ask carries them to the Agent. Marks an Agent pointed
@@ -100,7 +101,7 @@ function readView(client: UiClient, projectId: string, ref: Ref) {
 function svgElement(text: string): SVGSVGElement {
   const doc = new DOMParser().parseFromString(svgSource(text), 'image/svg+xml');
   const svg = doc.documentElement;
-  if (svg.localName !== 'svg' || svg.namespaceURI !== svgNamespace || doc.querySelector('parsererror')) throw new Error('The figure\'s picture could not be read.');
+  if (svg.localName !== 'svg' || svg.namespaceURI !== svgNamespace || doc.querySelector('parsererror')) throw new Error(uiText("The figure's picture could not be read."));
   doc.querySelectorAll('script, foreignObject').forEach(e => e.remove());
   doc.querySelectorAll('*').forEach(e => {
     for (const a of [...e.attributes]) {
@@ -145,7 +146,7 @@ function rowFields(record: FigureRecord, row: MarkRow, max: number): Array<[stri
 const title = (row: MarkRow) => row.key ? (typeof row.key.value === 'number' ? `${row.key.column} ${fmt(row.key.value)}` : fmt(row.key.value))
   : row.built.label !== undefined && row.built.label !== null ? fmt(row.built.label) : null;
 const tileGeom = /^(heatmap|tile|raster|image)$/i;
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : /(s|x|sh|ch)$/.test(word) ? 'es' : 's'}`;
+const plural = (n: number, word: string) => `${n} ${presentationText(word)}${uiLocale() === 'zh-CN' || n === 1 ? '' : /(s|x|sh|ch)$/.test(word) ? 'es' : 's'}`;
 const markWord = (geom: string) => /text|label|repel/i.test(geom) ? 'label' : /point|circle/i.test(geom) ? 'point' : /heatmap|cell/i.test(geom) ? 'cell' : /bar|col|histogram|rect|tile/i.test(geom) ? 'bar' : /box/i.test(geom) ? 'box' : /line|path|smooth|step/i.test(geom) ? 'line' : /violin|density|area|ribbon|polygon/i.test(geom) ? 'shape' : 'mark';
 
 // Selected marks by layer, largest first. Layers that draw the same keyed rows (every point, a
@@ -188,8 +189,8 @@ export function buildFigureTable(record: FigureRecord, preferredLayer?: number):
     ? preferredLayer
     : Math.max(0, record.figure.layers.findIndex(l => l.bound !== 'none'));
   const layer = record.figure.layers[layerIndex];
-  if (!layer) return { layer: 0, origin: 'the plot\'s data', keyColumn: null, columns: [], rows: [] };
-  const origin = !layer.source && layer.geom === 'rect' ? 'rectangle coordinates' : layer.source ? `rows of ${layer.source === 'data' ? 'the plot\'s data' : layer.source}` : `computed by ${layer.stat.toLowerCase()}`;
+  if (!layer) return { layer: 0, origin: uiText("the plot's data"), keyColumn: null, columns: [], rows: [] };
+  const origin = !layer.source && layer.geom === 'rect' ? uiText("rectangle coordinates") : layer.source ? uiText("rows of {0}", layer.source === 'data' ? uiText("the plot's data") : layer.source) : uiText("computed by {0}", layer.stat.toLowerCase());
   const source = layer.source ? record.sources.find(s => s.id === layer.source) : undefined;
   const sourceTypes = new Map(source?.columns.map(c => [c.name === '.rownames' ? 'row' : c.name, c.type] as const) ?? []);
   const builtTypes = new Map(record.marks[layerIndex]?.columns.map(c => [c.name, c.type] as const) ?? []);
@@ -329,7 +330,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
         if (asked !== undefined && latest.current !== asked) setAttempt(a => a + 1);
         else { missedAt.current = asked; setFallbackOnly(true); }
       }
-      else setProblem(e?.error?.message ?? e?.message ?? 'The figure could not be read.');
+      else setProblem(e?.error?.message ?? e?.message ?? uiText("The figure could not be read."));
     });
     return () => { live = false; };
   }, [client, projectId, key, near, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -453,7 +454,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
 
   if (problem || !loaded) return <figure ref={waiting} className={'fig' + (fit ? ' fit' : '')} data-rho-figure-state={problem ? 'error' : fallbackOnly ? 'empty' : 'loading'}>
     {fallback}
-    {problem && <p className="fig-note">The plot shows as a picture: {problem}</p>}
+    {problem && <p className="fig-note">{uiText("The plot shows as a picture:")} {problem}</p>}
   </figure>;
   const { record } = loaded;
 
@@ -513,7 +514,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     try {
       const { selection } = await client.call('figure.select', { projectId, ...ref, marks: [...selected].slice(0, 5000), changeId: 'ask-' + crypto.randomUUID() });
       onAsk({ selectionId: selection.selectionId, ...(file ? { file } : { cellId, plot }), count: selection.count, label: `${groupsText(record, groupsOf(record, selection.marks ?? [...selected]))} · ${name ?? label}` });
-    } catch (e: any) { setProblem(e?.error?.message ?? e?.message ?? 'The selection could not be kept.'); }
+    } catch (e: any) { setProblem(e?.error?.message ?? e?.message ?? uiText("The selection could not be kept.")); }
     finally { setAsking(false); }
   };
   askRef.current = ask;
@@ -549,7 +550,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
   const openTable = onOpenTable && dataset && dataset.rows.length > 0 ? () => onOpenTable(dataset) : undefined;
   return <figure className={'fig' + (fit ? ' fit' : '')} data-rho-figure-state="ready" style={fit || !width ? undefined : { maxWidth: Math.round(width / 2) }}
     onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && selected.size) { event.stopPropagation(); setSelected(new Set()); setFrom(null); } }}>
-    {agentMarks.length > 0 && <div className="fig-marks" role="group" aria-label="Marks the Agent pointed to">
+    {agentMarks.length > 0 && <div className="fig-marks" role="group" aria-label={uiText("Marks the Agent pointed to")}>
       {agentMarks.slice(0, 4).map(s => <button key={s.selectionId} type="button" className="fig-mark-chip" aria-pressed={from?.selectionId === s.selectionId}
         title={s.note || undefined} onClick={() => from?.selectionId === s.selectionId ? (setSelected(new Set()), setFrom(null)) : show(s)}>
         <strong>{author?.(s.by).name ?? 'Agent'}</strong><span>{s.note || plural(s.count, 'mark')}</span>
@@ -565,7 +566,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     {selected.size > 0 && onPinNote && renderPinAction?.(pinNote)}
     {selected.size > 0 ? <Selected record={record} marks={[...selected]} from={from} who={from ? author?.(from.by).name ?? 'Agent' : undefined} agent={agentShown}
       asking={asking} onAsk={onAsk ? ask : undefined} onPinNote={onPinNote ? pinNote : undefined} onOpenTable={openTable} linkedTableOpen={!!linkedTableOpen} onClear={() => { setSelected(new Set()); setFrom(null); }} />
-      : <p className="fig-hint">{bound ? <>{coordinates ? 'These rectangles show plotted values. Source rows are unavailable.' : 'Point at a mark to inspect its values.'} <b>Click</b> or <b>drag</b> to select{onAsk ? ', then ask the Agent' : ''}.{openTable && <> <button type="button" className="fig-hint-link" onClick={openTable}>{linkedTableOpen ? 'Show linked table' : coordinates ? 'View coordinates' : 'Open data in Table'}</button></>}</> : 'Nothing in this plot could be bound to its rows.'}
+      : <p className="fig-hint">{bound ? <>{coordinates ? uiText("These rectangles show plotted values. Source rows are unavailable.") : uiText("Point at a mark to inspect its values.")} <b>{uiText("Click")}</b> {uiText("or")} <b>{uiText("drag")}</b> {uiText("to select")}{onAsk ? uiText(", then ask the Agent") : ''}.{openTable && <> <button type="button" className="fig-hint-link" onClick={openTable}>{linkedTableOpen ? uiText("Show linked table") : coordinates ? uiText("View coordinates") : uiText("Open data in Table")}</button></>}</> : uiText("Nothing in this plot could be bound to its rows.")}
         {notes.length > 0 && <> {notes.join(' ')}</>}</p>}
   </figure>;
 }
@@ -583,7 +584,7 @@ function Tip({ record, tip, box }: { record: FigureRecord; tip: { x: number; y: 
   const across = side === 'across' ? Math.max(0, Math.min(tip.x - wide / 2, box!.width - wide)) : undefined;
   return <div className="fig-tip" style={{ left: side === 'right' ? tip.x + 14 : across, right: side === 'left' ? box!.width - tip.x + 14 : undefined, width: side === 'across' ? wide : undefined, maxWidth: wide,
     top: below ? tip.y + 16 : undefined, bottom: below ? undefined : (box ? box.height - tip.y + 12 : undefined) }}>
-    <small>{row.geom === 'rect' && !record.figure.layers[row.layer]?.source ? 'Rectangle coordinates' : row.geom}{facets ? ' · ' + facets : ''}{tip.extra > 0 ? ` · one of ${tip.extra + 1} rows` : ''}</small>
+    <small>{row.geom === 'rect' && !record.figure.layers[row.layer]?.source ? uiText("Rectangle coordinates") : row.geom}{facets ? ' · ' + facets : ''}{tip.extra > 0 ? (" " + uiText("· one of {0} rows", tip.extra + 1)) : ''}</small>
     {heading && <b>{heading}</b>}
     {fields.length > 0 && <dl>{fields.map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{fmt(value)}</dd></div>)}</dl>}
   </div>;
@@ -595,23 +596,23 @@ function Selected({ record, marks, from, who, agent, asking, onAsk, onPinNote, o
 }) {
   const groups = useMemo(() => groupsOf(record, marks), [record, marks]);
   const what = groupsText(record, groups);
-  const origin = (layer: number) => { const l = record.figure.layers[layer]!; return l.source ? `rows of ${l.source === 'data' ? 'the plot\'s data' : l.source}` : `computed by ${l.stat.toLowerCase()}`; };
-  const drawnAgain = groups.filter(g => g.also.length).map(g => `the ${plural(g.rows.length, markWord(record.figure.layers[g.layer]!.geom))} ${g.rows.length === 1 ? 'is' : 'are'} also drawn as ${g.also.map(l => markWord(record.figure.layers[l]!.geom) + 's').join(' and ')}`);
-  return <section className={'fig-sel' + (agent ? ' agent' : '') + (onOpenTable ? ' compact' : '')} aria-label="Selected marks">
+  const origin = (layer: number) => { const l = record.figure.layers[layer]!; return l.source ? uiText("rows of {0}", l.source === 'data' ? uiText("the plot's data") : l.source) : uiText("computed by {0}", l.stat.toLowerCase()); };
+  const drawnAgain = groups.filter(g => g.also.length).map(g => uiText("the {0} {1} also drawn as {2}", plural(g.rows.length, markWord(record.figure.layers[g.layer]!.geom)), g.rows.length === 1 ? 'is' : 'are', g.also.map(l => markWord(record.figure.layers[l]!.geom) + 's').join(' and ')));
+  return <section className={'fig-sel' + (agent ? ' agent' : '') + (onOpenTable ? ' compact' : '')} aria-label={uiText("Selected marks")}>
     <div className="fig-sel-head">
       <div className="fig-sel-title">
         <span className="fig-sel-dot" aria-hidden="true" />
-        <h4>{agent ? `${who} marked ${what}` : `${what} selected`}</h4>
+        <h4>{agent ? uiText("{0} marked {1}", who, what) : uiText("{0} selected", what)}</h4>
         <p>{[...groups.map(g => origin(g.layer)).filter((t, i, a) => a.indexOf(t) === i), ...drawnAgain].join(' · ')}</p>
       </div>
       <div className="fig-sel-actions">
         {onOpenTable && <button type="button" className={'fig-sel-table' + (linkedTableOpen ? ' linked' : '')} onClick={onOpenTable}
-          title={linkedTableOpen ? 'Focus the linked Table view showing these rows' : 'Inspect and filter these rows in Rho\'s Table view'}>
-          <TableLinkIcon /><span>{linkedTableOpen ? 'In Table' : 'View in Table'}</span>
+          title={linkedTableOpen ? uiText("Focus the linked Table view showing these rows") : uiText("Inspect and filter these rows in Rho's Table view")}>
+          <TableLinkIcon /><span>{linkedTableOpen ? uiText("In Table") : uiText("View in Table")}</span>
         </button>}
-        {onPinNote && <button type="button" className="secondary" onClick={onPinNote} title="Pin a sticky note on these selected plot marks">Note on selection</button>}
-        {onAsk && <button type="button" className="primary" disabled={asking} onClick={onAsk}>{asking ? 'Keeping…' : 'Ask the Agent'}</button>}
-        <button type="button" className="secondary" onClick={onClear}>Clear</button>
+        {onPinNote && <button type="button" className="secondary" onClick={onPinNote} title={uiText("Pin a sticky note on these selected plot marks")}>{uiText("Note on selection")}</button>}
+        {onAsk && <button type="button" className="primary" disabled={asking} onClick={onAsk}>{asking ? uiText("Keeping…") : uiText("Ask the Agent")}</button>}
+        <button type="button" className="secondary" onClick={onClear}>{uiText("Clear")}</button>
       </div>
     </div>
     {from?.note && <p className="fig-sel-note">{from.note}</p>}
@@ -633,6 +634,6 @@ function Rows({ record, layer, rows }: { record: FigureRecord; layer: number; ro
         <tbody>{shown.map(r => <tr key={r.mark}>{columns.map(c => { const v = value(r, c); return <td key={c} className={typeof v === 'number' ? 'num' : undefined} title={v === null ? undefined : String(v)}>{fmt(v)}</td>; })}</tr>)}</tbody>
       </table>
     </div>
-    {rows.length > shown.length && <p className="fig-more">{rows.length - shown.length} more {plural(rows.length - shown.length, markWord(record.figure.layers[layer]!.geom)).replace(/^\d+ /, '')} {rows.length - shown.length === 1 ? 'is' : 'are'} selected; the Agent reads them all.</p>}
+    {rows.length > shown.length && <p className="fig-more">{rows.length - shown.length} {uiText("more")} {plural(rows.length - shown.length, markWord(record.figure.layers[layer]!.geom)).replace(/^\d+ /, '')} {rows.length - shown.length === 1 ? uiText("is") : uiText("are")} {uiText("selected; the Agent reads them all.")}</p>}
   </>;
 }

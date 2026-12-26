@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { useEffect, useState } from 'react';
 import { excerpt } from './ui-card-model.js';
 type Ref = { id: string; version: string };
@@ -40,7 +41,7 @@ export function TextComparison({
         raw += atob(p.data);
         if (raw.length > 1048576)
           throw new Error(
-            'Text comparison is limited to 1 MiB per version; captured files are retained.'
+            uiText("Text comparison is limited to 1 MiB per version; captured files are retained.")
           );
         if (!p.more) break;
         offset = p.nextOffset;
@@ -59,10 +60,9 @@ export function TextComparison({
     };
   }, [before.id, before.version, after.id, after.version]);
   return (
-    <section aria-label="Captured code changes">
+    <section aria-label={uiText("Captured code changes")}>
       <p>
-        First captured version → last captured version. Capture times do not
-        prove which bytes a native command used.
+        {uiText("First captured version → last captured version. Capture times do not\n        prove which bytes a native command used.")}
       </p>
       {error ? (
         <p role="alert">{error}</p>
@@ -74,22 +74,21 @@ export function TextComparison({
             <ins>+ {value.change.inserted}</ins>
           </pre>
           <details>
-            <summary>Show code before and after</summary>
-            <h4>First captured version</h4>
+            <summary>{uiText("Show code before and after")}</summary>
+            <h4>{uiText("First captured version")}</h4>
             <pre className="review-code-diff">{preview(value.before)}</pre>
-            <h4>Last captured version</h4>
+            <h4>{uiText("Last captured version")}</h4>
             <pre className="review-code-diff">{preview(value.after)}</pre>
             {(new TextEncoder().encode(value.before).length > 65536 ||
               new TextEncoder().encode(value.after).length > 65536) && (
               <p>
-                Text previews are limited to 64 KiB; captured files are
-                retained.
+                {uiText("Text previews are limited to 64 KiB; captured files are\n                retained.")}
               </p>
             )}
           </details>
         </>
       ) : (
-        <p>Reading captured code…</p>
+        <p>{uiText("Reading captured code…")}</p>
       )}
     </section>
   );

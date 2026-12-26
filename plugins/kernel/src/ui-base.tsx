@@ -1,3 +1,4 @@
+import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // What the Notebook and the views beside it share: the calls they make, the facts they read from
 // the page that shows them, and the few services that page can offer. Each service is optional:
 // code stays plain without highlighting, and a skill's text shows as written without Markdown.
@@ -139,8 +140,8 @@ export function when(iso: string, now = new Date()) {
   if (Number.isNaN(at.getTime())) return { text: '', full: '' };
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((day(now) - day(at)) / 86400000);
-  const text = days === 0 ? 'Today at ' + at.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-    : days === 1 ? 'Yesterday'
-    : at.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(at.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
-  return { text, full: at.toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' }) };
+  const text = days === 0 ? (uiText("Today at") + " ") + at.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    : days === 1 ? uiText("Yesterday")
+    : at.toLocaleDateString(uiLocale(), { month: 'short', day: 'numeric', ...(at.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+  return { text, full: at.toLocaleString(uiLocale(), { dateStyle: 'full', timeStyle: 'short' }) };
 }

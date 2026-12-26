@@ -82,9 +82,11 @@ changed pages and fix visible defects. Recheck affected pagination after a fix.
 [Status](docs/STATUS.md) is the current summary, under 300 lines; Git retains history.
 Do not add work ledgers or current commit/account details here.
 
-Product-authored UI uses English and preserves Unicode user content. Substantial
-UI redesign follows Rho's design review. Verify actual behavior and representative
-widths once a UI exists.
+Write product copy in English. In UI entries use the contracts package's
+`ui-language` helper and add Simplified Chinese labels to the separate
+`zh-CN` catalog. Keep identifiers, prompts and user content in their original
+language. Substantial UI redesign follows Rho's design review. Verify actual
+behavior and representative widths once a UI exists.
 
 Inspect the final diff and commit coherent authorized changes in this repository.
 Before publishing, inspect the remote, branch and authenticated account. Carry

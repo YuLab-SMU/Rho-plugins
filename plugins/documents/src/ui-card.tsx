@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Documents' bodies inside the application's item frame: a reference, a card, a
 // summary and one change compared. The full form is the editor. Every form reads
 // the same shared buffer, so what a card shows is the text the editor holds; no
@@ -28,11 +29,11 @@ export interface DocumentCardProps {
 // Forms this entry draws below its editor. Compare is reached by naming a change,
 // not by zooming, so stepping up from the card arrives at the summary.
 export const documentForms = {
-  inline: { scale: 0, label: 'Reference' },
-  card: { scale: 1, label: 'Card', params: { show: [...documentShows] } },
-  summary: { scale: 2, label: 'Summary' },
-  compare: { scale: 2, label: 'Compare', zoom: false as const },
-  full: { scale: 3, label: 'Editor' },
+  inline: { scale: 0, get label() { return uiText("Reference"); } },
+  card: { scale: 1, get label() { return uiText("Card"); }, params: { show: [...documentShows] } },
+  summary: { scale: 2, get label() { return uiText("Summary"); } },
+  compare: { scale: 2, get label() { return uiText("Compare"); }, zoom: false as const },
+  full: { scale: 3, get label() { return uiText("Editor"); } },
 };
 
 const styles = `
@@ -105,7 +106,7 @@ export function useDocumentBuffer({ client, projectId, documentId, principalId, 
   useEffect(() => {
     if (!held || held.sync.confirmed) return;
     setFailure('');
-    held.sync.load().catch(error => setFailure(error?.message ?? 'This document could not be read.'));
+    held.sync.load().catch(error => setFailure(error?.message ?? uiText("This document could not be read.")));
   }, [held, attempt]);
   useEffect(() => { if (held && documentVersion !== undefined) void held.sync.observe(documentVersion).catch(() => undefined); }, [held, documentVersion]);
   return { sync: held?.sync, buffer: held?.sync.confirmed ?? null, failure, retry: () => setAttempt(n => n + 1) };
@@ -131,13 +132,13 @@ function Text({ content, span, agent, anchor }: { content: string; span: Span; a
 function Cites({ params, Reference }: { params: Record<string, unknown>; Reference?: DocumentCardProps['Reference'] }) {
   const cites = Array.isArray(params.cites) ? params.cites.filter((c): c is string => typeof c === 'string').slice(0, 4) : [];
   if (!cites.length || !Reference) return null;
-  return <div className="rho-dc-cites"><span>Cites</span>{cites.map(id => <Reference key={id} itemId={id} />)}</div>;
+  return <div className="rho-dc-cites"><span>{uiText("Cites")}</span>{cites.map(id => <Reference key={id} itemId={id} />)}</div>;
 }
 
 function Shows({ show, params, onParams }: { show: string; params: Record<string, unknown>; onParams?: DocumentCardProps['onParams'] }) {
   if (!onParams) return null;
   const options = documentShows.filter(s => s !== 'change' || typeof params.group === 'string');
-  return <span className="rho-dc-shows" role="group" aria-label="Show in this card">
+  return <span className="rho-dc-shows" role="group" aria-label={uiText("Show in this card")}>
     {options.map(s => <button key={s} aria-pressed={s === show} onClick={() => s !== show && onParams({ ...params, show: s })}>{s[0]!.toUpperCase() + s.slice(1)}</button>)}
   </span>;
 }
@@ -153,14 +154,14 @@ function Passage({ buffer, params, me, props }: { buffer: Buffer; params: Record
   const anchor = placed && placed.status !== 'unknown' ? placed : undefined;
   return <div className="rho-dc">
     <div className="rho-dc-crumb">
-      <span className="rho-dc-fill">{placed?.status === 'rewritten' ? <>Rewritten by {authorLabel(placed.by!, me)} since it was marked</>
-        : <>{fileName(buffer.path)} · {sectionName(place.section)}{shown.length ? ` · ¶${place.paragraph + 1}` : ''}{placed?.status === 'edited' ? ` · changed since by ${authorLabel(placed.by!, me)}` : ''}</>}</span>
-      {placed?.status === 'rewritten' && placed.before !== undefined && <button className="rho-dc-link" aria-expanded={before} onClick={() => setBefore(v => !v)}>{before ? 'Hide before' : 'Show before'}</button>}
+      <span className="rho-dc-fill">{placed?.status === 'rewritten' ? <>{uiText("Rewritten by")} {authorLabel(placed.by!, me)} {uiText("since it was marked")}</>
+        : <>{fileName(buffer.path)} · {sectionName(place.section)}{shown.length ? ` · ¶${place.paragraph + 1}` : ''}{placed?.status === 'edited' ? (" " + uiText("· changed since by {0}", authorLabel(placed.by!, me))) : ''}</>}</span>
+      {placed?.status === 'rewritten' && placed.before !== undefined && <button className="rho-dc-link" aria-expanded={before} onClick={() => setBefore(v => !v)}>{before ? uiText("Hide before") : uiText("Show before")}</button>}
       <Shows show="passage" params={params} onParams={props.onParams} />
     </div>
-    {lost && <p className="rho-dc-note">The marked place is no longer known: the edits since it was marked are not all kept.</p>}
+    {lost && <p className="rho-dc-note">{uiText("The marked place is no longer known: the edits since it was marked are not all kept.")}</p>}
     {before && placed?.before !== undefined && <p className="rho-dc-text"><del>{placed.before}</del></p>}
-    {!lost && !shown.length && <p className="rho-dc-note">This section has no text yet.</p>}
+    {!lost && !shown.length && <p className="rho-dc-note">{uiText("This section has no text yet.")}</p>}
     {shown.map(p => <Text key={p.from} content={buffer.content} span={p} agent={agent} anchor={anchor} />)}
     <Cites params={params} Reference={props.Reference} />
   </div>;
@@ -186,15 +187,15 @@ function Change({ sync, buffer, params, me, props }: { sync: DocumentSync; buffe
   const context = spans.length ? { from: Math.min(...spans.map(s => s.from)), to: Math.max(...spans.map(s => s.to)), version: buffer.version } : null;
   return <div className="rho-dc">
     <div className="rho-dc-crumb">
-      <span className="rho-dc-fill">{group ? <><span className={'rho-dc-who' + (isAgent(group.author) ? ' rho-dc-agent' : '')}>{authorLabel(group.author, me)}</span>{section ? ' · ' + sectionName(section) : ''} · {describe(group)} · {time(group.at)}</> : 'This change is no longer in the kept history.'}</span>
+      <span className="rho-dc-fill">{group ? <><span className={'rho-dc-who' + (isAgent(group.author) ? ' rho-dc-agent' : '')}>{authorLabel(group.author, me)}</span>{section ? ' · ' + sectionName(section) : ''} · {describe(group)} · {time(group.at)}</> : uiText("This change is no longer in the kept history.")}</span>
       <Shows show="change" params={params} onParams={props.onParams} />
     </div>
-    {group && (shown === 'unavailable' ? <p className="rho-dc-note">The text before this change is no longer kept.</p>
-      : shown ? <p className="rho-dc-text">{shown.lead}<del>{shown.removed}</del><ins>{shown.inserted}</ins>{shown.trail}</p> : <p className="rho-dc-note">Reading the change…</p>)}
+    {group && (shown === 'unavailable' ? <p className="rho-dc-note">{uiText("The text before this change is no longer kept.")}</p>
+      : shown ? <p className="rho-dc-text">{shown.lead}<del>{shown.removed}</del><ins>{shown.inserted}</ins>{shown.trail}</p> : <p className="rho-dc-note">{uiText("Reading the change…")}</p>)}
     {group && <div className="rho-dc-actions">
-      {context && props.onParams && <button className="rho-dc-link" onClick={() => props.onParams!({ ...params, show: 'passage', anchor: context })}>Show context</button>}
-      {isAgent(group.author) && group.active && props.editable && <button className="rho-dc-link" onClick={() => void sync.revert(group)}>Revert this</button>}
-      {group.author === me && group.kind === 'edit' && <span className="rho-dc-note">Your edit: ⌘Z in the editor undoes it.</span>}
+      {context && props.onParams && <button className="rho-dc-link" onClick={() => props.onParams!({ ...params, show: 'passage', anchor: context })}>{uiText("Show context")}</button>}
+      {isAgent(group.author) && group.active && props.editable && <button className="rho-dc-link" onClick={() => void sync.revert(group)}>{uiText("Revert this")}</button>}
+      {group.author === me && group.kind === 'edit' && <span className="rho-dc-note">{uiText("Your edit: ⌘Z in the editor undoes it.")}</span>}
     </div>}
   </div>;
 }
@@ -204,7 +205,7 @@ function OutlineList({ buffer, current, me, cap }: { buffer: Buffer; current?: n
   const start = current === undefined ? 0 : Math.max(0, Math.min(current - Math.floor(cap / 2), rows.length - cap));
   return <ol className="rho-dc-outline">{rows.slice(start, start + cap).map(({ section, agent, mine }, i) => <li key={section.from} className={start + i === current ? 'rho-dc-current' : undefined} aria-current={start + i === current || undefined}>
     <span className="rho-dc-n">{start + i + 1}</span><span className="rho-dc-t">{sectionName(section)}</span>
-    <span className="rho-dc-m">{agent > 0 && <span className="rho-dc-agent">Claude Code {agent}</span>}{mine > 0 && <span>You {mine}</span>}</span>
+    <span className="rho-dc-m">{agent > 0 && <span className="rho-dc-agent">Claude Code {agent}</span>}{mine > 0 && <span>{uiText("You")} {mine}</span>}</span>
   </li>)}</ol>;
 }
 
@@ -213,7 +214,7 @@ function Outline({ buffer, params, me, props }: { buffer: Buffer; params: Record
   const pointed = readCurrent(params, list, at), cap = limit(params, 'sections', documentCardLimits.outlineSections, documentCardLimits.maxOutlineSections);
   useHidden(hiddenNote('card', 'outline', { sections: list.length, shownSections: Math.min(cap, list.length) }), props.reportHidden);
   return <div className="rho-dc">
-    <div className="rho-dc-crumb"><span className="rho-dc-fill">{fileName(buffer.path)} · {count(list.length, 'section')}</span><Shows show="outline" params={params} onParams={props.onParams} /></div>
+    <div className="rho-dc-crumb"><span className="rho-dc-fill">{fileName(buffer.path)} · {count(list.length, uiText("section"))}</span><Shows show="outline" params={params} onParams={props.onParams} /></div>
     <OutlineList buffer={buffer} current={pointed} me={me} cap={cap} />
   </div>;
 }
@@ -228,11 +229,11 @@ function ChangeRow({ sync, group, me, editable }: { sync: DocumentSync; group: G
     <span className={'rho-dc-who' + (isAgent(group.author) ? ' rho-dc-agent' : '')}>{authorLabel(group.author, me)}</span>
     <span className="rho-dc-what">{describe(group)} · {time(group.at)}</span>
     <span className="rho-dc-acts">
-      <button className="rho-dc-link" aria-expanded={open} onClick={() => setOpen(v => !v)}>{open ? 'Hide before' : 'Show before'}</button>
-      {isAgent(group.author) && group.active && editable && <button className="rho-dc-link" onClick={() => void sync.revert(group)}>Revert</button>}
-      {group.author === me && <span className="rho-dc-note">⌘Z undoes yours</span>}
+      <button className="rho-dc-link" aria-expanded={open} onClick={() => setOpen(v => !v)}>{open ? uiText("Hide before") : uiText("Show before")}</button>
+      {isAgent(group.author) && group.active && editable && <button className="rho-dc-link" onClick={() => void sync.revert(group)}>{uiText("Revert")}</button>}
+      {group.author === me && <span className="rho-dc-note">{uiText("⌘Z undoes yours")}</span>}
     </span>
-    {open && (shown === 'unavailable' ? <span className="rho-dc-note">The text before this change is no longer kept.</span> : shown && <pre>{shown.lead}<del>{shown.removed}</del><ins>{shown.inserted}</ins>{shown.trail}</pre>)}
+    {open && (shown === 'unavailable' ? <span className="rho-dc-note">{uiText("The text before this change is no longer kept.")}</span> : shown && <pre>{shown.lead}<del>{shown.removed}</del><ins>{shown.inserted}</ins>{shown.trail}</pre>)}
   </li>;
 }
 
@@ -249,26 +250,26 @@ function Summary({ sync, buffer, params, me, props }: { sync: DocumentSync; buff
     <div className="rho-dc-summary">
       <OutlineList buffer={buffer} current={current} me={me} cap={documentCardLimits.maxOutlineSections} />
       <div className="rho-dc-section">
-        {!shown.length && <p className="rho-dc-note">This section has no text yet.</p>}
+        {!shown.length && <p className="rho-dc-note">{uiText("This section has no text yet.")}</p>}
         {shown.map(p => <Text key={p.from} content={buffer.content} span={p} agent={agent} anchor={placed && placed.status !== 'unknown' ? placed : undefined} />)}
         <Cites params={params} Reference={props.Reference} />
       </div>
     </div>
-    {recent.length > 0 && <ul className="rho-dc-changes" aria-label="Recent changes">{recent.map(g => <ChangeRow key={g.changeIds[0]} sync={sync} group={g} me={me} editable={props.editable} />)}</ul>}
+    {recent.length > 0 && <ul className="rho-dc-changes" aria-label={uiText("Recent changes")}>{recent.map(g => <ChangeRow key={g.changeIds[0]} sync={sync} group={g} me={me} editable={props.editable} />)}</ul>}
   </div>;
 }
 
 function Compare({ sync, buffer, params, me, props }: { sync: DocumentSync; buffer: Buffer; params: Record<string, unknown>; me?: string; props: DocumentCardProps }) {
   const group = findGroup(buffer, params.group), shown = useExcerpt(sync, group);
   useHidden(group ? hiddenNote('compare', '', { sections: 0 }) : '', props.reportHidden);
-  if (!group) return <div className="rho-dc"><p className="rho-dc-note">{typeof params.group === 'string' ? 'This change is no longer in the kept history.' : 'No change was named to compare.'}</p></div>;
+  if (!group) return <div className="rho-dc"><p className="rho-dc-note">{typeof params.group === 'string' ? uiText("This change is no longer in the kept history.") : uiText("No change was named to compare.")}</p></div>;
   return <div className="rho-dc">
-    <div className="rho-dc-crumb"><span className="rho-dc-fill"><span className={'rho-dc-who' + (isAgent(group.author) ? ' rho-dc-agent' : '')}>{authorLabel(group.author, me)}</span> · {describe(group)} · {time(group.at)}</span><span>View only</span></div>
-    {shown === 'unavailable' ? <p className="rho-dc-note">The text before this change is no longer kept.</p> : shown ? <div className="rho-dc-pair">
-      <span>Before</span><p>{shown.lead}<del>{shown.removed}</del>{shown.trail}</p>
-      <span>After</span><p>{shown.lead}<ins>{shown.inserted}</ins>{shown.trail}</p>
-    </div> : <p className="rho-dc-note">Reading the change…</p>}
-    {isAgent(group.author) && group.active && props.editable && <div className="rho-dc-actions"><button className="rho-dc-link" onClick={() => void sync.revert(group)}>Revert this</button></div>}
+    <div className="rho-dc-crumb"><span className="rho-dc-fill"><span className={'rho-dc-who' + (isAgent(group.author) ? ' rho-dc-agent' : '')}>{authorLabel(group.author, me)}</span> · {describe(group)} · {time(group.at)}</span><span>{uiText("View only")}</span></div>
+    {shown === 'unavailable' ? <p className="rho-dc-note">{uiText("The text before this change is no longer kept.")}</p> : shown ? <div className="rho-dc-pair">
+      <span>{uiText("Before")}</span><p>{shown.lead}<del>{shown.removed}</del>{shown.trail}</p>
+      <span>{uiText("After")}</span><p>{shown.lead}<ins>{shown.inserted}</ins>{shown.trail}</p>
+    </div> : <p className="rho-dc-note">{uiText("Reading the change…")}</p>}
+    {isAgent(group.author) && group.active && props.editable && <div className="rho-dc-actions"><button className="rho-dc-link" onClick={() => void sync.revert(group)}>{uiText("Revert this")}</button></div>}
   </div>;
 }
 
@@ -283,17 +284,17 @@ function Inline({ buffer, params, me }: { buffer: Buffer; params: Record<string,
   const marks = marksBySection(buffer, me).filter(m => !section || m.section === section);
   const agent = marks.reduce((n, m) => n + m.agent, 0), mine = marks.reduce((n, m) => n + m.mine, 0);
   return <span className="rho-dc-inline"><span>{section ? sectionName(section) : fileName(buffer.path)}</span>
-    {agent > 0 && <span className="rho-dc-agent">Claude Code {agent}</span>}{mine > 0 && <span className="rho-dc-q">You {mine}</span>}{!agent && !mine && <span className="rho-dc-q">no marked changes</span>}</span>;
+    {agent > 0 && <span className="rho-dc-agent">Claude Code {agent}</span>}{mine > 0 && <span className="rho-dc-q">{uiText("You")} {mine}</span>}{!agent && !mine && <span className="rho-dc-q">{uiText("no marked changes")}</span>}</span>;
 }
 
 export function DocumentCardBody(props: DocumentCardProps) {
   injectStyles();
   const { sync, buffer, failure, retry } = useDocumentBuffer(props);
   const me = sync?.me ?? props.principalId, params = props.params;
-  if (!props.documentId) return props.form === 'inline' ? <span>No document</span> : <p className="rho-dc-note">This item has no document.</p>;
+  if (!props.documentId) return props.form === 'inline' ? <span>{uiText("No document")}</span> : <p className="rho-dc-note">{uiText("This item has no document.")}</p>;
   if (!buffer || !sync) {
-    if (props.form === 'inline') return <span>{failure ? 'Unreadable' : 'Reading…'}</span>;
-    return <div className="rho-dc">{failure ? <><p className="rho-dc-note" role="alert">{failure}</p><div className="rho-dc-actions"><button className="rho-dc-link" onClick={retry}>Try again</button></div></> : <p className="rho-dc-note">Reading the document…</p>}</div>;
+    if (props.form === 'inline') return <span>{failure ? uiText("Unreadable") : uiText("Reading…")}</span>;
+    return <div className="rho-dc">{failure ? <><p className="rho-dc-note" role="alert">{failure}</p><div className="rho-dc-actions"><button className="rho-dc-link" onClick={retry}>{uiText("Try again")}</button></div></> : <p className="rho-dc-note">{uiText("Reading the document…")}</p>}</div>;
   }
   if (props.form === 'inline') return <Inline buffer={buffer} params={params} me={me} />;
   if (props.form === 'summary') return <Summary sync={sync} buffer={buffer} params={params} me={me} props={props} />;
