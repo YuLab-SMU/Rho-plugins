@@ -1,5 +1,9 @@
 // Exact source labels only. Positional values stay in their original language.
 export const zhCN = {
+  "equals": "等于",
+  "contains": "包含",
+  "waiting": "等待中",
+  "interrupted": "已中断",
   "shape": "个形状",
   "line": "条线",
   "box": "个箱体",

@@ -77,7 +77,7 @@ export function subsetSize(subset: Subset | null, page: Pick<Page, 'total' | 'fi
   return subset && 'keys' in subset ? subset.keys.length : subset?.filter ? page.filtered : page.total;
 }
 
-const opText = { eq: 'is', lt: '<', gt: '>', get isNull() { return uiText("is empty"); } } as const;
+const opText = { get eq() { return uiLocale() === 'zh-CN' ? uiText("equals") : 'is'; }, lt: '<', gt: '>', get isNull() { return uiText("is empty"); } } as const;
 export function describeFilter(filter: Filter) {
   return filter.op === 'isNull' ? uiText("{0} is empty", filter.column) : `${filter.column} ${opText[filter.op]} ${formatValue(filter.value ?? null)}`;
 }

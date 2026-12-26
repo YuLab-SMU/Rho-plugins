@@ -14,7 +14,7 @@ export const notebookWorkLimits = { cells: 3, sessions: 4 };
 type Read = KernelOutputs['kernel.read'];
 type Cell = Read['cells'][number];
 const browser = 'browser:local';
-const stateWords: Partial<Record<Cell['state'], string>> = { queued: 'waiting', running: 'running', get error() { return uiText("ended with an error"); }, interrupted: 'interrupted', get 'not-run'() { return uiText("not run"); }, get unknown() { return uiText("outcome unknown"); } };
+const stateWords: Partial<Record<Cell['state'], string>> = { get queued() { return uiText("waiting"); }, get running() { return uiText("running"); }, get error() { return uiText("ended with an error"); }, get interrupted() { return uiText("interrupted"); }, get 'not-run'() { return uiText("not run"); }, get unknown() { return uiText("outcome unknown"); } };
 
 export interface NotebookWork { read: Read | null; problem: string; cells: number }
 export function useNotebookWork(client: UiClient, projectId: string, cursor: number, enabled: boolean): NotebookWork {
