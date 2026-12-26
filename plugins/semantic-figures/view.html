@@ -128,6 +128,82 @@ h1{font-size:19px}
 <section id="work" hidden><h2 id="figure-title"></h2><p id="source-state"></p><div class="workspace"><div id="plots" class="plots"></div><aside class="inspector"><div class="tag" id="selection-kind">Selection</div><h2 id="selection-title">Choose a node or a term</h2><p id="selection-help"></p><dl id="facts" class="facts"></dl><ul id="members" class="members"></ul><button id="clear">Clear selection</button><div class="options"><label for="entity-picker">Select by name</label><select id="entity-picker"><option value="">Choose an object</option></select></div><div id="context-actions"><button id="context-button">Show Agent context</button></div><pre class="context" id="context" hidden></pre></aside></div><div id="notes" class="notes"></div></section>
 <script>
 const $=id=>document.getElementById(id);let current=null,layout=rho.viewMode==='circular'?'circular':'rectangular',saving=false,loadSequence=0;
+const messages = {
+  'Semantic figures': '语义图形',
+  'Choose a figure, then select a node or a term to see its members.': '先选择图形，再选择节点或条目以查看成员。',
+  Refresh: '刷新', 'Capture an R object': '采集 R 对象', 'Figure adapter': '图形适配器',
+  'ggtree · tree layouts': 'ggtree · 树布局', 'enrichplot · linked enrichment': 'enrichplot · 富集图联动',
+  'Project RDS file': '项目中的 RDS 文件', 'Terms shown': '显示条目数', 'Capture figure': '采集图形',
+  'Paste the project path from Files. Capture runs in your local R session. The captured source and native figures are retained together.':
+    '从“文件”粘贴项目路径。采集会在本机 R 会话中运行，并一并保留源快照和原生图形。',
+  'Captured figure': '已采集的图形', 'Tree layout': '树布局', 'Choose a captured figure': '选择已采集的图形',
+  'Capture a tree or enrichment result to explore its objects.': '采集一棵树或一份富集结果，即可探索其中的对象。',
+  Selection: '当前选择', 'Choose a node or a term': '选择节点或条目', 'Clear selection': '清除选择',
+  'Select by name': '按名称选择', 'Choose an object': '选择对象', 'Show Agent context': '显示 Agent 上下文',
+  'Hide Agent context': '隐藏 Agent 上下文', ' · incomplete': ' · 不完整',
+  'The operation has not completed. Observe its original invocation.': '操作尚未完成。请查看原始调用的状态。',
+  'Reading captured figure…': '正在读取已采集的图形…', 'Captured from {0}': '采集自 {0}',
+  'Source {0} since capture. These plots and selections retain the captured version.': '源文件在采集后{0}。图形和选择仍对应采集时的版本。',
+  changed: '已更改', unavailable: '不可用', 'Captured SVG is malformed.': '采集的 SVG 格式错误。',
+  'A plotted mark has no captured entity.': '图中的标记没有对应的已采集对象。',
+  Circular: '环形', Rectangular: '矩形', 'Enriched terms': '富集条目', 'Terms and their genes': '条目及关联基因',
+  tip: '叶节点', clade: '分支', gene: '基因', term: '条目', 'Selected tip': '已选择叶节点',
+  'Members of this captured clade': '已采集分支的成员', 'Genes contributing to this result': '参与此结果的基因',
+  'Displayed terms containing this gene': '包含该基因的已显示条目',
+  'Click a plotted point, tip label, or choose an object by name.': '点击图中的点、叶节点标签，或按名称选择对象。',
+  Tips: '叶节点数', 'Term ID': '条目 ID', 'Adjusted p': '校正后 p 值', 'Gene ratio': '基因比例', Genes: '基因数',
+  'Saving selection…': '正在保存选择…', 'Clearing selection…': '正在清除选择…',
+  'Selection saved ({0}) · available to your Agent': '已保存选择（{0}），Agent 可以读取',
+  'Selection cleared · no object shared with your Agent': '已清除选择，当前没有与 Agent 共享的对象',
+  'Capturing…': '正在采集…', 'Submitting capture to R…': '正在向 R 提交采集请求…', 'Rendering in R…': '正在用 R 渲染…',
+  error: '出错', unknown: '结果未知', interrupted: '已中断', 'Capture {0}: ': '采集{0}，',
+  'Still observing cell {0}. Check Notebook; this capture was not resubmitted.': '仍在观察单元格 {0}。请查看笔记本，本次采集没有重复提交。',
+};
+function t(source,...values) {
+  const label = rho.language === 'zh-CN' && Object.hasOwn(messages,source) ? messages[source] : source;
+  return label.replace(/\{(\d+)\}/g,(_,i)=>String(values[i]));
+}
+// Bind the fixed controls before reading any project data. Switching language
+// only updates labels. Leave the SVG, selected keys, inputs and calls in place.
+const fixed = [...document.querySelectorAll('title,h1,header p,#refresh,summary,label,#adapter option,.prepare .notes,#empty,#clear')]
+  .map(el=>[el.firstChild,el.firstChild.textContent]);
+let statusMessage = '', statusArgs = [];
+function sourceLabel(value) {
+  return value.sourceState === 'unchanged' ? t('Captured from {0}',value.figure.source.path)
+    : t('Source {0} since capture. These plots and selections retain the captured version.',t(value.sourceState));
+}
+function refreshLabels() {
+  document.documentElement.lang = rho.language === 'zh-CN' ? 'zh-CN' : 'en';
+  for (const [node,source] of fixed) node.textContent = t(source);
+  $('status').textContent=t(statusMessage,...statusArgs);
+  $('capture').textContent=t($('capture').disabled?'Capturing…':'Capture figure');
+  $('context-button').textContent=t($('context').hidden?'Show Agent context':'Hide Agent context');
+  $('figure-picker').setAttribute('aria-label',t('Captured figure'));
+  $('layout').setAttribute('aria-label',t('Tree layout'));
+  $('figure-picker').options[0].textContent=t('Choose a captured figure');
+  for (const option of $('figure-picker').options) {
+    if (option.disabled) option.textContent = option.dataset.name + t(' · incomplete');
+  }
+  $('entity-picker').options[0].textContent=t('Choose an object');
+  if (!current) {
+    $('selection-kind').textContent=t('Selection');
+    $('selection-title').textContent=t('Choose a node or a term');
+    return;
+  }
+  $('source-state').textContent=sourceLabel(current);
+  for (const plot of current.figure.plots) {
+    const button=[...$('layout').children].find(el=>el.dataset.layout===plot.id);
+    const article=[...$('plots').children].find(el=>el.dataset.plot===plot.id);
+    if(button)button.textContent=t(plot.title);
+    if(article) {
+      article.querySelector('h3').textContent=t(plot.title);
+      article.querySelector('svg').setAttribute('aria-label',t(plot.title));
+    }
+  }
+  paint();
+}
+window.addEventListener('rho-language-change',refreshLabels);
+refreshLabels();
 function applyHostTheme(theme){if(theme==='dark'||theme==='light')document.documentElement.dataset.rhoTheme=theme}
 if(window.rho?.theme)applyHostTheme(window.rho.theme);
 window.addEventListener('rho-theme-change',e=>applyHostTheme(e.detail));
@@ -139,14 +215,14 @@ function entityOptionLabel(e){
   }
   return e.label;
 }
-function setStatus(msg,muted=false){const el=$('status');el.textContent=msg;el.classList.toggle('muted',!!muted)}
+function setStatus(msg,muted=false,...args){statusMessage=msg;statusArgs=args;const el=$('status');el.textContent=t(msg,...args);el.classList.toggle('muted',!!muted)}
 $('adapter').addEventListener('change',()=>{$('terms').hidden=$('adapter').value!=='enrichplot'});
-const call=async(op,input={})=>{const r=await rho.call(op,input);if(r.state!=='completed')throw new Error(r.error||'The operation has not completed. Observe its original invocation.');return r.value};
+const call=async(op,input={})=>{const r=await rho.call(op,input);if(r.state!=='completed')throw new Error(r.error||t('The operation has not completed. Observe its original invocation.'));return r.value};
 const report=e=>{$('error').textContent=e.message||String(e);setStatus('')};
 const text=(tag,value)=>{const e=document.createElement(tag);e.textContent=value;return e};
-async function refresh(preferred){$('error').textContent='';const data=await call('list');$('figure-picker').replaceChildren(new Option('Choose a captured figure',''));for(const f of data.figures){const o=new Option(f.title+(f.unavailable?' · incomplete':''),f.id);o.disabled=!!f.unavailable;$('figure-picker').add(o)}const id=preferred||current?.id||data.figures.find(f=>!f.unavailable)?.id;if(id){$('figure-picker').value=id;await load(id)}else{$('prepare').open=true}}
-async function load(id){const sequence=++loadSequence;setStatus('Reading captured figure…',true);const value=await call('read',{id});if(sequence!==loadSequence)return;current=value;$('work').hidden=false;$('empty').hidden=true;setStatus('');$('context').hidden=true;$('context-button').textContent='Show Agent context';$('figure-title').textContent=value.figure.title;$('figure-title').hidden=$('figure-picker').selectedOptions[0]?.textContent===value.figure.title;$('source-state').textContent=value.sourceState==='unchanged'?'Captured from '+value.figure.source.path:'Source '+value.sourceState+' since capture. These plots and selections retain the captured version.';$('source-state').className=value.sourceState==='unchanged'?'':'notice';$('layout').replaceChildren();if(value.figure.adapter==='ggtree'){for(const p of value.figure.plots){const button=text('button',p.title);button.dataset.layout=p.id;button.onclick=()=>{layout=p.id;rho.rememberMode?.(layout);draw()};$('layout').append(button)}}$('entity-picker').replaceChildren(new Option('Choose an object',''));for(const e of value.figure.entities)$('entity-picker').add(new Option(entityOptionLabel(e),e.key));$('notes').replaceChildren(...value.figure.notes.map(n=>text('p',n)));draw()}
-function svgFor(plot){const doc=new DOMParser().parseFromString(plot.svg,'image/svg+xml');if(doc.querySelector('parsererror'))throw new Error('Captured SVG is malformed.');const allowed=new Set(['svg','g','defs','clipPath','rect','circle','ellipse','line','polyline','polygon','path','text','tspan','title','desc','style']);for(const e of [...doc.querySelectorAll('*')]){if(!allowed.has(e.localName)||(e.localName==='style'&&/@|url\(/i.test(e.textContent))){e.remove();continue}for(const a of [...e.attributes])if(/^on/i.test(a.name)||/href$/i.test(a.name)||(/url\(/i.test(a.value)&&!/url\(#[\w.-]+\)/.test(a.value)))e.removeAttribute(a.name)}const svg=document.importNode(doc.documentElement,true);svg.setAttribute('aria-label',plot.title);const entities=new Map(current.figure.entities.map(e=>[e.key,e]));const byTipLabel=new Map(current.figure.entities.filter(e=>e.kind==='tip').map(e=>[e.label.trim(),e]));for(const mark of [...svg.querySelectorAll('[data-rho-key]')]){const e=entities.get(mark.dataset.rhoKey);if(!e)throw new Error('A plotted mark has no captured entity.');const label=entityOptionLabel(e);mark.setAttribute('aria-label',label);const title=document.createElementNS('http://www.w3.org/2000/svg','title');title.textContent=label;mark.append(title);mark.addEventListener('click',()=>choose(e.key));mark.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();choose(e.key)}});if(mark.localName==='circle'&&mark.parentNode){const hit=document.createElementNS('http://www.w3.org/2000/svg','circle');hit.setAttribute('cx',mark.getAttribute('cx')||'0');hit.setAttribute('cy',mark.getAttribute('cy')||'0');hit.setAttribute('r','10');hit.setAttribute('fill','transparent');hit.setAttribute('class','rho-hit');const ht=document.createElementNS('http://www.w3.org/2000/svg','title');ht.textContent=label;hit.append(ht);hit.addEventListener('click',()=>choose(e.key));mark.parentNode.insertBefore(hit,mark)}}for(const lbl of svg.querySelectorAll('text')){const txt=(lbl.textContent||'').trim();const tip=byTipLabel.get(txt);if(tip){lbl.classList.add('rho-tip-text');lbl.setAttribute('role','button');lbl.setAttribute('aria-label','Select '+tip.label);lbl.addEventListener('click',()=>choose(tip.key))}}return svg}
+async function refresh(preferred){$('error').textContent='';const data=await call('list');$('figure-picker').replaceChildren(new Option(t('Choose a captured figure'),''));for(const f of data.figures){const o=new Option(f.title+(f.unavailable?t(' · incomplete'):''),f.id);o.disabled=!!f.unavailable;if(o.disabled)o.dataset.name=f.title;$('figure-picker').add(o)}const id=preferred||current?.id||data.figures.find(f=>!f.unavailable)?.id;if(id){$('figure-picker').value=id;await load(id)}else{$('prepare').open=true}}
+async function load(id){const sequence=++loadSequence;setStatus('Reading captured figure…',true);const value=await call('read',{id});if(sequence!==loadSequence)return;current=value;$('work').hidden=false;$('empty').hidden=true;setStatus('');$('context').hidden=true;$('context-button').textContent=t('Show Agent context');$('figure-title').textContent=value.figure.title;$('figure-title').hidden=$('figure-picker').selectedOptions[0]?.textContent===value.figure.title;$('source-state').textContent=sourceLabel(value);$('source-state').className=value.sourceState==='unchanged'?'':'notice';$('layout').replaceChildren();if(value.figure.adapter==='ggtree'){for(const p of value.figure.plots){const button=text('button',t(p.title));button.dataset.layout=p.id;button.onclick=()=>{layout=p.id;rho.rememberMode?.(layout);draw()};$('layout').append(button)}}$('entity-picker').replaceChildren(new Option(t('Choose an object'),''));for(const e of value.figure.entities)$('entity-picker').add(new Option(entityOptionLabel(e),e.key));$('notes').replaceChildren(...value.figure.notes.map(n=>text('p',n)));draw()}
+function svgFor(plot){const doc=new DOMParser().parseFromString(plot.svg,'image/svg+xml');if(doc.querySelector('parsererror'))throw new Error(t('Captured SVG is malformed.'));const allowed=new Set(['svg','g','defs','clipPath','rect','circle','ellipse','line','polyline','polygon','path','text','tspan','title','desc','style']);for(const e of [...doc.querySelectorAll('*')]){if(!allowed.has(e.localName)||(e.localName==='style'&&/@|url\(/i.test(e.textContent))){e.remove();continue}for(const a of [...e.attributes])if(/^on/i.test(a.name)||/href$/i.test(a.name)||(/url\(/i.test(a.value)&&!/url\(#[\w.-]+\)/.test(a.value)))e.removeAttribute(a.name)}const svg=document.importNode(doc.documentElement,true);svg.setAttribute('aria-label',t(plot.title));const entities=new Map(current.figure.entities.map(e=>[e.key,e]));const byTipLabel=new Map(current.figure.entities.filter(e=>e.kind==='tip').map(e=>[e.label.trim(),e]));for(const mark of [...svg.querySelectorAll('[data-rho-key]')]){const e=entities.get(mark.dataset.rhoKey);if(!e)throw new Error(t('A plotted mark has no captured entity.'));const label=entityOptionLabel(e);mark.setAttribute('aria-label',label);const title=document.createElementNS('http://www.w3.org/2000/svg','title');title.textContent=label;mark.append(title);mark.addEventListener('click',()=>choose(e.key));mark.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();choose(e.key)}});if(mark.localName==='circle'&&mark.parentNode){const hit=document.createElementNS('http://www.w3.org/2000/svg','circle');hit.setAttribute('cx',mark.getAttribute('cx')||'0');hit.setAttribute('cy',mark.getAttribute('cy')||'0');hit.setAttribute('r','10');hit.setAttribute('fill','transparent');hit.setAttribute('class','rho-hit');const ht=document.createElementNS('http://www.w3.org/2000/svg','title');ht.textContent=label;hit.append(ht);hit.addEventListener('click',()=>choose(e.key));mark.parentNode.insertBefore(hit,mark)}}for(const lbl of svg.querySelectorAll('text')){const txt=(lbl.textContent||'').trim();const tip=byTipLabel.get(txt);if(tip){lbl.classList.add('rho-tip-text');lbl.setAttribute('role','button');lbl.setAttribute('aria-label','Select '+tip.label);lbl.addEventListener('click',()=>choose(tip.key))}}return svg}
 function tightenCircularViewBox(svg){
   try{
     const rootCtm=svg.getCTM();
@@ -184,8 +260,8 @@ function tightenCircularViewBox(svg){
     }
   }catch{}
 }
-function draw(){if(!current)return;$('plots').replaceChildren();const tree=current.figure.adapter==='ggtree';$('plots').classList.toggle('linked',!tree);for(const b of $('layout').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.layout===layout));for(const plot of current.figure.plots.filter(p=>!tree||p.id===layout)){const article=document.createElement('article');article.className='plot';article.dataset.plot=plot.id;article.append(text('h3',plot.title));const box=document.createElement('div');box.className='svg-wrap';const svg=svgFor(plot);box.append(svg);article.append(box);$('plots').append(article);if(tree&&plot.id==='circular')requestAnimationFrame(()=>tightenCircularViewBox(svg))}paint()}
-function paint(){const keys=current.selection.keys,chosen=current.figure.entities.filter(e=>keys.includes(e.key));const linked=new Set(chosen.flatMap(e=>e.related));for(const mark of $('plots').querySelectorAll('[data-rho-key]')){const key=mark.dataset.rhoKey;mark.classList.toggle('selected',keys.includes(key));mark.classList.toggle('linked',!keys.includes(key)&&linked.has(key));mark.classList.toggle('muted',keys.length>0&&!keys.includes(key)&&!linked.has(key));mark.setAttribute('aria-pressed',String(keys.includes(key)));mark.setAttribute('aria-disabled',String(saving))}const e=chosen[0];$('selection-kind').textContent=e?.kind||'Selection';$('selection-title').textContent=e?.label||'Choose a node or a term';$('selection-help').textContent=e?(e.kind==='tip'?'Selected tip':e.kind==='clade'?'Members of this captured clade':e.kind==='term'?'Genes contributing to this result':'Displayed terms containing this gene'):'Click a plotted point, tip label, or choose an object by name.';$('members').replaceChildren(...(e?.members||[]).map(m=>text('li',m)));$('facts').replaceChildren();for(const [key,value]of Object.entries(e?.attributes||{})){if(key==='nodeInSnapshot')continue;$('facts').append(text('dt',({tipCount:'Tips',ID:'Term ID',adjustedP:'Adjusted p',geneRatio:'Gene ratio',count:'Genes',termsShown:'Terms shown'})[key]||key),text('dd',typeof value==='number'&&!Number.isInteger(value)?Number(value.toPrecision(5)):value))}$('entity-picker').value=e?.key||'';$('clear').disabled=saving||!keys.length;
+function draw(){if(!current)return;$('plots').replaceChildren();const tree=current.figure.adapter==='ggtree';$('plots').classList.toggle('linked',!tree);for(const b of $('layout').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.layout===layout));for(const plot of current.figure.plots.filter(p=>!tree||p.id===layout)){const article=document.createElement('article');article.className='plot';article.dataset.plot=plot.id;article.append(text('h3',t(plot.title)));const box=document.createElement('div');box.className='svg-wrap';const svg=svgFor(plot);box.append(svg);article.append(box);$('plots').append(article);if(tree&&plot.id==='circular')requestAnimationFrame(()=>tightenCircularViewBox(svg))}paint()}
+function paint(){const keys=current.selection.keys,chosen=current.figure.entities.filter(e=>keys.includes(e.key));const linked=new Set(chosen.flatMap(e=>e.related));for(const mark of $('plots').querySelectorAll('[data-rho-key]')){const key=mark.dataset.rhoKey;mark.classList.toggle('selected',keys.includes(key));mark.classList.toggle('linked',!keys.includes(key)&&linked.has(key));mark.classList.toggle('muted',keys.length>0&&!keys.includes(key)&&!linked.has(key));mark.setAttribute('aria-pressed',String(keys.includes(key)));mark.setAttribute('aria-disabled',String(saving))}const e=chosen[0];$('selection-kind').textContent=t(e?.kind||'Selection');$('selection-title').textContent=e?.label||t('Choose a node or a term');$('selection-help').textContent=t(e?(e.kind==='tip'?'Selected tip':e.kind==='clade'?'Members of this captured clade':e.kind==='term'?'Genes contributing to this result':'Displayed terms containing this gene'):'Click a plotted point, tip label, or choose an object by name.');$('members').replaceChildren(...(e?.members||[]).map(m=>text('li',m)));$('facts').replaceChildren();for(const [key,value]of Object.entries(e?.attributes||{})){if(key==='nodeInSnapshot')continue;$('facts').append(text('dt',t(({tipCount:'Tips',ID:'Term ID',adjustedP:'Adjusted p',geneRatio:'Gene ratio',count:'Genes',termsShown:'Terms shown'})[key]||key)),text('dd',typeof value==='number'&&!Number.isInteger(value)?Number(value.toPrecision(5)):value))}$('entity-picker').value=e?.key||'';$('clear').disabled=saving||!keys.length;
   $('entity-picker').disabled=saving;
   $('context-button').disabled=saving;
   $('work').setAttribute('aria-busy',String(saving));
@@ -199,18 +275,18 @@ async function choose(key,blurPlot=false){
     const value=await call('select',{id:target.id,expectedDigest:target.digest,expectedRevision:target.selection.revision,keys:key?[key]:[]});
     target.selection=value;
     if(current!==target)return;
-    $('context').hidden=true;$('context-button').textContent='Show Agent context';paint();
+    $('context').hidden=true;$('context-button').textContent=t('Show Agent context');paint();
     if(key){
       const picked=target.figure.entities.find(e=>e.key===key);
-      setStatus('Selection saved ('+(picked?entityOptionLabel(picked):key)+') · available to your Agent',false);
+      setStatus('Selection saved ({0}) · available to your Agent',false,picked?entityOptionLabel(picked):key);
     }else{
       setStatus('Selection cleared · no object shared with your Agent',true);
     }
   }catch(e){if(current===target)report(e)}finally{saving=false;paint()}
 }
 $('clear').onclick=()=>choose(null,true);$('entity-picker').onchange=e=>choose(e.target.value||null,true);$('figure-picker').onchange=e=>{if(e.target.value)load(e.target.value).catch(report)};$('refresh').onclick=()=>refresh().catch(report);
-$('context-button').onclick=async()=>{if(!$('context').hidden){$('context').hidden=true;$('context-button').textContent='Show Agent context';return}const target=current;try{const value=await call('selection',{id:target.id,expectedDigest:target.digest});if(current!==target)return;$('context').textContent=JSON.stringify(value,null,2);$('context').hidden=false;$('context-button').textContent='Hide Agent context'}catch(e){if(current===target)report(e)}};
-$('capture-form').onsubmit=async event=>{event.preventDefault();$('error').textContent='';$('capture').disabled=true;$('capture').textContent='Capturing…';setStatus('Submitting capture to R…',true);try{const result=await call('capture',{adapter:$('adapter').value,source:$('source').value.trim(),showCategory:Number($('category-count').value)});setStatus('Rendering in R…',true);const deadline=Date.now()+120000;for(;;){const observed=await call('cell',{cellId:result.cell.cellId});const cell=observed.cells[0];if(cell.state==='done')break;if(['error','unknown','interrupted'].includes(cell.state))throw new Error('Capture '+cell.state+': '+cell.outputs.map(o=>o.text||'').join('\n')+' '+JSON.stringify(cell.error||''));if(Date.now()>deadline)throw new Error('Still observing cell '+result.cell.cellId+'. Check Notebook; this capture was not resubmitted.');await new Promise(r=>setTimeout(r,500))}$('prepare').open=false;await refresh(result.id)}catch(e){report(e)}finally{$('capture').disabled=false;$('capture').textContent='Capture figure'}};
+$('context-button').onclick=async()=>{if(!$('context').hidden){$('context').hidden=true;$('context-button').textContent=t('Show Agent context');return}const target=current;try{const value=await call('selection',{id:target.id,expectedDigest:target.digest});if(current!==target)return;$('context').textContent=JSON.stringify(value,null,2);$('context').hidden=false;$('context-button').textContent=t('Hide Agent context')}catch(e){if(current===target)report(e)}};
+$('capture-form').onsubmit=async event=>{event.preventDefault();$('error').textContent='';$('capture').disabled=true;$('capture').textContent=t('Capturing…');setStatus('Submitting capture to R…',true);try{const result=await call('capture',{adapter:$('adapter').value,source:$('source').value.trim(),showCategory:Number($('category-count').value)});setStatus('Rendering in R…',true);const deadline=Date.now()+120000;for(;;){const observed=await call('cell',{cellId:result.cell.cellId});const cell=observed.cells[0];if(cell.state==='done')break;if(['error','unknown','interrupted'].includes(cell.state))throw new Error(t('Capture {0}: ',t(cell.state))+cell.outputs.map(o=>o.text||'').join('\n')+' '+JSON.stringify(cell.error||''));if(Date.now()>deadline)throw new Error(t('Still observing cell {0}. Check Notebook; this capture was not resubmitted.',result.cell.cellId));await new Promise(r=>setTimeout(r,500))}$('prepare').open=false;await refresh(result.id)}catch(e){report(e)}finally{$('capture').disabled=false;$('capture').textContent=t('Capture figure')}};
 if(window.rho?.initialSource&&typeof window.rho.initialSource==='string'){
   $('source').value=window.rho.initialSource;
   $('prepare').open=true;

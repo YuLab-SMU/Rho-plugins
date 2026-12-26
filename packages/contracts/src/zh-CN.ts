@@ -1584,3 +1584,24 @@ export const zhCN = {
   "“Why did the last command fail?”": "“上一条命令为什么失败？”",
   "⌘Z undoes yours": "按 ⌘Z 撤销你的编辑",
 };
+
+export const extensionLabels = {
+  "yulab.semantic-figures": {
+    "Semantic figures": "语义图形",
+    "Explore native ggtree layouts and linked enrichplot dotplot/network views. Selected entities retain their source snapshot and are readable by your Agent.": "浏览 ggtree 原生布局，以及 enrichplot 联动的点图与网络图。选中的对象会保留源快照，Agent 也可以读取。",
+    "List captured figures": "列出已采集的图形",
+    "Read retained captures without starting R. Incomplete captures retain their original cell.": "读取保留的快照，不启动 R。未完成的采集会保留原单元格。",
+    "Capture native R figures": "采集 R 原生图形",
+    "Capture a project RDS with the selected adapter in the shared local R session. Returns the original cell; observe it with cell.": "在共享的本机 R 会话中，使用选定的适配器采集项目中的 RDS。返回原单元格，请通过 cell 查看。",
+    "Observe capture cell": "查看采集单元格",
+    "Read the original cell, including any package, input or rendering failure; do not silently rerun it.": "读取原单元格，包括软件包、输入或渲染错误。不会自动重试。",
+    "Read captured figure": "读取已采集的图形",
+    "Read the exact captured plots and data, current selection, and whether the source file changed.": "读取采集时的图形和数据、当前选择及源文件是否发生变化。",
+    "Read semantic selection": "读取语义选择",
+    "Read selected clades, terms or genes and their source snapshot, for Agent context.": "为 Agent 读取选中的分支、条目或基因及其源快照。",
+    "Select figure entities": "选择图中对象",
+    "Conditionally change the shared selection at an exact figure version. A stale revision is refused.": "在指定的图形版本上有条件地修改共享选择。若版本已过期，将拒绝修改。",
+    "Interactive figures": "交互式图形",
+    "Explore semantic figures": "探索语义图形"
+  }
+};

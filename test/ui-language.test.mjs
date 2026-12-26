@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { formatLabel, presentationText, setPluginMessages, uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
-import { zhCN } from '@rho-workspace/plugin-contracts/zh-CN';
+import { extensionLabels, zhCN } from '@rho-workspace/plugin-contracts/zh-CN';
 
 test('language is limited to UI labels and exact catalog entries', () => {
   assert.equal(uiText('Filter'), 'Filter');
@@ -34,4 +34,8 @@ test('owner presentations include Chinese copy without rewriting the declaration
     if (existsSync(new URL(id + '/src/presentation.ts', root))) inspect(await import(new URL(id + '/dist/presentation.js', root)));
   }
   assert.deepEqual([...missing], []);
+  const manifest = JSON.parse(readFileSync(new URL('semantic-figures/rho-plugin.json', root)));
+  const copy = [manifest, ...manifest.operations, ...manifest.skills, ...manifest.views]
+    .flatMap(entry => [entry.title, entry.description]).filter(Boolean);
+  assert.deepEqual(Object.keys(extensionLabels[manifest.id]).sort(), copy.sort());
 });
