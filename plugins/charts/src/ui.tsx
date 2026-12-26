@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 // A scatter of two declared numeric columns of one table version. Every point carries its
@@ -85,7 +86,7 @@ export function ScatterView({ view, projectId, client, selectable = true, select
   useEffect(() => {
     if (!resource) return;
     let current = true;
-    client.call('data.plot', { projectId, resource, x, y, ...(keyColumn ? { keyColumn } : {}) }).then(value => { if (current) { setPlot(value); setFailure(''); } }, (error: any) => { if (current) setFailure(error?.error?.message ?? error?.message ?? 'Points could not be read.'); });
+    client.call('data.plot', { projectId, resource, x, y, ...(keyColumn ? { keyColumn } : {}) }).then(value => { if (current) { setPlot(value); setFailure(''); } }, (error: any) => { if (current) setFailure(error?.error?.message ?? error?.message ?? uiText("Points could not be read.")); });
     return () => { current = false; };
   }, [client, projectId, resource?.id, resource?.version, x, y, keyColumn, attempt]);
   // Apply what another view of this version wrote; a write of our own is already shown.
@@ -109,7 +110,7 @@ export function ScatterView({ view, projectId, client, selectable = true, select
       const expectedVersion = known.current ?? (await client.call('interaction.selection.read', { projectId, scope })).version;
       const result = await client.call('interaction.selection.set', { projectId, scope, expectedVersion, changeId: 'chart-' + globalThis.crypto.randomUUID(), selection: entities.length ? { resource, entities } : null });
       known.current = result.version; setFailure('');
-    }).catch(() => { known.current = null; setFailure('The shared selection could not be confirmed. Your picked points are kept here.'); });
+    }).catch(() => { known.current = null; setFailure(uiText("The shared selection could not be confirmed. Your picked points are kept here.")); });
   }
   const placed = useMemo(() => {
     if (!plot) return null;
@@ -123,8 +124,8 @@ export function ScatterView({ view, projectId, client, selectable = true, select
     const sy = (v: number) => box.height - box.bottom - pad - (v - ys[0]) / (ys[1] - ys[0]) * plotH;
     return { complete, missing: plot.points.length - complete.length, sx, sy, xs, ys, pad };
   }, [plot, box.width, box.height]);
-  if (!resource) return <p style={{ padding: 14, fontSize: 12.5, color: 'var(--color-muted, #596560)' }}>This view has no table.</p>;
-  const count = !plot ? 'Reading points…' : plot.downsampled ? `${plot.points.length.toLocaleString()} of ${plot.originalPoints.toLocaleString()} points (every ${Math.ceil(plot.originalPoints / plot.points.length)}th)` : `${plot.points.length.toLocaleString()} points`;
+  if (!resource) return <p style={{ padding: 14, fontSize: 12.5, color: 'var(--color-muted, #596560)' }}>{uiText("This view has no table.")}</p>;
+  const count = !plot ? uiText("Reading points…") : plot.downsampled ? uiText("{0} of {1} points (every {2}th)", plot.points.length.toLocaleString(), plot.originalPoints.toLocaleString(), Math.ceil(plot.originalPoints / plot.points.length)) : uiText("{0} points", plot.points.length.toLocaleString());
   const any = chosen.size > 0;
   const numbered = placed && placed.complete.length > 0 && placed.complete.length <= 12;
   const visibleRows = placed?.complete.filter(p => numbered || chosen.has(p.key)).slice(0, 12) ?? [];
@@ -175,17 +176,17 @@ export function ScatterView({ view, projectId, client, selectable = true, select
   };
   const barControls = <>
     <span className="rho-chart-meta" data-toolbar-lead="">
-      <strong>{y}</strong><span>by</span><strong>{x}</strong><span>· {count}{placed?.missing ? ` · ${placed.missing} missing` : ''}</span>
-      {any && <span className="rho-chart-sel">{chosen.size} selected</span>}
+      <strong>{y}</strong><span>{uiText("by")}</span><strong>{x}</strong><span>· {count}{placed?.missing ? (" " + uiText("· {0} missing", placed.missing)) : ''}</span>
+      {any && <span className="rho-chart-sel">{chosen.size} {uiText("selected")}</span>}
     </span>
-    {any && selectable && <button className="rho-chart-btn" onClick={() => publish(new Set())}>Clear selection</button>}
+    {any && selectable && <button className="rho-chart-btn" onClick={() => publish(new Set())}>{uiText("Clear selection")}</button>}
   </>;
   const ticks = [0.25, 0.5, 0.75];
   return <div className="rho-chart">
-    {toolbar ? toolbar(barControls) : <div className="rho-chart-bar" role="toolbar" aria-label="Scatter">{barControls}</div>}
-    {failure && <div role="alert" className="rho-chart-alert"><span>{failure}</span><button className="rho-chart-btn" onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
+    {toolbar ? toolbar(barControls) : <div className="rho-chart-bar" role="toolbar" aria-label={uiText("Scatter")}>{barControls}</div>}
+    {failure && <div role="alert" className="rho-chart-alert"><span>{failure}</span><button className="rho-chart-btn" onClick={() => setAttempt(n => n + 1)}>{uiText("Try again")}</button></div>}
     {placed && <div ref={frame} className="rho-chart-stage"><svg ref={svgRef} viewBox={`0 0 ${box.width} ${box.height}`} width={box.width} height={box.height} style={{ position: 'absolute', inset: 0, display: 'block', cursor: selectable ? 'crosshair' : 'default' }} role="img"
-      aria-label={`${y} by ${x}: ${placed.complete.length} points${any ? `, ${chosen.size} selected` : ''}`}
+      aria-label={uiText("{0} by {1}: {2} points{3}", y, x, placed.complete.length, any ? uiText(", {0} selected", chosen.size) : '')}
       onPointerDown={onStageDown} onPointerMove={onStageMove} onPointerUp={onStageUp} onPointerCancel={() => { brushRef.current = null; setBrush(null); }}>
       {ticks.map(t => {
         const gx = box.left + t * (box.width - box.left - box.right);
@@ -221,8 +222,8 @@ export function ScatterView({ view, projectId, client, selectable = true, select
         <rect className="rho-chart-brush" x={Math.min(brush.x0, brush.x1)} y={Math.min(brush.y0, brush.y1)} width={Math.abs(brush.x1 - brush.x0)} height={Math.abs(brush.y1 - brush.y0)} />
       )}
     </svg></div>}
-    {plot && !!visibleRows.length && <div className="rho-chart-values" role="group" aria-label="Plotted values">
-      {!numbered && chosen.size > visibleRows.length && <small>Showing {visibleRows.length} selected points with coordinates.</small>}
+    {plot && !!visibleRows.length && <div className="rho-chart-values" role="group" aria-label={uiText("Plotted values")}>
+      {!numbered && chosen.size > visibleRows.length && <small>{uiText("Showing")} {visibleRows.length} {uiText("selected points with coordinates.")}</small>}
       <div><span>{plot.spec.entityKey}</span><span>{x}</span><span>{y}</span></div>
       {visibleRows.map((p, i) => <button key={p.key} type="button" disabled={!selectable} aria-pressed={chosen.has(p.key)}
         data-inspect={inspected === p.key || undefined} onFocus={() => inspect(p.key)} onBlur={() => inspect(null)}

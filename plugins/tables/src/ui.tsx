@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Optional browser entry for rho.table. Rows are read in bounded pages from
 // the exact bound table version; the shell supplies the scoped client.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -113,7 +114,7 @@ const selectionColumnDef = {
   suppressMovable: true, suppressAutoSize: true, suppressSizeToFit: true,
   headerClass: 'rho-th rho-th-check', cellClass: 'rho-col-check',
 } as const;
-const filterErrorOverlay = '<span class="rho-table-empty">Filter could not be applied. Edit or remove the filter above.</span>';
+const filterErrorOverlay = () => '<span class="rho-table-empty">' + uiText("Filter could not be applied. Edit or remove the filter above.") + '</span>';
 const wideThreshold = 24;
 const autoPinThreshold = 10;
 
@@ -247,20 +248,20 @@ class TableHeaderCell {
         (overlay.agentName ? overlay.agentName + ' · ' : '') + overlay.locusLabel));
     }
     if (overlay?.noteCount) {
-      const label = 'Open sticky note on column ' + colName;
+      const label = (uiText("Open sticky note on column") + " ") + colName;
       const button = noteButton('rho-th-sticky-pin' + (overlay.hasAgentNote ? ' agent' : ' human'), label,
-        overlay.notePreview || 'Open sticky note on ' + colName, false, rect => onOpenColumnNote?.(colName, rect));
+        overlay.notePreview || (uiText("Open sticky note on") + " ") + colName, false, rect => onOpenColumnNote?.(colName, rect));
       if (overlay.noteCount > 1) button.append(cellSpan('', String(overlay.noteCount)));
       row.append(button);
     } else if (canAddNote) {
-      const label = 'Stick a note on column ' + colName;
+      const label = (uiText("Stick a note on column") + " ") + colName;
       row.append(noteButton('rho-th-sticky-add', label, label, true, rect => onAddColumnNote?.(colName, rect)));
     }
     for (const plan of attachedPlans) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'rho-th-plan-chip';
-      button.title = (plan.agentName ? plan.agentName + ' planned column: ' : 'Planned column: ') + plan.headerLabel;
+      button.title = (plan.agentName ? plan.agentName + (" " + uiText("planned column:") + " ") : (uiText("Planned column:") + " ")) + plan.headerLabel;
       button.onclick = e => { e.stopPropagation(); onTogglePlan?.(plan, button.getBoundingClientRect()); };
       button.append(cellSpan('', '+ ' + plan.columnName));
       row.append(button);
@@ -361,7 +362,7 @@ function BoundTable({
       if (Array.isArray(page.rows)) page.rows.forEach((r: Record<string, unknown>, idx: number) => loadedRowsMap.current.set(idx, r));
       onTableDataRef.current?.({ columns: (page.columns ?? []).map((c: Column) => c.name), entityKey: page.entityKey ?? null, total: page.total ?? 0, rows: Array.isArray(page.rows) ? page.rows : [] });
       setMeta(page); setFailure('');
-    }, error => { if (!disposed) setFailure(error?.message ?? 'Rows could not be read.'); });
+    }, error => { if (!disposed) setFailure(error?.message ?? uiText("Rows could not be read.")); });
     return () => { disposed = true; };
   }, [client, projectId, resource?.id, resource?.version, attempt, selectable, view.id, selectionScope?.id]);
   // Another view of this version changed the shared selection: show it on the loaded rows
@@ -399,12 +400,12 @@ function BoundTable({
           params.successCallback(page.rows, page.filtered);
           schedule.current();
         }, error => {
-          setFailure(error?.error?.message ?? error?.message ?? 'Rows could not be read.');
+          setFailure(error?.error?.message ?? error?.message ?? uiText("Rows could not be read."));
           if (filterRef.current) {
             setFilterFailed(true);
             // The grid reads the template synchronously when its last row clears,
             // before React commits the error. A failed read has no known row count.
-            api.current?.setGridOption('overlayNoRowsTemplate', filterErrorOverlay);
+            api.current?.setGridOption('overlayNoRowsTemplate', filterErrorOverlay());
             params.successCallback([], 0);
           } else {
             params.failCallback();
@@ -424,7 +425,7 @@ function BoundTable({
       const identity = canonicalDom([value.evidence, value.coverage]);
       if (lastObservation.current === identity) return;
       try { await report.current?.(value); lastObservation.current = identity; setObservationFailure(''); }
-      catch { setObservationFailure('The view is kept. Its display receipt could not be confirmed.'); }
+      catch { setObservationFailure(uiText("The view is kept. Its display receipt could not be confirmed.")); }
     };
     const enqueue = () => {
       generation++; clearTimeout(timer); cancelAnimationFrame(frame);
@@ -692,10 +693,10 @@ function BoundTable({
           const lead = matches[0]!;
           const isOpen = !!activeNoteIdsRef.current?.has(lead.annotationId);
           return noteButton('rho-row-sticky-pin' + (lead.isAgent ? ' agent' : ' human') + (isOpen ? ' active' : ''),
-            'Open sticky note on ' + lead.label, lead.preview || lead.label, false, rect => onOpenRowNote?.(lead.annotationId, rect));
+            (uiText("Open sticky note on") + " ") + lead.label, lead.preview || lead.label, false, rect => onOpenRowNote?.(lead.annotationId, rect));
         }
         if (!onAddRowNote) return null;
-        const label = 'Stick a note on this row';
+        const label = uiText("Stick a note on this row");
         return noteButton('rho-row-sticky-add', label, label, true, rect => {
           const rowSnapshots = [{ index: Math.max(0, rowIdx), values: p.data! }];
           onAddRowNote(ek && ent ? { entities: [ent], rowSnapshots } : { rowSnapshots }, rect);
@@ -736,7 +737,7 @@ function BoundTable({
           const matchedDisp = dispForCol.find(d => rowMatchesDisposition(p.data!, d, meta?.entityKey));
           const text = String(p.value ?? '');
           const inner = p.value === null || p.value === ''
-            ? cellSpan('rho-table-empty', 'empty')
+            ? cellSpan('rho-table-empty', uiText("empty"))
             : typeof p.value === 'boolean'
               ? cellSpan('rho-table-bool', text)
               : typeof p.value === 'number' || numericLike
@@ -745,7 +746,7 @@ function BoundTable({
           if (!matchedDisp) return inner;
           const group = document.createElement('span');
           group.style.display = 'contents';
-          group.append(inner, cellSpan('rho-disp-tag', matchedDisp.badgeLabel, matchedDisp.summary ?? `${matchedDisp.agentName ?? 'Agent'} preview`));
+          group.append(inner, cellSpan('rho-disp-tag', matchedDisp.badgeLabel, matchedDisp.summary ?? uiText("{0} preview", matchedDisp.agentName ?? 'Agent')));
           return group;
         },
       };
@@ -805,19 +806,19 @@ function BoundTable({
           if (error?.error?.kind || error?.kind || retry >= 2) throw error;
         }
       }
-    }).catch(() => { selection.current = null; setFailure('The shared selection could not be confirmed. Your picked rows are kept here.'); });
+    }).catch(() => { selection.current = null; setFailure(uiText("The shared selection could not be confirmed. Your picked rows are kept here.")); });
   }, [client, projectId, resource?.id, resource?.version, meta?.entityKey, meta?.namespace, view.id, selectable, selectionScope?.id]);
 
-  if (!resource) return <p className="rho-table-none" data-rho-view-state="empty">This view has no table.</p>;
+  if (!resource) return <p className="rho-table-none" data-rho-view-state="empty">{uiText("This view has no table.")}</p>;
   const draftColumn = draft && meta ? meta.columns.find(c => c.name === draft.column) ?? meta.columns[0] : undefined;
   const draftOps = draftColumn ? allowedOpsFor(draftColumn) : (['eq', 'isNull'] as Filter['op'][]);
   const draftValid = !!draft && !!draftColumn && draftOps.includes(draft.op) && draft.column.toLocaleLowerCase().includes(filterColQuery.trim().toLocaleLowerCase()) && (draft.op === 'isNull' || typedValue(draftColumn, draft.value, draft.op) !== undefined);
   const draftInvalidHint = draft && draftColumn && draft.op !== 'isNull' && draft.value.trim() !== '' && typedValue(draftColumn, draft.value, draft.op) === undefined
     ? (draft.op === 'lt' || draft.op === 'gt' || draftColumn.type === 'number'
-      ? 'Enter a valid number for this condition.'
+      ? uiText("Enter a valid number for this condition.")
       : draftColumn.type === 'boolean'
-        ? 'Enter true or false.'
-        : 'Enter a valid value.')
+        ? uiText("Enter true or false.")
+        : uiText("Enter a valid value."))
     : '';
   const openFilter = () => {
     setColsOpen(false); setJumpOpen(false);
@@ -876,124 +877,124 @@ function BoundTable({
     requestAnimationFrame(measureScroll);
   };
   const canJumpRows = !!meta && meta.filtered > pageRows;
-  const colLabel = hiddenCols.size > 0 ? `${visibleColsCount}/${colsCount} cols` : `${colsCount} ${colsCount === 1 ? 'col' : 'cols'}`;
+  const colLabel = hiddenCols.size > 0 ? `${visibleColsCount}/${colsCount} ${uiText("cols")}` : `${colsCount} ${colsCount === 1 ? uiText("col") : uiText("cols")}`;
   const countBody = meta ? (filterFailed && filter
-    ? <>Filter failed · {colLabel}</>
+    ? <>{uiText("Filter failed ·")} {colLabel}</>
     : filter
-      ? <><strong>{meta.filtered.toLocaleString()}</strong> of {meta.total.toLocaleString()} rows · {colLabel}</>
+      ? <><strong>{meta.filtered.toLocaleString()}</strong> {uiText("of")} {meta.total.toLocaleString()} {uiText("rows ·")} {colLabel}</>
       : viewRange && viewRange.from > 1
-        ? <>Rows <strong>{viewRange.from.toLocaleString()}–{viewRange.to.toLocaleString()}</strong> of {meta.total.toLocaleString()} · {colLabel}</>
-        : <><strong>{meta.total.toLocaleString()}</strong> {meta.total === 1 ? 'row' : 'rows'} · {colLabel}</>)
-    : 'Reading rows…';
+        ? <>{uiText("Rows")} <strong>{viewRange.from.toLocaleString()}–{viewRange.to.toLocaleString()}</strong> {uiText("of")} {meta.total.toLocaleString()} · {colLabel}</>
+        : <><strong>{meta.total.toLocaleString()}</strong> {meta.total === 1 ? uiText("row") : uiText("rows")} · {colLabel}</>)
+    : uiText("Reading rows…");
   const metaControls = <div className="rho-table-meta" data-toolbar-lead="">
     {/* A table without a row key says so where its rows are counted, not as a standing sentence. */}
     {canJumpRows ? <div ref={jumpWrap} className="rho-table-jump-wrap">
       <button type="button" className="rho-table-count-btn" aria-haspopup="dialog" aria-expanded={jumpOpen}
-        title={(meta && !meta.entityKey && selectable ? 'This table has no row key, so its rows cannot be selected. ' : '') + 'Click to jump to a row'}
+        title={(meta && !meta.entityKey && selectable ? (uiText("This table has no row key, so its rows cannot be selected.") + " ") : '') + uiText("Click to jump to a row")}
         onClick={openJump}>{countBody}<span className="rho-table-count-caret" aria-hidden="true">▾</span></button>
-      {jumpOpen && meta && typeof document !== 'undefined' && createPortal(<form className="rho-table-jump-pop" role="dialog" aria-label="Go to row" style={popAnchor?.kind === 'jump' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined} onSubmit={e => { e.preventDefault(); const n = Number(jumpDraft); if (Number.isFinite(n) && n >= 1) jumpToRow(n); }}>
-        <div className="rho-table-filter-head"><span>Go to row</span><small>1 – {meta.filtered.toLocaleString()}</small></div>
+      {jumpOpen && meta && typeof document !== 'undefined' && createPortal(<form className="rho-table-jump-pop" role="dialog" aria-label={uiText("Go to row")} style={popAnchor?.kind === 'jump' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined} onSubmit={e => { e.preventDefault(); const n = Number(jumpDraft); if (Number.isFinite(n) && n >= 1) jumpToRow(n); }}>
+        <div className="rho-table-filter-head"><span>{uiText("Go to row")}</span><small>1 – {meta.filtered.toLocaleString()}</small></div>
         <div className="rho-table-jump-row">
-          <input ref={jumpInput} type="number" min={1} max={meta.filtered} aria-label="Row number" value={jumpDraft} onChange={e => setJumpDraft(e.target.value)} />
-          <button className="rho-table-btn primary" type="submit">Go</button>
+          <input ref={jumpInput} type="number" min={1} max={meta.filtered} aria-label={uiText("Row number")} value={jumpDraft} onChange={e => setJumpDraft(e.target.value)} />
+          <button className="rho-table-btn primary" type="submit">{uiText("Go")}</button>
         </div>
         <div className="rho-table-jump-quick">
-          <button type="button" className="rho-table-cols-link" onClick={() => jumpToRow(1)}>First row</button>
-          <button type="button" className="rho-table-cols-link" onClick={() => jumpToRow(meta.filtered)}>Last row</button>
+          <button type="button" className="rho-table-cols-link" onClick={() => jumpToRow(1)}>{uiText("First row")}</button>
+          <button type="button" className="rho-table-cols-link" onClick={() => jumpToRow(meta.filtered)}>{uiText("Last row")}</button>
         </div>
       </form>, document.body)}
     </div>
-      : <span className="rho-table-count" title={meta && !meta.entityKey && selectable ? 'This table has no row key, so its rows cannot be selected.' : undefined}>{countBody}</span>}
-    {selected > 0 && <span className="rho-table-sel">{selected} selected</span>}
-    {!meta?.entityKey && pickedIndices.size > 0 && <span className="rho-table-sel">{pickedIndices.size} {pickedIndices.size === 1 ? 'row' : 'rows'} picked</span>}
-    {selected > 0 && requestFeedback && <button className="rho-table-btn" onClick={() => { void selectionQueue.current.then(() => { if (selectionConfirmed.current) requestFeedback(); else setFailure('Confirm the selected rows before asking the Agent.'); }); }}>Ask Agent</button>}
-    {linkedFigure && linkedMatchCount > 0 && <span className={'rho-table-link-pill' + (linkedFigure.isAgent ? ' agent' : '')} title={`Matched from ${linkedFigure.label}`}>
-      <span>{linkedMatchCount} from {linkedFigure.label}</span>
-      {linkedFigure.onClear && <button type="button" className="rho-table-chip-clear" aria-label="Clear figure selection" onClick={linkedFigure.onClear}>×</button>}
+      : <span className="rho-table-count" title={meta && !meta.entityKey && selectable ? uiText("This table has no row key, so its rows cannot be selected.") : undefined}>{countBody}</span>}
+    {selected > 0 && <span className="rho-table-sel">{selected} {uiText("selected")}</span>}
+    {!meta?.entityKey && pickedIndices.size > 0 && <span className="rho-table-sel">{pickedIndices.size} {pickedIndices.size === 1 ? uiText("row") : uiText("rows")} {uiText("picked")}</span>}
+    {selected > 0 && requestFeedback && <button className="rho-table-btn" onClick={() => { void selectionQueue.current.then(() => { if (selectionConfirmed.current) requestFeedback(); else setFailure(uiText("Confirm the selected rows before asking the Agent.")); }); }}>{uiText("Ask Agent")}</button>}
+    {linkedFigure && linkedMatchCount > 0 && <span className={'rho-table-link-pill' + (linkedFigure.isAgent ? ' agent' : '')} title={uiText("Matched from {0}", linkedFigure.label)}>
+      <span>{linkedMatchCount} {uiText("from")} {linkedFigure.label}</span>
+      {linkedFigure.onClear && <button type="button" className="rho-table-chip-clear" aria-label={uiText("Clear figure selection")} onClick={linkedFigure.onClear}>×</button>}
     </span>}
     {filter && <span className="rho-table-chip">
       <span className="rho-table-chip-text">{filter.column} {opLabel[filter.op]}{filter.op !== 'isNull' && ' ' + String(filter.value)}</span>
-      <button className="rho-table-chip-clear" aria-label="Remove filter" title="Remove filter" onClick={() => applyFilter(null)}>×</button>
+      <button className="rho-table-chip-clear" aria-label={uiText("Remove filter")} title={uiText("Remove filter")} onClick={() => applyFilter(null)}>×</button>
     </span>}
   </div>;
   const actionControls = <div className="rho-table-actions">
     {meta && colsCount > 1 && <div ref={colsWrap} className="rho-table-cols-wrap">
-      <button type="button" className={'rho-table-btn' + (colsOpen || hiddenCols.size > 0 ? ' active' : '')} aria-haspopup="dialog" aria-expanded={colsOpen} title="Find, pin, show or hide columns" onClick={openColumns}>
-        <ColumnsIcon /><span>{hiddenCols.size > 0 ? `Cols ${visibleColsCount}/${colsCount}` : 'Columns'}</span>
+      <button type="button" className={'rho-table-btn' + (colsOpen || hiddenCols.size > 0 ? ' active' : '')} aria-haspopup="dialog" aria-expanded={colsOpen} title={uiText("Find, pin, show or hide columns")} onClick={openColumns}>
+        <ColumnsIcon /><span>{hiddenCols.size > 0 ? uiText("Cols {0}/{1}", visibleColsCount, colsCount) : uiText("Columns")}</span>
       </button>
-      {colsOpen && typeof document !== 'undefined' && createPortal(<div className="rho-table-cols-pop" role="dialog" aria-label="Columns" style={popAnchor?.kind === 'cols' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined}>
+      {colsOpen && typeof document !== 'undefined' && createPortal(<div className="rho-table-cols-pop" role="dialog" aria-label={uiText("Columns")} style={popAnchor?.kind === 'cols' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined}>
         <div className="rho-table-cols-head">
-          <span>Columns ({visibleColsCount}/{colsCount})</span>
+          <span>{uiText("Columns (")}{visibleColsCount}/{colsCount})</span>
           <div className="rho-table-cols-head-actions">
-            {colWords && matchingCols.length > 0 && matchingCols.length < colsCount && <button type="button" className="rho-table-cols-link" title="Hide all columns except these matches and pinned columns" onClick={isolateMatchingCols}>Only these</button>}
-            {hiddenCols.size > 0 && <button type="button" className="rho-table-cols-link" onClick={() => { setHiddenCols(new Set()); api.current?.setColumnsVisible(meta.columns.map(c => c.name), true); requestAnimationFrame(measureScroll); }}>Show all</button>}
-            {hasColCustomization && <button type="button" className="rho-table-cols-link" onClick={resetColumns}>Reset</button>}
+            {colWords && matchingCols.length > 0 && matchingCols.length < colsCount && <button type="button" className="rho-table-cols-link" title={uiText("Hide all columns except these matches and pinned columns")} onClick={isolateMatchingCols}>{uiText("Only these")}</button>}
+            {hiddenCols.size > 0 && <button type="button" className="rho-table-cols-link" onClick={() => { setHiddenCols(new Set()); api.current?.setColumnsVisible(meta.columns.map(c => c.name), true); requestAnimationFrame(measureScroll); }}>{uiText("Show all")}</button>}
+            {hasColCustomization && <button type="button" className="rho-table-cols-link" onClick={resetColumns}>{uiText("Reset")}</button>}
           </div>
         </div>
-        <input ref={colSearchInput} className="rho-table-cols-search" type="search" aria-label="Find column" placeholder="Find column to jump or pin…" value={colQuery} onChange={e => setColQuery(e.target.value)} />
+        <input ref={colSearchInput} className="rho-table-cols-search" type="search" aria-label={uiText("Find column")} placeholder={uiText("Find column to jump or pin…")} value={colQuery} onChange={e => setColQuery(e.target.value)} />
         <div className="rho-table-cols-list">
           {matchingCols.length > 0 ? matchingCols.map(c => {
             const visible = !hiddenCols.has(c.name), pinned = activePinned.has(c.name);
             return <div key={c.name} className="rho-table-col-row">
-              <input type="checkbox" aria-label={'Show ' + c.name} checked={visible} disabled={visible && visibleColsCount <= 1} onChange={() => toggleColumnVisible(c.name)} />
-              <button type="button" className={'rho-table-col-jump' + (visible ? '' : ' hidden')} title={'Jump to ' + c.name} onClick={() => jumpToColumn(c.name)}>
+              <input type="checkbox" aria-label={(uiText("Show") + " ") + c.name} checked={visible} disabled={visible && visibleColsCount <= 1} onChange={() => toggleColumnVisible(c.name)} />
+              <button type="button" className={'rho-table-col-jump' + (visible ? '' : ' hidden')} title={(uiText("Jump to") + " ") + c.name} onClick={() => jumpToColumn(c.name)}>
                 <span>{c.name}</span>
                 {c.type !== 'string' && <span className="rho-table-col-badge">{c.type === 'number' ? '#' : 'T/F'}</span>}
               </button>
-              <button type="button" className={'rho-table-col-pin' + (pinned ? ' on' : '')} aria-pressed={pinned} aria-label={(pinned ? 'Unpin ' : 'Pin ') + c.name} title={pinned ? 'Unpin from left' : 'Pin to left'} onClick={() => toggleColumnPin(c.name)}><PinIcon /></button>
+              <button type="button" className={'rho-table-col-pin' + (pinned ? ' on' : '')} aria-pressed={pinned} aria-label={(pinned ? (uiText("Unpin") + " ") : (uiText("Pin") + " ")) + c.name} title={pinned ? uiText("Unpin from left") : uiText("Pin to left")} onClick={() => toggleColumnPin(c.name)}><PinIcon /></button>
               {onAddColumnNote && (() => {
                 const ov = overlayByCol.get(c.name);
                 return <button
                   type="button"
                   className={'rho-table-col-note-btn' + (ov?.noteCount ? (ov.hasAgentNote ? ' agent-note' : ' has-note') : '')}
-                  title={ov?.noteCount ? `Open note on ${c.name}` : `Pin a sticky note on column ${c.name}`}
+                  title={ov?.noteCount ? uiText("Open note on {0}", c.name) : uiText("Pin a sticky note on column {0}", c.name)}
                   onClick={() => {
                     setColsOpen(false);
                     if (ov?.noteCount && onOpenColumnNote) onOpenColumnNote(c.name);
                     else onAddColumnNote(c.name);
                   }}
-                >{ov?.noteCount ? `Note (${ov.noteCount})` : '+Note'}</button>;
+                >{ov?.noteCount ? uiText("Note ({0})", ov.noteCount) : uiText("+Note")}</button>;
               })()}
             </div>;
-          }) : <p className="rho-table-cols-empty">No columns match “{colQuery.trim()}”.</p>}
+          }) : <p className="rho-table-cols-empty">{uiText("No columns match “")}{colQuery.trim()}”.</p>}
         </div>
       </div>, document.body)}
     </div>}
     {meta && colsCount > 0 && <div ref={filterWrap} className="rho-table-filter-wrap">
-      <button type="button" className={'rho-table-btn' + (draft || filter ? ' active' : '')} aria-haspopup="dialog" aria-expanded={!!draft} onClick={openFilter}><FilterIcon /><span>Filter</span></button>
-      {draft && draftColumn && typeof document !== 'undefined' && createPortal(<form className="rho-table-filter-pop" role="dialog" aria-label="Filter rows" style={popAnchor?.kind === 'filter' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined} onSubmit={e => { e.preventDefault(); submitDraft(); }}>
-        <div className="rho-table-filter-head"><span>Filter rows</span></div>
+      <button type="button" className={'rho-table-btn' + (draft || filter ? ' active' : '')} aria-haspopup="dialog" aria-expanded={!!draft} onClick={openFilter}><FilterIcon /><span>{uiText("Filter")}</span></button>
+      {draft && draftColumn && typeof document !== 'undefined' && createPortal(<form className="rho-table-filter-pop" role="dialog" aria-label={uiText("Filter rows")} style={popAnchor?.kind === 'filter' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined} onSubmit={e => { e.preventDefault(); submitDraft(); }}>
+        <div className="rho-table-filter-head"><span>{uiText("Filter rows")}</span></div>
         <label className="rho-table-filter-field">
-          <span>Column</span>
-          {colsCount > 16 && <input className="rho-table-cols-search" type="search" aria-label="Search filter columns" placeholder="Filter column list…" value={filterColQuery} onChange={e => {
+          <span>{uiText("Column")}</span>
+          {colsCount > 16 && <input className="rho-table-cols-search" type="search" aria-label={uiText("Search filter columns")} placeholder={uiText("Filter column list…")} value={filterColQuery} onChange={e => {
             const query = e.target.value.trim().toLocaleLowerCase();
             setFilterColQuery(e.target.value);
             const matches = query ? meta.columns.filter(c => c.name.toLocaleLowerCase().includes(query)) : [];
             const match = matches.find(c => c.name.toLocaleLowerCase() === query) ?? (matches.length === 1 ? matches[0] : undefined);
             if (match && draft.column !== match.name) setDraft({ column: match.name, op: defaultOpFor(match), value: '' });
           }} />}
-          <select aria-label="Column" value={filterCols.some(c => c.name === draft.column) ? draft.column : ''} onChange={e => {
+          <select aria-label={uiText("Column")} value={filterCols.some(c => c.name === draft.column) ? draft.column : ''} onChange={e => {
             const nextCol = meta.columns.find(c => c.name === e.target.value);
             setDraft({ ...draft, column: e.target.value, op: nextCol ? defaultOpFor(nextCol) : 'eq', value: '' });
           }}>
-            {!filterCols.some(c => c.name === draft.column) && <option value="" disabled>{filterCols.length ? 'Choose a matching column' : 'No matching column'}</option>}
+            {!filterCols.some(c => c.name === draft.column) && <option value="" disabled>{filterCols.length ? uiText("Choose a matching column") : uiText("No matching column")}</option>}
             {filterCols.map(c => <option key={c.name} value={c.name}>{c.type === 'string' ? c.name : `${c.name} (${c.type})`}</option>)}
           </select>
         </label>
         <label className="rho-table-filter-field">
-          <span>Condition</span>
-          <select aria-label="Condition" value={draft.op} onChange={e => setDraft({ ...draft, op: e.target.value as Filter['op'] })}>
+          <span>{uiText("Condition")}</span>
+          <select aria-label={uiText("Condition")} value={draft.op} onChange={e => setDraft({ ...draft, op: e.target.value as Filter['op'] })}>
             {draftOps.map(op => <option key={op} value={op}>{opLabel[op]}</option>)}
           </select>
         </label>
         {draft.op !== 'isNull' && <label className="rho-table-filter-field">
-          <span>Value</span>
-          <input ref={filterValueInput} aria-label="Value" aria-invalid={!!draftInvalidHint} placeholder={draft.op === 'lt' || draft.op === 'gt' || draftColumn.type === 'number' ? 'e.g. 25' : draftColumn.type === 'boolean' ? 'true or false' : 'Enter value…'} value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
+          <span>{uiText("Value")}</span>
+          <input ref={filterValueInput} aria-label={uiText("Value")} aria-invalid={!!draftInvalidHint} placeholder={draft.op === 'lt' || draft.op === 'gt' || draftColumn.type === 'number' ? uiText("e.g. 25") : draftColumn.type === 'boolean' ? uiText("true or false") : uiText("Enter value…")} value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
         </label>}
         {draftInvalidHint && <p role="alert" style={{ margin: 0, fontSize: 11.5, color: 'var(--color-failed, #b13f38)' }}>{draftInvalidHint}</p>}
         <div className="rho-table-filter-foot">
-          <button className="rho-table-btn quiet" type="button" onClick={() => setDraft(null)}>Cancel</button>
-          <button className="rho-table-btn primary" type="submit" disabled={!draftValid}>Apply</button>
+          <button className="rho-table-btn quiet" type="button" onClick={() => setDraft(null)}>{uiText("Cancel")}</button>
+          <button className="rho-table-btn primary" type="submit" disabled={!draftValid}>{uiText("Apply")}</button>
         </div>
       </form>, document.body)}
     </div>}
@@ -1002,14 +1003,14 @@ function BoundTable({
         type="button"
         className={'rho-table-btn rho-table-precision-btn' + (rawPrecision ? ' active' : '')}
         aria-pressed={rawPrecision}
-        title={rawPrecision ? 'Showing full raw numbers (click for compact precision)' : 'Showing compact numbers (click for full raw precision)'}
+        title={rawPrecision ? uiText("Showing full raw numbers (click for compact precision)") : uiText("Showing compact numbers (click for full raw precision)")}
         onClick={() => setRawPrecision(v => !v)}
       >
-        <code style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, fontWeight: 600 }}>{rawPrecision ? 'Raw' : '.00'}</code>
+        <code style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, fontWeight: 600 }}>{rawPrecision ? uiText("Raw") : '.00'}</code>
       </button>
     )}
-    <button type="button" className="rho-table-btn rho-table-density-btn" aria-pressed={density === 'comfortable'} title={density === 'compact' ? 'Row spacing: Compact (click for Cozy)' : 'Row spacing: Cozy (click for Compact)'} onClick={() => chooseDensity(density === 'compact' ? 'comfortable' : 'compact')}>
-      <DensityIcon /><span>{density === 'compact' ? 'Compact' : 'Cozy'}</span>
+    <button type="button" className="rho-table-btn rho-table-density-btn" aria-pressed={density === 'comfortable'} title={density === 'compact' ? uiText("Row spacing: Compact (click for Cozy)") : uiText("Row spacing: Cozy (click for Compact)")} onClick={() => chooseDensity(density === 'compact' ? 'comfortable' : 'compact')}>
+      <DensityIcon /><span>{density === 'compact' ? uiText("Compact") : uiText("Cozy")}</span>
     </button>
   </div>;
   const triggerSelectionNote = (anchorRect?: DOMRect) => {
@@ -1060,7 +1061,7 @@ function BoundTable({
     e.preventDefault();
     const firstCol = meta?.entityKey ?? meta?.columns[0]?.name;
     const rowLabel = rowData
-      ? (firstCol && rowData[firstCol] !== undefined && rowData[firstCol] !== null ? String(rowData[firstCol]) : `Row ${(rowIndex ?? 0) + 1}`)
+      ? (firstCol && rowData[firstCol] !== undefined && rowData[firstCol] !== null ? String(rowData[firstCol]) : uiText("Row {0}", (rowIndex ?? 0) + 1))
       : undefined;
     setCtxMenu({ x: e.clientX, y: e.clientY, column, rowIndex, rowData, rowLabel });
   };
@@ -1079,7 +1080,7 @@ function BoundTable({
         if (dispTicks >= 32) break;
         const d = rowDispositions.find(x => rowMatchesDisposition(row, x, meta?.entityKey));
         if (d) {
-          ticks.push({ key: `d:${d.previewId}:${idx}`, topPct: Math.min(98, Math.max(1, (idx / Math.max(1, total - 1)) * 100)), kind: 'disp', title: `${d.badgeLabel} (row ${idx + 1})`, rowIndex: idx });
+          ticks.push({ key: `d:${d.previewId}:${idx}`, topPct: Math.min(98, Math.max(1, (idx / Math.max(1, total - 1)) * 100)), kind: 'disp', title: uiText("{0} (row {1})", d.badgeLabel, idx + 1), rowIndex: idx });
           dispTicks++;
         }
       }
@@ -1094,24 +1095,24 @@ function BoundTable({
     for (const row of loadedRowsMap.current.values()) {
       if (rowDispositions.some(d => rowMatchesDisposition(row, d, meta?.entityKey))) matched++;
     }
-    return `${rowDispositions[0]!.agentName ?? 'Agent'} marked ${matched} loaded ${matched === 1 ? 'row' : 'rows'} (${rowDispositions[0]!.badgeLabel}) · preview only`;
+    return uiText("{0} marked {1} loaded {2} ({3}) · preview only", rowDispositions[0]!.agentName ?? 'Agent', matched, matched === 1 ? 'row' : 'rows', rowDispositions[0]!.badgeLabel);
   }, [rowDispositions, meta?.entityKey, meta?.filtered]);
   const pickedCount = meta?.entityKey ? selected : pickedIndices.size;
   return <div ref={root} className={'rho-table' + (pickedCount > 0 ? ' has-selection' : '')} data-rho-view-state={!meta && !failure ? 'loading' : failure && !meta ? 'error' : 'ready'}>
-    {headerTarget ? (active ? createPortal(<>{metaControls}{actionControls}</>, headerTarget, 'table-bar-' + view.id) : null) : <div className="rho-table-bar" role="toolbar" aria-label="Table">
+    {headerTarget ? (active ? createPortal(<>{metaControls}{actionControls}</>, headerTarget, 'table-bar-' + view.id) : null) : <div className="rho-table-bar" role="toolbar" aria-label={uiText("Table")}>
       {metaControls}
       {actionControls}
     </div>}
     {failure && <div role="alert" className="rho-table-alert">
       <span>{failure}</span>
-      {filter && <button type="button" className="rho-table-btn" onClick={() => openFilter()}>Edit filter</button>}
-      {filter && <button type="button" className="rho-table-btn primary" onClick={() => applyFilter(null)}>Remove filter</button>}
-      {!filter && <button type="button" className="rho-table-btn" onClick={() => { setAttempt(n => n + 1); api.current?.purgeInfiniteCache(); }}>Try again</button>}
+      {filter && <button type="button" className="rho-table-btn" onClick={() => openFilter()}>{uiText("Edit filter")}</button>}
+      {filter && <button type="button" className="rho-table-btn primary" onClick={() => applyFilter(null)}>{uiText("Remove filter")}</button>}
+      {!filter && <button type="button" className="rho-table-btn" onClick={() => { setAttempt(n => n + 1); api.current?.purgeInfiniteCache(); }}>{uiText("Try again")}</button>}
     </div>}
     {observationFailure && <div role="status" className="rho-table-status">{observationFailure}</div>}
     <div className={'rho-table-stage' + (more ? ' has-more' : '') + (scrolledLeft && activePinned.size > 0 ? ' has-left-scroll' : '')} onContextMenu={handleStageContextMenu}>
       {meta && <TableGrid theme={themes[density]} rowModelType="infinite" datasource={datasource} cacheBlockSize={pageRows} maxBlocksInCache={8} blockLoadDebounceMillis={60} suppressMultiSort maxConcurrentDatasourceRequests={1} columnDefs={columnDefs}
-        overlayNoRowsTemplate={filterFailed ? filterErrorOverlay : filter ? '<span class="rho-table-empty">No matching rows.</span>' : '<span class="rho-table-empty">No rows.</span>'}
+        overlayNoRowsTemplate={filterFailed ? filterErrorOverlay() : '<span class="rho-table-empty">' + (filter ? uiText("No matching rows.") : uiText("No rows.")) + '</span>'}
         // Columns take their contents' width, headers included, so a number is never cut to
         // an ellipsis that hides its exponent; wide tables virtualize horizontally and pre-size from a sample.
         defaultColDef={defaultColDef} suppressColumnVirtualisation={!isWide}
@@ -1146,8 +1147,8 @@ function BoundTable({
         onRowSelected={onSelection}
         gridRef={api} />}
       {onAddRowNote && pickedCount > 0 && (
-        <div className="rho-table-sel-float" role="toolbar" aria-label="Selected rows actions">
-          <span>{pickedCount} {pickedCount === 1 ? 'row' : 'rows'} selected</span>
+        <div className="rho-table-sel-float" role="toolbar" aria-label={uiText("Selected rows actions")}>
+          <span>{pickedCount} {pickedCount === 1 ? uiText("row") : uiText("rows")} {uiText("selected")}</span>
           <button
             type="button"
             data-sticky-pin="true"
@@ -1155,13 +1156,13 @@ function BoundTable({
             onClick={e => triggerSelectionNote(e.currentTarget.getBoundingClientRect())}
           >
             <StickyMiniIcon plus />
-            <span>Stick note</span>
+            <span>{uiText("Stick note")}</span>
           </button>
-          <button type="button" className="rho-table-sel-clear" aria-label="Clear selection" title="Clear selection" onClick={clearPickedRows}>×</button>
+          <button type="button" className="rho-table-sel-clear" aria-label={uiText("Clear selection")} title={uiText("Clear selection")} onClick={clearPickedRows}>×</button>
         </div>
       )}
       {minimapTicks.length > 0 && (
-        <div className="rho-table-minimap" aria-label="Row markers">
+        <div className="rho-table-minimap" aria-label={uiText("Row markers")}>
           {minimapTicks.map(t => (
             <button
               key={t.key}
@@ -1180,17 +1181,17 @@ function BoundTable({
       )}
     </div>
     {openPlan && typeof document !== 'undefined' && createPortal(
-      <div className="rho-plan-pop" style={{ left: openPlan.left, top: openPlan.top }} role="dialog" aria-label="Planned column preview">
+      <div className="rho-plan-pop" style={{ left: openPlan.left, top: openPlan.top }} role="dialog" aria-label={uiText("Planned column preview")}>
         <div className="rho-plan-pop-head">
-          <span>✦ {openPlan.plan.agentName ?? 'Agent'} · Planned next</span>
-          <button type="button" className="rho-table-chip-clear" aria-label="Close" onClick={() => setOpenPlan(null)}>×</button>
+          <span>✦ {openPlan.plan.agentName ?? 'Agent'} {uiText("· Planned next")}</span>
+          <button type="button" className="rho-table-chip-clear" aria-label={uiText("Close")} onClick={() => setOpenPlan(null)}>×</button>
         </div>
         <strong className="rho-plan-pop-title">{openPlan.plan.headerLabel}</strong>
-        <p className="rho-plan-pop-desc">{openPlan.plan.description ?? 'Declared preview column — not yet computed.'}</p>
+        <p className="rho-plan-pop-desc">{openPlan.plan.description ?? uiText("Declared preview column — not yet computed.")}</p>
         {onClearPreview && (
           <div className="rho-plan-pop-foot">
             <button type="button" className="rho-table-cols-link" onClick={() => { onClearPreview(openPlan.plan.previewId); setOpenPlan(null); }}>
-              Dismiss preview
+              {uiText("Dismiss preview")}
             </button>
           </div>
         )}
@@ -1218,7 +1219,7 @@ function BoundTable({
             }}
           >
             <StickyMiniIcon plus />
-            <span>Stick note on {ctxMenu.rowLabel}</span>
+            <span>{uiText("Stick note on")} {ctxMenu.rowLabel}</span>
           </button>
         )}
         {onAddRowNote && pickedCount > 1 && (
@@ -1234,7 +1235,7 @@ function BoundTable({
             }}
           >
             <StickyMiniIcon plus />
-            <span>Stick note on {pickedCount} selected rows</span>
+            <span>{uiText("Stick note on")} {pickedCount} {uiText("selected rows")}</span>
           </button>
         )}
         {onAddColumnNote && ctxMenu.column && (
@@ -1250,7 +1251,7 @@ function BoundTable({
             }}
           >
             <StickyMiniIcon plus />
-            <span>Stick note on column {ctxMenu.column}</span>
+            <span>{uiText("Stick note on column")} {ctxMenu.column}</span>
           </button>
         )}
       </div>,
@@ -1258,7 +1259,7 @@ function BoundTable({
     )}
     {(locusSummary || dispSummary) && (
       <footer className="rho-table-foot" role="status">
-        <span>{meta ? `${meta.total.toLocaleString()} ${meta.total === 1 ? 'row' : 'rows'}` : ''}</span>
+        <span>{meta ? `${meta.total.toLocaleString()} ${meta.total === 1 ? uiText("row") : uiText("rows")}` : ''}</span>
         <span className="rho-table-foot-accent" title={[locusSummary, dispSummary].filter(Boolean).join(' · ')}>{[locusSummary, dispSummary].filter(Boolean).join(' · ')}</span>
       </footer>
     )}

@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { languageNames, type Language } from './explore-code.js';
 import { Icon, type IconName } from './ui-icons.js';
@@ -14,8 +15,8 @@ type Table = NonNullable<Described['table']>;
 type Sort = { column: number; descending: boolean };
 export const objectViewLimits = { rows: 50 };
 const kinds: Record<Described['kind'], { icon: IconName; name: string }> = {
-  table: { icon: 'table', name: 'Table' }, model: { icon: 'chart', name: 'Model' }, vector: { icon: 'grid', name: 'Vector' },
-  list: { icon: 'list', name: 'List' }, function: { icon: 'code', name: 'Function' }, value: { icon: 'braces', name: 'Value' }, other: { icon: 'braces', name: 'Value' },
+  table: { icon: 'table', get name() { return uiText("Table"); } }, model: { icon: 'chart', get name() { return uiText("Model"); } }, vector: { icon: 'grid', get name() { return uiText("Vector"); } },
+  list: { icon: 'list', get name() { return uiText("List"); } }, function: { icon: 'code', get name() { return uiText("Function"); } }, value: { icon: 'braces', get name() { return uiText("Value"); } }, other: { icon: 'braces', get name() { return uiText("Value"); } },
 };
 const when = (iso: string) => clock(Date.parse(iso));
 
@@ -52,7 +53,7 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
       if (!live) return;
       setReading(answer); setProblem('');
       if (answer.state === 'shown') setKept({ key, reading: answer });
-    }, error => { if (live) setProblem(error instanceof Error ? error.message : 'The value could not be read.'); });
+    }, error => { if (live) setProblem(error instanceof Error ? error.message : uiText("The value could not be read.")); });
     return () => { live = false; };
   }, [key, (snapshot.kernelCursor ?? snapshot.cursor), again, visible]);
   useEffect(() => {
@@ -75,60 +76,60 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
     if (!busyCell || interrupting) return;
     setInterrupting(true); setProblem('');
     try { await call(client, 'kernel.interrupt', { projectId, cellId: busyCell.cellId }); setAgain(n => n + 1); }
-    catch (error) { setProblem(error instanceof Error ? error.message : 'The running cell could not be interrupted.'); }
+    catch (error) { setProblem(error instanceof Error ? error.message : uiText("The running cell could not be interrupted.")); }
     finally { setInterrupting(false); }
   };
   // What the newest reading says when it is not the value itself.
-  const note = !reading ? null : reading.state === 'shown' ? reading.problem ?? (reading.runningCell && object ? `Cell ${reading.runningCell} is running. This is ${object.expression} as it was when the cell started.` : null)
+  const note = !reading ? null : reading.state === 'shown' ? reading.problem ?? (reading.runningCell && object ? uiText("Cell {0} is running. This is {1} as it was when the cell started.", reading.runningCell, object.expression) : null)
     : reading.state === 'busy' ? (object
-      ? `${busyCellNum ? `Cell ${busyCellNum}` : 'A cell'} is running${busyElapsedLabel}. This is ${object.expression} as it was after cell ${shown!.afterCell}.`
-      : busyCellNum ? `Cell ${busyCellNum} is running${busyElapsedLabel}. The value can be read when it ends.` : reading.problem ?? 'A cell is running. The value shows when it ends.')
-    : reading.state === 'none' ? `There is no live ${session} session${object ? `; this is ${object.expression} as it was after cell ${shown!.afterCell}, and it is gone now` : ''}. A cell of ${session} starts a new session.`
-    : reading.state === 'missing' ? `${reading.problem ?? name + ' is not in the session.'}${object ? ` This is it as it was after cell ${shown!.afterCell}.` : ''}`
-    : reading.state === 'ended' ? `The ${session} session ended while the value was read.`
-    : reading.problem ?? 'The value could not be read.';
+      ? uiText("{0} is running{1}. This is {2} as it was after cell {3}.", busyCellNum ? uiText("Cell {0}", busyCellNum) : uiText("A cell"), busyElapsedLabel, object.expression, shown!.afterCell)
+      : busyCellNum ? uiText("Cell {0} is running{1}. The value can be read when it ends.", busyCellNum, busyElapsedLabel) : reading.problem ?? uiText("A cell is running. The value shows when it ends."))
+    : reading.state === 'none' ? uiText("There is no live {0} session{1}. A cell of {2} starts a new session.", session, object ? uiText("; this is {0} as it was after cell {1}, and it is gone now", object.expression, shown!.afterCell) : '', session)
+    : reading.state === 'missing' ? `${reading.problem ?? name + (" " + uiText("is not in the session."))}${object ? (" " + uiText("This is it as it was after cell {0}.", shown!.afterCell)) : ''}`
+    : reading.state === 'ended' ? uiText("The {0} session ended while the value was read.", session)
+    : reading.problem ?? uiText("The value could not be read.");
   const restore = async () => {
     setRestoring(true); setProblem('');
     try { await call(client, 'kernel.start', { projectId, language, ...(notebook ? { notebook } : {}), restore: true }); setAgain(n => n + 1); }
-    catch (error) { setProblem(error instanceof Error ? error.message : 'The session could not be restored.'); }
+    catch (error) { setProblem(error instanceof Error ? error.message : uiText("The session could not be restored.")); }
     finally { setRestoring(false); }
   };
   const trail = object?.trail ?? [];
   const missingFact = object?.kind === 'table' ? object.facts.find(f => /missing/i.test(f.label)) : undefined;
   const barControls = <><div className="ov-bar-lead" data-toolbar-lead="">
-    {path.length > 0 ? <nav className="ov-trail ov-trail-inline" aria-label="Where in the value">
+    {path.length > 0 ? <nav className="ov-trail ov-trail-inline" aria-label={uiText("Where in the value")}>
       <button className="ov-crumb" onClick={() => go([])}>{name}</button>
       {trail.map((step, i) => <span key={i}><span className="ov-sep" aria-hidden="true">›</span><button className="ov-crumb" disabled={i === trail.length - 1} onClick={() => go(path.slice(0, i + 1))}>{step.name}</button></span>)}
     </nav> : null}
-    {object ? <span className="ov-bar-meta" title={'Read ' + new Date(shown!.readAt).toLocaleString()}>
+    {object ? <span className="ov-bar-meta" title={(uiText("Read") + " ") + new Date(shown!.readAt).toLocaleString()}>
       <Icon name={kinds[object.kind].icon} size={13} stroke={2} />
       <strong>{object.type}</strong>
       {object.size && object.kind !== 'model' && <><span>·</span><span>{object.size}</span></>}
-      {missingFact && <><span>·</span><span>{missingFact.value} missing</span></>}
-      <span className="ov-bar-when">· {session} cell {shown!.afterCell}</span>
-    </span> : <span className="ov-bar-meta">{reading ? name : `Reading ${name}…`}</span>}
+      {missingFact && <><span>·</span><span>{missingFact.value} {uiText("missing")}</span></>}
+      <span className="ov-bar-when">· {session} {uiText("cell")} {shown!.afterCell}</span>
+    </span> : <span className="ov-bar-meta">{reading ? name : uiText("Reading {0}…", name)}</span>}
   </div>
   {object && <div className="ov-bar-actions">
-    {object.expression !== name && <code className="ov-expression" title="The code that reaches this value">{object.expression}</code>}
-    {onUse && (reading?.state === 'shown' || reading?.state === 'busy') && <button className="ov-use-btn" onClick={() => onUse(object.expression)}>Use in Notebook</button>}
+    {object.expression !== name && <code className="ov-expression" title={uiText("The code that reaches this value")}>{object.expression}</code>}
+    {onUse && (reading?.state === 'shown' || reading?.state === 'busy') && <button className="ov-use-btn" onClick={() => onUse(object.expression)}>{uiText("Use in Notebook")}</button>}
   </div>}</>;
   const isTable = object?.kind === 'table';
   return <div className={'ov' + (isTable ? ' ov-is-table' : '') + (note && object && reading?.state !== 'shown' ? ' stale' : '')} ref={root}>
     {toolbar ? toolbar(barControls) : <header className="ov-head">
-      <nav className="ov-trail" aria-label="Where in the value">
+      <nav className="ov-trail" aria-label={uiText("Where in the value")}>
         <button className="ov-crumb" disabled={!path.length} onClick={() => go([])}>{name}</button>
         {trail.map((step, i) => <span key={i}><span className="ov-sep" aria-hidden="true">›</span><button className="ov-crumb" disabled={i === trail.length - 1} onClick={() => go(path.slice(0, i + 1))}>{step.name}</button></span>)}
       </nav>
       {object && <p className="ov-meta"><Icon name={kinds[object.kind].icon} size={13} stroke={2} /><span>{kinds[object.kind].name}</span><span>{object.type}{object.size && object.kind !== 'model' ? ' · ' + object.size : ''}</span>
-        <span title={'Read ' + new Date(shown!.readAt).toLocaleString()}>{session} · after cell {shown!.afterCell} · {when(shown!.readAt)}</span></p>}
-      {object && <div className="ov-actions"><code className="ov-expression" title="The code that reaches this value">{object.expression}</code>
-        {onUse && (reading?.state === 'shown' || reading?.state === 'busy') && <button className="secondary" onClick={() => onUse(object.expression)}>Use in Notebook</button>}</div>}
+        <span title={(uiText("Read") + " ") + new Date(shown!.readAt).toLocaleString()}>{session} {uiText("· after cell")} {shown!.afterCell} · {when(shown!.readAt)}</span></p>}
+      {object && <div className="ov-actions"><code className="ov-expression" title={uiText("The code that reaches this value")}>{object.expression}</code>
+        {onUse && (reading?.state === 'shown' || reading?.state === 'busy') && <button className="secondary" onClick={() => onUse(object.expression)}>{uiText("Use in Notebook")}</button>}</div>}
     </header>}
     {(note || problem) && <p className={'ov-note' + (!problem && (reading?.state === 'busy' || reading?.state === 'shown') ? '' : ' problem')} role="status">{problem || note}
-      {busyCell && <button type="button" className="secondary" disabled={interrupting} onClick={() => void interruptBusy()}>{interrupting ? 'Interrupting…' : 'Interrupt'}</button>}
-      {reading?.state === 'none' && <button className="secondary" disabled={restoring} onClick={() => void restore()}>{restoring ? 'Restoring…' : `Restore ${session} session`}</button>}
-      {(problem || ['timeout', 'failed', 'ended'].includes(reading?.state ?? '')) && <button className="text-button" onClick={() => setAgain(n => n + 1)}>Read again</button>}</p>}
-    {!object ? (!reading && !problem ? <p className="ov-empty">Reading {name}…</p> : null) : <Body object={object} client={client} projectId={projectId} cursor={(snapshot.kernelCursor ?? snapshot.cursor)} shell={shell} compactTable={!!toolbar} sort={sort} onSort={column => { setSort(s => s?.column !== column ? { column, descending: false } : !s.descending ? { column, descending: true } : null); setOffset(0); }} onPage={setOffset} onPart={index => go([...path, index])} />}
+      {busyCell && <button type="button" className="secondary" disabled={interrupting} onClick={() => void interruptBusy()}>{interrupting ? uiText("Interrupting…") : uiText("Interrupt")}</button>}
+      {reading?.state === 'none' && <button className="secondary" disabled={restoring} onClick={() => void restore()}>{restoring ? uiText("Restoring…") : uiText("Restore {0} session", session)}</button>}
+      {(problem || ['timeout', 'failed', 'ended'].includes(reading?.state ?? '')) && <button className="text-button" onClick={() => setAgain(n => n + 1)}>{uiText("Read again")}</button>}</p>}
+    {!object ? (!reading && !problem ? <p className="ov-empty">{uiText("Reading")} {name}…</p> : null) : <Body object={object} client={client} projectId={projectId} cursor={(snapshot.kernelCursor ?? snapshot.cursor)} shell={shell} compactTable={!!toolbar} sort={sort} onSort={column => { setSort(s => s?.column !== column ? { column, descending: false } : !s.descending ? { column, descending: true } : null); setOffset(0); }} onPage={setOffset} onPart={index => go([...path, index])} />}
   </div>;
 }
 
@@ -136,18 +137,18 @@ function Body({ object, client, projectId, cursor, shell, compactTable = false, 
   const facts = object.facts.length > 0 && <dl className="ov-facts">{object.facts.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl>;
   // What the value draws when R or Python renders it: interactive SemanticFigure when the figures
   // extension described its marks, with the static PNG standing in as fallback.
-  const img = object.picture && <img className="ov-picture" alt={`${object.expression} as drawn`} width={object.picture.width} height={object.picture.height} src={'data:image/png;base64,' + object.picture.data} />;
+  const img = object.picture && <img className="ov-picture" alt={uiText("{0} as drawn", object.expression)} width={object.picture.width} height={object.picture.height} src={'data:image/png;base64,' + object.picture.data} />;
   const interactive = object.figure?.sha256 && shell?.figure
-    ? <div className="ov-figure">{shell.figure({ client, projectId, file: { sha256: object.figure.sha256 }, width: object.picture?.width ?? 1008, height: object.picture?.height ?? 720, label: object.expression, name: object.expression, cursor, fallback: img ?? <div className="ov-empty">Reading plot…</div> })}</div>
+    ? <div className="ov-figure">{shell.figure({ client, projectId, file: { sha256: object.figure.sha256 }, width: object.picture?.width ?? 1008, height: object.picture?.height ?? 720, label: object.expression, name: object.expression, cursor, fallback: img ?? <div className="ov-empty">{uiText("Reading plot…")}</div> })}</div>
     : null;
   const picture = <>{interactive ?? img}
     {object.pictureProblem && <p className="ov-small">{object.pictureProblem}</p>}
-    {!interactive && object.figureProblem && <p className="ov-small">Its marks are not selectable: {object.figureProblem}</p>}</>;
-  const text = (open: boolean) => object.text && (object.text.text || !(object.picture || object.pictureProblem)) && <Folded title={object.text.label} open={open}><pre className="ov-text">{object.text.text}</pre>{object.text.cut && <p className="ov-small">Only the first part is shown.</p>}</Folded>;
-  const parts = (open: boolean) => object.children && <Folded title={`Parts · ${object.children.total}`} open={open}><Parts children={object.children} onPart={onPart} onPage={object.kind === 'list' ? onPage : undefined} /></Folded>;
-  if (object.kind === 'table') return <>{!compactTable && facts}{object.table && <TableSection table={object.table} sort={sort} onSort={onSort} onPage={onPage} noun="rows" />}</>;
-  if (object.kind === 'model') return <>{facts}{object.table && <TableSection title="Coefficients" table={object.table} sort={sort} onSort={onSort} onPage={onPage} noun="terms" plain />}{text(false)}{parts(false)}</>;
-  if (object.kind === 'vector') return <>{facts}{object.table && <TableSection title="Counts" table={object.table} noun="values" plain />}{object.values && <Values values={object.values} onPage={onPage} />}{parts(false)}</>;
+    {!interactive && object.figureProblem && <p className="ov-small">{uiText("Its marks are not selectable:")} {object.figureProblem}</p>}</>;
+  const text = (open: boolean) => object.text && (object.text.text || !(object.picture || object.pictureProblem)) && <Folded title={object.text.label} open={open}><pre className="ov-text">{object.text.text}</pre>{object.text.cut && <p className="ov-small">{uiText("Only the first part is shown.")}</p>}</Folded>;
+  const parts = (open: boolean) => object.children && <Folded title={uiText("Parts · {0}", object.children.total)} open={open}><Parts children={object.children} onPart={onPart} onPage={object.kind === 'list' ? onPage : undefined} /></Folded>;
+  if (object.kind === 'table') return <>{!compactTable && facts}{object.table && <TableSection table={object.table} sort={sort} onSort={onSort} onPage={onPage} noun={uiText("rows")} />}</>;
+  if (object.kind === 'model') return <>{facts}{object.table && <TableSection title={uiText("Coefficients")} table={object.table} sort={sort} onSort={onSort} onPage={onPage} noun={uiText("terms")} plain />}{text(false)}{parts(false)}</>;
+  if (object.kind === 'vector') return <>{facts}{object.table && <TableSection title={uiText("Counts")} table={object.table} noun={uiText("values")} plain />}{object.values && <Values values={object.values} onPage={onPage} />}{parts(false)}</>;
   if (object.kind === 'value') return <p className="ov-value">{object.values?.items[0]?.value}</p>;
   if (object.kind === 'list') return <>{facts}{object.children ? <Parts children={object.children} onPart={onPart} onPage={onPage} /> : text(true)}</>;
   return <>{facts}{picture}{text(true)}{parts(false)}</>;
@@ -160,9 +161,9 @@ function Folded({ title, open, children }: { title: string; open: boolean; child
 function Pager({ offset, count, total, noun, onPage, step }: { offset: number; count: number; total: number; noun: string; onPage?: (offset: number) => void; step: number }) {
   if (total <= count && !offset) return null;
   return <div className="ov-pager">
-    <span>{count ? `${offset + 1}–${offset + count}` : 0} of {total} {noun}</span>
-    {onPage && <><button className="text-button" disabled={!offset} onClick={() => onPage(Math.max(0, offset - step))}>Previous</button>
-      <button className="text-button" disabled={offset + count >= total} onClick={() => onPage(offset + step)}>Next</button></>}
+    <span>{count ? `${offset + 1}–${offset + count}` : 0} {uiText("of")} {total} {noun}</span>
+    {onPage && <><button className="text-button" disabled={!offset} onClick={() => onPage(Math.max(0, offset - step))}>{uiText("Previous")}</button>
+      <button className="text-button" disabled={offset + count >= total} onClick={() => onPage(offset + step)}>{uiText("Next")}</button></>}
   </div>;
 }
 
@@ -175,17 +176,17 @@ function TableSection({ table, title, sort, onSort, onPage, noun, plain = false 
   return <section className="ov-section">
     {title && <h3>{title}</h3>}
     <div className="ov-table-scroll" ref={scroller}><table className="ov-table">
-      <thead><tr><th className="ov-rowlabel" scope="col"><span className="visually-hidden">Row</span></th>
+      <thead><tr><th className="ov-rowlabel" scope="col"><span className="visually-hidden">{uiText("Row")}</span></th>
         {table.columns.map((c, j) => { const sorted = sort?.column === j ? (sort.descending ? 'descending' : 'ascending') : undefined;
           return <th key={j} scope="col" aria-sort={sorted} className={c.numeric ? 'num' : ''}>
-            {onSort ? <button className="ov-col" title={`Sort by ${c.name}`} onClick={() => onSort(j)}><span className="ov-col-name">{c.name}</span>{sorted && <span aria-hidden="true">{sorted === 'ascending' ? '↑' : '↓'}</span>}</button> : <span className="ov-col-name">{c.name}</span>}
-            {!plain && <span className="ov-col-meta">{c.type}{c.missing ? ` · ${c.missing} missing` : ''}</span>}
+            {onSort ? <button className="ov-col" title={uiText("Sort by {0}", c.name)} onClick={() => onSort(j)}><span className="ov-col-name">{c.name}</span>{sorted && <span aria-hidden="true">{sorted === 'ascending' ? '↑' : '↓'}</span>}</button> : <span className="ov-col-name">{c.name}</span>}
+            {!plain && <span className="ov-col-meta">{c.type}{c.missing ? (" " + uiText("· {0} missing", c.missing)) : ''}</span>}
             {!plain && c.summary && <span className="ov-col-meta">{c.summary}</span>}
           </th>; })}</tr></thead>
       <tbody>{table.rowLabels.map((label, i) => <tr key={i}><th scope="row" className="ov-rowlabel">{label}</th>{table.columns.map((c, j) => <td key={j} className={c.numeric ? 'num' : ''}>{c.values[i]}</td>)}</tr>)}</tbody>
     </table></div>
     <Pager offset={table.offset} count={table.rowLabels.length} total={table.rows} noun={noun} onPage={onPage} step={objectViewLimits.rows} />
-    {table.columnsTotal > table.columns.length && <p className="ov-small">{table.columnsTotal - table.columns.length} more columns are not shown.</p>}
+    {table.columnsTotal > table.columns.length && <p className="ov-small">{table.columnsTotal - table.columns.length} {uiText("more columns are not shown.")}</p>}
     {table.sortRefused && <p className="ov-small">{table.sortRefused}</p>}
   </section>;
 }
@@ -193,11 +194,11 @@ function TableSection({ table, title, sort, onSort, onPage, noun, plain = false 
 function Values({ values, onPage }: { values: NonNullable<Described['values']>; onPage: (offset: number) => void }) {
   const named = values.items.some(item => item.name !== null);
   return <section className="ov-section">
-    <h3>Values</h3>
+    <h3>{uiText("Values")}</h3>
     <ol className={'ov-values' + (named ? ' named' : '')} start={values.offset + 1}>
       {values.items.map((item, i) => <li key={i}>{named && <span className="ov-value-name">{item.name ?? ''}</span>}<span className="ov-value-text">{item.value}</span></li>)}
     </ol>
-    <Pager offset={values.offset} count={values.items.length} total={values.total} noun="values" onPage={onPage} step={objectViewLimits.rows} />
+    <Pager offset={values.offset} count={values.items.length} total={values.total} noun={uiText("values")} onPage={onPage} step={objectViewLimits.rows} />
   </section>;
 }
 
@@ -208,6 +209,6 @@ function Parts({ children, onPart, onPage }: { children: NonNullable<Described['
         <span className="ov-part-name">{part.name}</span><span className="ov-part-type">{part.type}{part.size ? ' · ' + part.size : ''}</span>
         <span className="ov-part-summary">{part.summary}</span><Icon name="chevron" size={12} stroke={2} />
       </button></li>)}</ul>
-    <Pager offset={children.offset} count={children.items.length} total={children.total} noun="parts" onPage={onPage} step={objectViewLimits.rows} />
+    <Pager offset={children.offset} count={children.items.length} total={children.total} noun={uiText("parts")} onPage={onPage} step={objectViewLimits.rows} />
   </section>;
 }

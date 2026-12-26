@@ -1,3 +1,4 @@
+import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // What a Tables card shows below the full grid: a count, a few rows by key, one
 // cell, or a recorded comparison. DOM-free so subset reading and hidden notes are
 // checked in Node. Every read is one bounded data.page on a published version.
@@ -76,15 +77,15 @@ export function subsetSize(subset: Subset | null, page: Pick<Page, 'total' | 'fi
   return subset && 'keys' in subset ? subset.keys.length : subset?.filter ? page.filtered : page.total;
 }
 
-const opText = { eq: 'is', lt: '<', gt: '>', isNull: 'is empty' } as const;
+const opText = { eq: 'is', lt: '<', gt: '>', get isNull() { return uiText("is empty"); } } as const;
 export function describeFilter(filter: Filter) {
-  return filter.op === 'isNull' ? `${filter.column} is empty` : `${filter.column} ${opText[filter.op]} ${formatValue(filter.value ?? null)}`;
+  return filter.op === 'isNull' ? uiText("{0} is empty", filter.column) : `${filter.column} ${opText[filter.op]} ${formatValue(filter.value ?? null)}`;
 }
 export function describeSubset(subset: Subset | null) {
-  if (!subset) return 'All rows';
+  if (!subset) return uiText("All rows");
   if (subset.label) return subset.label;
-  if ('keys' in subset) return subset.keys.length <= 3 ? subset.keys.join(', ') : `${subset.keys.slice(0, 2).join(', ')} and ${subset.keys.length - 2} more`;
-  const parts = [subset.filter && describeFilter(subset.filter), subset.sort && `by ${subset.sort.column} ${subset.sort.direction === 'desc' ? '↓' : '↑'}`].filter(Boolean);
+  if ('keys' in subset) return subset.keys.length <= 3 ? subset.keys.join(', ') : uiText("{0} and {1} more", subset.keys.slice(0, 2).join(', '), subset.keys.length - 2);
+  const parts = [subset.filter && describeFilter(subset.filter), subset.sort && uiText("by {0} {1}", subset.sort.column, subset.sort.direction === 'desc' ? '↓' : '↑')].filter(Boolean);
   return parts.join(' · ');
 }
 
@@ -110,11 +111,11 @@ export function formatValue(value: unknown) {
     if (!Number.isFinite(value)) return String(value);
     const abs = Math.abs(value);
     if (abs !== 0 && (abs < 1e-3 || abs >= 1e7)) return value.toExponential(1).replace('e+', 'e');
-    return Number.isInteger(value) ? value.toLocaleString('en-US') : String(Number(value.toPrecision(4)));
+    return Number.isInteger(value) ? value.toLocaleString(uiLocale()) : String(Number(value.toPrecision(4)));
   }
   return String(value);
 }
-export const count = (n: number, one: string, many = one + 's') => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+export const count = (n: number, one: string, many = uiLocale() === 'zh-CN' ? one : one + 's') => `${n.toLocaleString(uiLocale())} ${n === 1 ? one : many}`;
 
 // Columns a form draws: the key first, then the ones the Agent highlighted or
 // that are new against the earlier version, then the rest in table order.
@@ -132,19 +133,19 @@ export const highlightOf = (params: Record<string, unknown>) => Array.isArray(pa
 
 // What a form leaves out, counted from the whole table.
 export function hiddenNote(form: string, show: string, facts: { total: number; shownRows?: number; inSubset?: number; columns: number; shownColumns?: number; compared?: { total: number; listed: number } }) {
-  if (form === 'card' && show === 'count') return 'Not shown: all rows';
-  if (form === 'card' && show === 'cell') return 'Not shown: every other cell';
+  if (form === 'card' && show === 'count') return uiText("Not shown: all rows");
+  if (form === 'card' && show === 'cell') return uiText("Not shown: every other cell");
   if (form === 'compare' && facts.compared) {
     const rest = facts.compared.total - facts.compared.listed;
-    return rest > 0 ? `Not shown: ${count(rest, 'other compared row')}` : '';
+    return rest > 0 ? uiText("Not shown: {0}", count(rest, uiText("other compared row"))) : '';
   }
   const parts: string[] = [];
   const outside = facts.total - (facts.inSubset ?? facts.total), unshown = (facts.inSubset ?? facts.total) - (facts.shownRows ?? 0);
-  if (outside > 0) parts.push(count(outside, 'row') + ' outside this subset');
-  if (unshown > 0) parts.push(count(unshown, 'more row') + (outside > 0 ? ' in it' : ''));
+  if (outside > 0) parts.push(count(outside, uiText("row")) + (" " + uiText("outside this subset")));
+  if (unshown > 0) parts.push(count(unshown, uiText("more row")) + (outside > 0 ? (" " + uiText("in it")) : ''));
   const columns = facts.columns - (facts.shownColumns ?? facts.columns);
-  if (columns > 0) parts.push(count(columns, 'more column'));
-  return parts.length ? 'Not shown: ' + parts.join(' · ') : '';
+  if (columns > 0) parts.push(count(columns, uiText("more column")));
+  return parts.length ? (uiText("Not shown:") + " ") + parts.join(' · ') : '';
 }
 
 // A recorded comparison: what data.compare kept with the comparison table.

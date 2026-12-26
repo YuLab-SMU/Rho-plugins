@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Optional browser entry for rho.editor. The application supplies a scoped
 // client and a place in its context panel; this entry never imports the shell.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -101,7 +102,7 @@ function injectStyles() {
   const style = document.createElement('style'); style.dataset.owner = 'rho-plugins.documents'; style.textContent = styles; document.head.append(style);
 }
 
-const ago = (at: string) => { const s = Math.max(0, (Date.now() - Date.parse(at)) / 1000); return s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+const ago = (at: string) => { const s = Math.max(0, (Date.now() - Date.parse(at)) / 1000); return s < 60 ? uiText("just now") : s < 3600 ? Math.round(s / 60) + (" " + uiText("min ago")) : new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
 
 function Changes({ sync, me, canRevert }: { sync: DocumentSync; me?: string; canRevert: boolean }) {
   const buffer = sync.confirmed;
@@ -113,17 +114,17 @@ function Changes({ sync, me, canRevert }: { sync: DocumentSync; me?: string; can
     setOpen(group.groupId); setShown(null);
     try { const { before, after } = await sync.before(group); setShown(excerpt(before, after)); } catch { setShown('unavailable'); }
   };
-  return <section className="rho-doc-changes" aria-label="Changes">
-    <h3>Changes</h3>
-    {list.length === 0 ? <p className="what">No edits yet.</p> : <ul>{list.map(group => {
+  return <section className="rho-doc-changes" aria-label={uiText("Changes")}>
+    <h3>{uiText("Changes")}</h3>
+    {list.length === 0 ? <p className="what">{uiText("No edits yet.")}</p> : <ul>{list.map(group => {
       const agent = group.author.startsWith('agent:');
       return <li key={group.groupId + group.changeIds[0]} className={agent ? 'agent' : undefined}>
-        <span><span className="who">{authorLabel(group.author, me)}</span> · <span className="what">{describe(group)} · {ago(group.at)}{group.author === me && group.kind === 'edit' ? ' · ⌘Z undoes only your edits' : ''}</span></span>
+        <span><span className="who">{authorLabel(group.author, me)}</span> · <span className="what">{describe(group)} · {ago(group.at)}{group.author === me && group.kind === 'edit' ? (" " + uiText("· ⌘Z undoes only your edits")) : ''}</span></span>
         {group.kind === 'edit' && <span className="row">
-          <button aria-expanded={open === group.groupId} onClick={() => void toggle(group)}>{open === group.groupId ? 'Hide before' : 'Show before'}</button>
-          {agent && group.active && canRevert && <button onClick={() => void sync.revert(group)}>Revert</button>}
+          <button aria-expanded={open === group.groupId} onClick={() => void toggle(group)}>{open === group.groupId ? uiText("Hide before") : uiText("Show before")}</button>
+          {agent && group.active && canRevert && <button onClick={() => void sync.revert(group)}>{uiText("Revert")}</button>}
         </span>}
-        {open === group.groupId && (shown === 'unavailable' ? <span className="what">The text before this change is no longer kept.</span> : shown && <pre>{shown.lead}<del>{shown.removed}</del><ins>{shown.inserted}</ins>{shown.trail}</pre>)}
+        {open === group.groupId && (shown === 'unavailable' ? <span className="what">{uiText("The text before this change is no longer kept.")}</span> : shown && <pre>{shown.lead}<del>{shown.removed}</del><ins>{shown.inserted}</ins>{shown.trail}</pre>)}
       </li>;
     })}</ul>}
   </section>;
@@ -148,13 +149,13 @@ function PinnedDocumentView({ view, projectId, client, documentId, version, exte
     void readPinned(client, projectId, documentId, version).then(({ content, path }) => {
       if (disposed || !host.current) return;
       editor = new EditorView({ parent: host.current, doc: content, extensions: [lineNumbers(), EditorView.lineWrapping, theme, added.of([]), EditorView.editable.of(false),
-        EditorView.contentAttributes.of({ 'aria-label': String(view.props.title ?? 'Document'), 'aria-readonly': 'true' })] });
+        EditorView.contentAttributes.of({ 'aria-label': String(view.props.title ?? uiText("Document")), 'aria-readonly': 'true' })] });
       if (extensionsFor) void Promise.resolve().then(() => extensionsFor(path)).then(more => { if (!disposed) editor?.dispatch({ effects: added.reconfigure(more) }); }, () => undefined);
     }, error => { if (!disposed) setFailure(error.message); });
     return () => { disposed = true; editor?.destroy(); };
   }, [client, projectId, documentId, version, attempt, extensionsFor]);
-  return <div className="rho-doc"><p className="rho-doc-exact">Showing version {version}. This view is pinned and can’t be edited here.</p>
-    {failure && <div className="rho-doc-band" role="alert"><span className="rho-doc-fill">{failure}</span><button onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
+  return <div className="rho-doc"><p className="rho-doc-exact">{uiText("Showing version")} {version}{uiText(". This view is pinned and can’t be edited here.")}</p>
+    {failure && <div className="rho-doc-band" role="alert"><span className="rho-doc-fill">{failure}</span><button onClick={() => setAttempt(n => n + 1)}>{uiText("Try again")}</button></div>}
     <div className="rho-doc-editor" ref={host} />
   </div>;
 }
@@ -185,7 +186,7 @@ function LiveDocumentView({ view, projectId, client, active, documentVersion, do
   useEffect(() => {
     if (!host.current || !documentId) return;
     const setup: Extension[] = [...(appearance === 'message' ? [] : [lineNumbers()]), EditorView.lineWrapping, theme, added.of(applied.current), agentMarks,
-      EditorView.contentAttributes.of({ 'aria-label': String(view.props.title ?? 'Document'), spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' }),
+      EditorView.contentAttributes.of({ 'aria-label': String(view.props.title ?? uiText("Document")), spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' }),
       EditorView.editable.of(!readOnly),
       EditorState.transactionFilter.of(tr => {
         if (!tr.docChanged || tr.annotation(remote)) return tr;
@@ -227,7 +228,7 @@ function LiveDocumentView({ view, projectId, client, active, documentVersion, do
       },
     };
     const detach = sync.attach(port);
-    if (!sync.confirmed) sync.load().catch(error => setFailure(error?.message ?? 'This document could not be read.'));
+    if (!sync.confirmed) sync.load().catch(error => setFailure(error?.message ?? uiText("This document could not be read.")));
     else port.replace(sync.sent);
     return () => { detach(); cm.destroy(); editor.current = null; editorCallback.current?.(null); };
   }, [sync, documentId, readOnly, saveable, appearance]);
@@ -260,29 +261,29 @@ function LiveDocumentView({ view, projectId, client, active, documentVersion, do
     cm.dispatch({ effects: marks.of(showAgent ? agentRanges : []) });
   }, [sync, tick, agentRanges, showAgent]);
 
-  if (!documentId) return <div className="rho-doc"><p className="rho-doc-exact">This view has no document.</p></div>;
+  if (!documentId) return <div className="rho-doc"><p className="rho-doc-exact">{uiText("This view has no document.")}</p></div>;
   const changes = <Changes sync={sync} me={sync.me} canRevert={!readOnly} />;
   // The header offers what can be done now: Save while text differs from the file, Review with a
   // selection, the highlight switch while there are edits to highlight.
   const server = sync.confirmed?.server;
   const file = server && sync.confirmed!.path.slice(('server://' + server.placeId + '/').length);
   const checking = server && sync.confirmed?.pendingSave;
-  const label = server ? checking ? 'Retry save' : 'Save to server' : 'Save';
-  const save = saveable && sync.confirmed?.dirty && <button type="button" className="rho-doc-save" aria-label={server ? label : 'Save document'} disabled={!!sync.aside || composing || sync.saving}
-    onClick={() => void sync.save()}>{sync.saving ? 'Saving…' : label}</button>;
+  const label = server ? checking ? uiText("Retry save") : uiText("Save to server") : uiText("Save");
+  const save = saveable && sync.confirmed?.dirty && <button type="button" className="rho-doc-save" aria-label={server ? label : uiText("Save document")} disabled={!!sync.aside || composing || sync.saving}
+    onClick={() => void sync.save()}>{sync.saving ? uiText("Saving…") : label}</button>;
   return <div className={'rho-doc' + (appearance === 'message' ? ' rho-doc-message' : '')} data-active={active || undefined}>
     {server && <div className="rho-doc-server">
       <span title={server.folder.replace(/\/$/, '') + '/' + file}><strong>{server.destination}</strong> · {file}</span>
-      <small role="status">{sync.saving ? 'Saving…' : checking ? 'Save unconfirmed' : sync.confirmed?.dirty || sync.busy ? 'Unsaved' : 'On server'}</small>
+      <small role="status">{sync.saving ? uiText("Saving…") : checking ? uiText("Save unconfirmed") : sync.confirmed?.dirty || sync.busy ? uiText("Unsaved") : uiText("On server")}</small>
     </div>}
-    {!editable && <p className="rho-doc-exact">This tab can read this document but not edit it.</p>}
-    {failure && <div className="rho-doc-band" role="alert"><span className="rho-doc-fill">{failure}</span><button onClick={() => { setFailure(''); void sync.load().catch(e => setFailure(e?.message ?? 'This document could not be read.')); }}>Try again</button></div>}
-    {sync.aside && <div className="rho-doc-band" role="status"><span className="rho-doc-fill">The text changed while you were typing. Your last keystrokes were kept aside.</span>
-      <button onClick={() => void navigator.clipboard?.writeText(sync.aside!.text)}>Copy them</button><button onClick={() => sync.discardAside()}>Dismiss</button></div>}
+    {!editable && <p className="rho-doc-exact">{uiText("This tab can read this document but not edit it.")}</p>}
+    {failure && <div className="rho-doc-band" role="alert"><span className="rho-doc-fill">{failure}</span><button onClick={() => { setFailure(''); void sync.load().catch(e => setFailure(e?.message ?? uiText("This document could not be read."))); }}>{uiText("Try again")}</button></div>}
+    {sync.aside && <div className="rho-doc-band" role="status"><span className="rho-doc-fill">{uiText("The text changed while you were typing. Your last keystrokes were kept aside.")}</span>
+      <button onClick={() => void navigator.clipboard?.writeText(sync.aside!.text)}>{uiText("Copy them")}</button><button onClick={() => sync.discardAside()}>{uiText("Dismiss")}</button></div>}
     {sync.notice && <div className="rho-doc-band" role="status"><span className="rho-doc-fill">{sync.notice}</span></div>}
-    {sync.unconfirmed && <div className="rho-doc-band" role="status" data-rho-unconfirmed=""><span className="rho-doc-fill">Your last change is not confirmed yet. It stays here and is sent again until Rho answers.</span></div>}
+    {sync.unconfirmed && <div className="rho-doc-band" role="status" data-rho-unconfirmed=""><span className="rho-doc-fill">{uiText("Your last change is not confirmed yet. It stays here and is sent again until Rho answers.")}</span></div>}
     <div className="rho-doc-editor" ref={host} />
-    {active && headerTarget && createPortal(<>{save}{reviewSelection && range && <button disabled={!sync.confirmed || sync.busy || composing || sync.sent !== sync.confirmed.content || !!sync.aside} onClick={() => range && sync.confirmed && reviewSelection({ kind: 'document', documentId, version: sync.confirmed.version, from: range.from, to: range.to })}>Review selected text</button>}{askable && appearance === 'document' && <AskAboutSelection client={client} projectId={projectId} documentId={documentId} range={range} version={sync.confirmed && !sync.busy && !sync.aside && !composing && sync.sent === sync.confirmed.content ? sync.confirmed.version : null} />}{agentRanges.length > 0 && <label className="rho-doc-highlight"><input type="checkbox" checked={showAgent} onChange={e => setShowAgent(e.target.checked)} />Highlight changes</label>}</>, headerTarget)}
+    {active && headerTarget && createPortal(<>{save}{reviewSelection && range && <button disabled={!sync.confirmed || sync.busy || composing || sync.sent !== sync.confirmed.content || !!sync.aside} onClick={() => range && sync.confirmed && reviewSelection({ kind: 'document', documentId, version: sync.confirmed.version, from: range.from, to: range.to })}>{uiText("Review selected text")}</button>}{askable && appearance === 'document' && <AskAboutSelection client={client} projectId={projectId} documentId={documentId} range={range} version={sync.confirmed && !sync.busy && !sync.aside && !composing && sync.sent === sync.confirmed.content ? sync.confirmed.version : null} />}{agentRanges.length > 0 && <label className="rho-doc-highlight"><input type="checkbox" checked={showAgent} onChange={e => setShowAgent(e.target.checked)} />{uiText("Highlight changes")}</label>}</>, headerTarget)}
     {active && !headerTarget && save && <div className="rho-doc-band">{save}</div>}
     {active && (contextTarget ? createPortal(changes, contextTarget) : contextTarget === null ? null : <div style={{ padding: '8px 12px', borderTop: '1px solid var(--border,#e4e7eb)', maxHeight: '40%', overflow: 'auto' }}>{changes}</div>)}
   </div>;
@@ -304,16 +305,16 @@ function AskAboutSelection({ client, projectId, documentId, range, version }: { 
       const lines = range.lines[0] === range.lines[1] ? `line ${range.lines[0]}` : `lines ${range.lines[0]}–${range.lines[1]}`;
       setPrepared({ unsaved: source.dirty, request: `Read Rho context ${context.contextId}: ${lines} of ${source.path} at buffer version ${source.version}, ${source.dirty ? 'unsaved text that differs from the file on disk' : 'the same as the saved file'}.` });
     } catch (error: any) {
-      setProblem(error?.error?.kind === 'stale' || error?.kind === 'stale' ? 'The text changed after you selected it. Select it again.' : error?.error?.message ?? error?.message ?? 'The selection could not be prepared.');
+      setProblem(error?.error?.kind === 'stale' || error?.kind === 'stale' ? uiText("The text changed after you selected it. Select it again.") : error?.error?.message ?? error?.message ?? uiText("The selection could not be prepared."));
     } finally { setBusy(false); }
   }
   async function copy() {
     if (!prepared) return;
-    try { await navigator.clipboard.writeText(prepared.request); setCopied(true); } catch { setProblem('Could not copy. Try again.'); }
+    try { await navigator.clipboard.writeText(prepared.request); setCopied(true); } catch { setProblem(uiText("Could not copy. Try again.")); }
   }
   return <>{prepared
-    ? <button type="button" onClick={copy} title={prepared.unsaved ? 'The selected text is unsaved' : 'The selected text matches the saved file'}>{copied ? 'Copied' : 'Copy request for the Agent'}</button>
-    : <button type="button" disabled={busy || version === null} title={version === null ? 'Wait until your typing is saved to the shared buffer' : undefined} onClick={ask}>{busy ? 'Preparing…' : 'Ask the Agent about this'}</button>}
+    ? <button type="button" onClick={copy} title={prepared.unsaved ? uiText("The selected text is unsaved") : uiText("The selected text matches the saved file")}>{copied ? uiText("Copied") : uiText("Copy request for the Agent")}</button>
+    : <button type="button" disabled={busy || version === null} title={version === null ? uiText("Wait until your typing is saved to the shared buffer") : undefined} onClick={ask}>{busy ? uiText("Preparing…") : uiText("Ask the Agent about this")}</button>}
     {problem && <span role="alert" className="rho-doc-problem">{problem}</span>}</>;
 }
 

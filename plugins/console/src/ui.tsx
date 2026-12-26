@@ -1,3 +1,4 @@
+import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // The browser entry for the person's command line: a line to run a command in the project folder
 // with their shell, and the record of each command they ran there, its output read as it arrives.
 // The page that shows them places the records among its own, such as the Agent's commands, and
@@ -11,7 +12,7 @@ export type { TerminalCommand };
 // The protected resource is this tab: it shows at most this much of one command's output, reads a
 // running command again this often, and lists this many of the newest commands.
 export const consoleViewLimits = { shownBytes: 256 * 1024, pollMs: 700, listed: 50, pageChars: 64 * 1024 };
-const failure = (error: unknown) => error instanceof Error ? error.message : 'The Console could not be reached.';
+const failure = (error: unknown) => error instanceof Error ? error.message : uiText("The Console could not be reached.");
 const refused = (error: unknown) => ['unavailable', 'unauthorized'].includes((error as { error?: { kind?: string } } | null)?.error?.kind ?? '');
 const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 function durationText(ms: number) {
@@ -73,7 +74,7 @@ export function useCommandLine(client: UiClient, projectId: string, { onRan, cen
     catch (error) { setProblem(failure(error)); }
   }
   // A command from elsewhere waits in the line for the person to check and run.
-  const occupied = 'There is a command in the prompt. Finish or clear it before loading another.';
+  const occupied = uiText("There is a command in the prompt. Finish or clear it before loading another.");
   function prepare(command: string, from: string) {
     if (busy) return;
     if (draft && draft !== command) {
@@ -81,7 +82,7 @@ export function useCommandLine(client: UiClient, projectId: string, { onRan, cen
       input.current?.focus();
       return;
     }
-    setDraft(command); setNote('From ' + from + '. Check it, then press Run.'); setProblem('');
+    setDraft(command); setNote((uiText("From") + " ") + from + uiText(". Check it, then press Run.")); setProblem('');
     if (center) input.current?.scrollIntoView({ block: 'center' });
     input.current?.focus();
   }
@@ -119,7 +120,7 @@ export function CommandLine({ folder, line, problem, placeholder = 'python3 anal
     return false;
   };
   return <form className="console-prompt" onSubmit={event => { event.preventDefault(); void line.start(draft); }}>
-    <label htmlFor={id} className="console-prompt-label">Run a command in <strong>{folder}</strong></label>
+    <label htmlFor={id} className="console-prompt-label">{uiText("Run a command in")} <strong>{folder}</strong></label>
     <div className="console-line">
       <span aria-hidden="true">$</span>
       <textarea id={id} ref={input} rows={lines} value={draft} spellCheck={false} autoComplete="off" autoCapitalize="off" placeholder={placeholder}
@@ -135,7 +136,7 @@ export function CommandLine({ folder, line, problem, placeholder = 'python3 anal
           if (isImeBlocked(event)) { if (event.key === 'Escape') event.stopPropagation(); return; }
           if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void line.start(draft); }
         }} />
-      <button type="submit" className="primary" disabled={busy || !draft.trim()}>{busy ? 'Starting…' : 'Run'}</button>
+      <button type="submit" className="primary" disabled={busy || !draft.trim()}>{busy ? uiText("Starting…") : uiText("Run")}</button>
     </div>
     {note && <p className="console-note">{note}</p>}
     {shown && <p className="inline-error" role="alert">{shown}</p>}
@@ -168,8 +169,8 @@ function useOutput(client: UiClient, projectId: string, record: ConsoleCommand, 
   return out;
 }
 
-const ended = (r: ConsoleCommand) => r.state === 'running' ? 'Running' : r.state === 'stopped' ? 'Stopped' : r.state === 'continuing' ? 'Still running outside Rho' : r.state === 'unknown' ? 'Outcome unknown' : r.state === 'not-started' ? 'Did not start'
-  : r.exit?.signal ? 'Ended by ' + r.exit.signal : 'Exit ' + (r.exit?.code ?? '?');
+const ended = (r: ConsoleCommand) => r.state === 'running' ? uiText("Running") : r.state === 'stopped' ? uiText("Stopped") : r.state === 'continuing' ? uiText("Still running outside Rho") : r.state === 'unknown' ? uiText("Outcome unknown") : r.state === 'not-started' ? uiText("Did not start")
+  : r.exit?.signal ? (uiText("Ended by") + " ") + r.exit.signal : (uiText("Exit") + " ") + (r.exit?.code ?? '?');
 // One command the person ran: when, the words, and how it ended when that was not a clean exit;
 // opened, its output. `after` is what the page shows under it, such as the files that changed
 // while it ran; `made` marks a record that made something.
@@ -191,20 +192,20 @@ export function CommandRecord({ record, client, projectId, made, after, onRunAga
         <span className={'console-end' + (running ? ' running' : clean ? '' : ' problem')}>{ending}</span>
       </summary>
       <div className="console-detail">
-      {record.cwd && <p className="console-note">In {record.cwd}/</p>}
-      {out.text ? <pre className="console-output" ref={e => { if (e && running) e.scrollTop = e.scrollHeight; }}>{out.text}</pre> : <p className="console-note">{running ? 'Waiting for output…' : out.problem ? '' : 'It printed nothing.'}</p>}
-      {out.more && <p className="console-note">Showing the first {(consoleViewLimits.shownBytes / 1024).toFixed(0)} KiB of {record.kept.toLocaleString('en-US')} kept bytes.</p>}
-      {record.cut && !running && <p className="console-note">It printed {record.bytes.toLocaleString('en-US')} bytes; the middle was not kept.</p>}
+      {record.cwd && <p className="console-note">{uiText("In")} {record.cwd}/</p>}
+      {out.text ? <pre className="console-output" ref={e => { if (e && running) e.scrollTop = e.scrollHeight; }}>{out.text}</pre> : <p className="console-note">{running ? uiText("Waiting for output…") : out.problem ? '' : uiText("It printed nothing.")}</p>}
+      {out.more && <p className="console-note">{uiText("Showing the first")} {(consoleViewLimits.shownBytes / 1024).toFixed(0)} {uiText("KiB of")} {record.kept.toLocaleString(uiLocale())} {uiText("kept bytes.")}</p>}
+      {record.cut && !running && <p className="console-note">{uiText("It printed")} {record.bytes.toLocaleString(uiLocale())} {uiText("bytes; the middle was not kept.")}</p>}
       {record.problem && <p className="console-note">{record.problem}</p>}
       {out.problem && <p className="inline-error" role="alert">{out.problem}</p>}
       {!running && record.state !== 'continuing' && <div className="console-actions">
-        {onEdit && <button className="text-button console-again" onClick={() => onEdit(record)}>Edit command</button>}
-        <button className="text-button console-again" onClick={() => onRunAgain(record)}>Run again</button>
+        {onEdit && <button className="text-button console-again" onClick={() => onEdit(record)}>{uiText("Edit command")}</button>}
+        <button className="text-button console-again" onClick={() => onRunAgain(record)}>{uiText("Run again")}</button>
       </div>}
       </div>
     </details>
     {after}
-    {running && <div className="console-actions"><button className="text-button console-again" disabled={!!record.stop} onClick={() => onStop(record)}>{record.stop ? 'Stopping…' : 'Stop'}</button></div>}
+    {running && <div className="console-actions"><button className="text-button console-again" disabled={!!record.stop} onClick={() => onStop(record)}>{record.stop ? uiText("Stopping…") : uiText("Stop")}</button></div>}
   </li>;
 }
 
@@ -237,17 +238,17 @@ export function TerminalOutput({ command, client, projectId }: { command: Pick<T
   const moreText = command.outputBytes > new TextEncoder().encode(command.output).length + 1;
   if (shown) return <>
     {shown.screens.map((screen, i) => <figure key={i} className="console-screen">
-      <figcaption className="console-note">{shown.screens.length > 1 ? `Full screen ${i + 1} of ${shown.screens.length}` : 'The full screen'} it showed at {clock(Date.parse(screen.at))}</figcaption>
+      <figcaption className="console-note">{shown.screens.length > 1 ? uiText("Full screen {0} of {1}", i + 1, shown.screens.length) : uiText("The full screen")} {uiText("it showed at")} {clock(Date.parse(screen.at))}</figcaption>
       <pre className="console-output">{shownLines(screen.lines).join('\n')}</pre>
     </figure>)}
-    {shown.text && <pre className="console-output long">{shown.gap && shown.text.length > shown.gap.at ? <>{shown.text.slice(0, shown.gap.at)}<span className="console-gap">{sizeText(shown.gap.bytes)} in the middle is not kept</span>{shown.text.slice(shown.gap.at)}</> : shown.text}</pre>}
-    {shown.more && <div className="console-actions"><button type="button" className="console-again" disabled={busy} onClick={() => read(shown.next)}>{busy ? 'Reading…' : 'Show more'}</button></div>}
+    {shown.text && <pre className="console-output long">{shown.gap && shown.text.length > shown.gap.at ? <>{shown.text.slice(0, shown.gap.at)}<span className="console-gap">{sizeText(shown.gap.bytes)} {uiText("in the middle is not kept")}</span>{shown.text.slice(shown.gap.at)}</> : shown.text}</pre>}
+    {shown.more && <div className="console-actions"><button type="button" className="console-again" disabled={busy} onClick={() => read(shown.next)}>{busy ? uiText("Reading…") : uiText("Show more")}</button></div>}
     {shown.problem && <p className="console-note">{shown.problem}</p>}
   </>;
   return <>
-    {command.output ? <pre className="console-output">{command.output}</pre> : <p className="console-note">{command.state === 'running' ? 'Running. Its output shows in the terminal.' : command.screens ? 'It drew on the full screen and printed nothing after.' : 'It printed nothing.'}</p>}
+    {command.output ? <pre className="console-output">{command.output}</pre> : <p className="console-note">{command.state === 'running' ? uiText("Running. Its output shows in the terminal.") : command.screens ? uiText("It drew on the full screen and printed nothing after.") : uiText("It printed nothing.")}</p>}
     {command.stored && client && <div className="console-actions"><button type="button" className="console-again" disabled={busy} onClick={() => read(0)}>
-      {busy ? 'Reading…' : moreText ? `Show all it printed · ${sizeText(command.outputBytes)}${command.screens ? ', and the full screen' : ''}` : 'Show the full screen it drew'}
+      {busy ? uiText("Reading…") : moreText ? uiText("Show all it printed · {0}{1}", sizeText(command.outputBytes), command.screens ? uiText(", and the full screen") : '') : uiText("Show the full screen it drew")}
     </button></div>}
     {command.problem && <p className="console-note">{command.problem}</p>}
   </>;
@@ -260,7 +261,7 @@ export function TerminalCommandRecord({ command, who, made, after, client, proje
   useEffect(() => { if (!running) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [running]);
   const took = (command.endedAt ? Date.parse(command.endedAt) : now) - Date.parse(command.startedAt);
   const clean = command.state === 'exited' && command.exit === 0;
-  const ending = [running ? 'Running' : command.state === 'unknown' ? 'Outcome unknown' : clean ? '' : 'Exit ' + (command.exit ?? '?'), took >= 1000 ? durationText(took) : ''].filter(Boolean).join(' · ');
+  const ending = [running ? uiText("Running") : command.state === 'unknown' ? uiText("Outcome unknown") : clean ? '' : (uiText("Exit") + " ") + (command.exit ?? '?'), took >= 1000 ? durationText(took) : ''].filter(Boolean).join(' · ');
   const names = command.by.map(who), typed = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names.at(-1) : names[0];
   const agent = command.by.some(by => by !== 'browser:local');
   return <li className={'console-command terminal-command' + (made || running ? ' made' : '') + (!clean && !running ? ' problem' : '')}>
@@ -271,7 +272,7 @@ export function TerminalCommandRecord({ command, who, made, after, client, proje
         <span className={'console-end' + (running ? ' running' : clean ? '' : ' problem')}>{ending}</span>
       </summary>
       <div className="console-detail">
-        <p className="console-note">In {command.cwd ? command.cwd + '/' : 'the project folder'}{command.by.length > 1 ? ' · typed by ' + typed : ''}</p>
+        <p className="console-note">{uiText("In")} {command.cwd ? command.cwd + '/' : uiText("the project folder")}{command.by.length > 1 ? (" " + uiText("· typed by") + " ") + typed : ''}</p>
         <TerminalOutput command={command} client={client} projectId={projectId} />
       </div>
     </details>

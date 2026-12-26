@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { statements, unfinished } from './statements.js';
 import { cellRelations, type CellRelations, type LineageCell } from './lineage.js';
@@ -28,7 +29,7 @@ export const languageName: Record<Language, string> = { r: 'R', python: 'Python'
 // A Notebook view at least this wide shows the sessions beside the cells.
 export const notebookViewLimits = { cells: 500, codeLines: 14, outputLines: 12, railPlots: 12, cachedPlots: 64, wideViewPx: 840, helpCodeChars: 2400, helpOutputChars: 2000 };
 const me = 'browser:local';
-const failure = (error: unknown) => error instanceof Error ? error.message : 'The live session could not be reached.';
+const failure = (error: unknown) => error instanceof Error ? error.message : uiText("The live session could not be reached.");
 export const at = (iso: string) => clock(Date.parse(iso));
 
 interface Author { name: string; conversationId?: string; title?: string }
@@ -37,7 +38,7 @@ export function useAuthors(snapshot: UiSnapshot) {
     const byPrincipal = new Map<string, Author>();
     for (const c of snapshot.conversations ?? []) if (c.principal) byPrincipal.set(c.principal, { name: agentName(c.client), conversationId: c.conversationId, title: c.title ?? undefined });
     const names = agentNames(snapshot);
-    return (by: string): Author => by === me ? { name: 'You' } : byPrincipal.get(by) ?? { name: names.get(by) ?? 'An Agent' };
+    return (by: string): Author => by === me ? { name: uiText("You") } : byPrincipal.get(by) ?? { name: names.get(by) ?? uiText("An Agent") };
   }, [snapshot.conversations, snapshot.agents]);
 }
 
@@ -120,8 +121,8 @@ export function PlotPreview({ client, projectId, cellId, plot, label }: {
   client: UiClient; projectId: string; cellId: string; plot: number; label: string;
 }) {
   const { src, problem } = usePlot(client, projectId, cellId, plot);
-  if (problem) return <span role="status" data-rho-view-state="error">This plot could not be read. {problem}</span>;
-  return src ? <img src={src} alt={label}/> : <span className="nb-plot-wait" aria-label="Reading the plot"/>;
+  if (problem) return <span role="status" data-rho-view-state="error">{uiText("This plot could not be read.")} {problem}</span>;
+  return src ? <img src={src} alt={label}/> : <span className="nb-plot-wait" aria-label={uiText("Reading the plot")}/>;
 }
 
 // What a figure on this page needs from it: who ran what, and the page's event cursor.
@@ -135,25 +136,25 @@ function WithFacts({ snapshot, children }: { snapshot: UiSnapshot; children: Rea
 function useFigure(client: UiClient, projectId: string, cell: Cell, output: Output, label: string, picture: ReactNode, fit = false) {
   const { figure } = useShell(), facts = useContext(FigureFacts);
   if (!output.figure || !figure) return null;
-  return figure({ client, projectId, cellId: cell.cellId, plot: output.plot!, width: output.width || 1008, height: output.height || 720, label, name: `${languageName[cell.language]} cell ${cell.number}, plot ${output.plot}`, fit, cursor: facts.cursor, fallback: picture,
+  return figure({ client, projectId, cellId: cell.cellId, plot: output.plot!, width: output.width || 1008, height: output.height || 720, label, name: uiText("{0} cell {1}, plot {2}", languageName[cell.language], cell.number, output.plot), fit, cursor: facts.cursor, fallback: picture,
     author: facts.who && (by => ({ name: facts.who!(by).name, mine: by === me })) });
 }
 function Plot({ client, projectId, cell, output, label }: { client: UiClient; projectId: string; cell: Cell; output: Output; label: string }) {
   const { src, problem } = usePlot(client, projectId, cell.cellId, output.plot!);
   // Plots are drawn at twice the size they are shown at, for sharp lines on dense screens.
   const width = Math.round((output.width || 1008) / 2), height = Math.round((output.height || 720) / 2);
-  const picture = <figure className="nb-plot" style={{ maxWidth: width }}>{src ? <img src={src} width={width} height={height} alt={label} /> : <div className="nb-plot-wait" style={{ aspectRatio: `${width} / ${height}` }} aria-label="Reading the plot" />}</figure>;
+  const picture = <figure className="nb-plot" style={{ maxWidth: width }}>{src ? <img src={src} width={width} height={height} alt={label} /> : <div className="nb-plot-wait" style={{ aspectRatio: `${width} / ${height}` }} aria-label={uiText("Reading the plot")} />}</figure>;
   const described = useFigure(client, projectId, cell, output, label, picture);
-  if (problem) return <p className="nb-note">This plot could not be read. {problem}</p>;
+  if (problem) return <p className="nb-note">{uiText("This plot could not be read.")} {problem}</p>;
   return <>{described ?? picture}{output.figureProblem && <PlotIssue client={client} projectId={projectId} cell={cell} problem={output.figureProblem} />}</>;
 }
 
 function PlotLink({ client, projectId, cell, output, number, onPlot }: { client: UiClient; projectId: string; cell: Cell; output: Output; number: number; onPlot: (cellId: string, plot: number) => void }) {
   const { src, problem } = usePlot(client, projectId, cell.cellId, output.plot!);
-  const label = `Plot ${number} drawn by ${cell.purpose ?? 'this cell'}`;
-  return <><button type="button" className="nb-plot-link" title={'Show it in Plots' + (output.figure ? ', where its marks can be selected' : '')} onClick={() => onPlot(cell.cellId, output.plot!)}>
-    {problem ? <span className="nb-plot-wait gone">Not readable</span> : src ? <img src={src} alt={label} /> : <span className="nb-plot-wait" aria-label="Reading the plot" />}
-    <span><Icon name="chart" size={12} />Plot {number}</span>
+  const label = uiText("Plot {0} drawn by {1}", number, cell.purpose ?? uiText("this cell"));
+  return <><button type="button" className="nb-plot-link" title={uiText("Show it in Plots") + (output.figure ? uiText(", where its marks can be selected") : '')} onClick={() => onPlot(cell.cellId, output.plot!)}>
+    {problem ? <span className="nb-plot-wait gone">{uiText("Not readable")}</span> : src ? <img src={src} alt={label} /> : <span className="nb-plot-wait" aria-label={uiText("Reading the plot")} />}
+    <span><Icon name="chart" size={12} />{uiText("Plot")} {number}</span>
   </button>{output.figureProblem && <PlotIssue client={client} projectId={projectId} cell={cell} problem={output.figureProblem} />}</>;
 }
 
@@ -173,7 +174,7 @@ export function Code({ code, language, onPress }: { code: string; language: Lang
   }, [shown, language, highlight]);
   return <div className="nb-code">
     <pre className={onPress ? 'editable' : undefined} onClick={onPress && (event => { if (window.getSelection()?.isCollapsed !== false) onPress({ x: event.clientX, y: event.clientY }); })}><code ref={ref}>{shown}</code></pre>
-    {long && <button className="text-button nb-more" onClick={() => setWhole(!whole)}>{whole ? 'Show less' : `Show all ${lines.length} lines`}</button>}
+    {long && <button className="text-button nb-more" onClick={() => setWhole(!whole)}>{whole ? uiText("Show less") : uiText("Show all {0} lines", lines.length)}</button>}
   </div>;
 }
 
@@ -184,7 +185,7 @@ function Printed({ output }: { output: Output }) {
   const long = output.kind !== 'error' && lines.length > notebookViewLimits.outputLines + 4;
   return <>
     <pre className={'nb-out ' + output.kind}>{long && !whole ? lines.slice(0, notebookViewLimits.outputLines).join('\n') : lines.join('\n')}</pre>
-    {long && <button className="text-button nb-more nb-out-more" onClick={() => setWhole(!whole)}>{whole ? 'Show less' : `Show all ${lines.length} lines`}</button>}
+    {long && <button className="text-button nb-more nb-out-more" onClick={() => setWhole(!whole)}>{whole ? uiText("Show less") : uiText("Show all {0} lines", lines.length)}</button>}
   </>;
 }
 
@@ -202,17 +203,17 @@ function SavedPicture({ path, label }: { path: string; label: string }) {
     return () => { live = false; };
   }, [imageUrl, path]);
   if (src === null) return null;
-  return <figure className="nb-plot" style={{ maxWidth: 504 }}>{src ? <img src={src} alt={label} /> : <div className="nb-plot-wait" style={{ aspectRatio: '7 / 5' }} aria-label="Reading the figure" />}</figure>;
+  return <figure className="nb-plot" style={{ maxWidth: 504 }}>{src ? <img src={src} alt={label} /> : <div className="nb-plot-wait" style={{ aspectRatio: '7 / 5' }} aria-label={uiText("Reading the figure")} />}</figure>;
 }
 function Saved({ client, projectId, cell, saved, named = false }: { client: UiClient; projectId: string; cell: Cell; saved: SavedFigure; named?: boolean }) {
   const { figure, openPath } = useShell(), facts = useContext(FigureFacts);
   const name = saved.path.split('/').at(-1)!;
-  const head = <p className="nb-saved"><span>Saved</span>{openPath ? <button className="text-button" title={'Show ' + saved.path} onClick={() => openPath(saved.path)}>{saved.path}</button> : <code>{saved.path}</code>}
-    {saved.figure ? <span className="nb-saved-what">{saved.figure.bound.toLocaleString()} {saved.figure.bound === 1 ? 'mark' : 'marks'} bound to their rows</span>
-      : saved.figureProblem ? <span className="nb-saved-what">kept as a picture: {saved.figureProblem}</span> : null}</p>;
+  const head = <p className="nb-saved"><span>{uiText("Saved")}</span>{openPath ? <button className="text-button" title={(uiText("Show") + " ") + saved.path} onClick={() => openPath(saved.path)}>{saved.path}</button> : <code>{saved.path}</code>}
+    {saved.figure ? <span className="nb-saved-what">{saved.figure.bound.toLocaleString()} {saved.figure.bound === 1 ? uiText("mark") : uiText("marks")} {uiText("bound to their rows")}</span>
+      : saved.figureProblem ? <span className="nb-saved-what">{uiText("kept as a picture:")} {saved.figureProblem}</span> : null}</p>;
   if (named || !saved.figure || !figure) return head;
-  const label = `${name}, saved by ${cell.purpose ?? 'this cell'}`;
-  return <>{head}{figure({ client, projectId, file: { path: saved.path, sha256: saved.sha256 }, width: 1008, label, name: `${name} (${languageName[cell.language]} cell ${cell.number})`,
+  const label = uiText("{0}, saved by {1}", name, cell.purpose ?? uiText("this cell"));
+  return <>{head}{figure({ client, projectId, file: { path: saved.path, sha256: saved.sha256 }, width: 1008, label, name: uiText("{0} ({1} cell {2})", name, languageName[cell.language], cell.number),
     cursor: facts.cursor, fallback: <SavedPicture path={saved.path} label={label} />,
     author: facts.who && (by => ({ name: facts.who!(by).name, mine: by === me })) })}</>;
 }
@@ -222,27 +223,27 @@ function Saved({ client, projectId, cell, saved, named = false }: { client: UiCl
 // file's own view are where each is looked at, its marks selected and asked about.
 function Outputs({ cell, client, projectId, onPlot, plotNumber }: { cell: Cell; client: UiClient; projectId: string; onPlot?: (cellId: string, plot: number) => void; plotNumber?: (cellId: string, plot: number) => number | undefined }) {
   let plots = 0;
-  const purpose = cell.purpose ?? 'this cell';
+  const purpose = cell.purpose ?? uiText("this cell");
   return <>
     {cell.outputs.map((output, i) => output.kind === 'plot'
       ? onPlot ? <PlotLink key={i} client={client} projectId={projectId} cell={cell} output={output} number={plotNumber?.(cell.cellId, output.plot!) ?? ++plots} onPlot={onPlot} />
-        : <Plot key={i} client={client} projectId={projectId} cell={cell} output={output} label={`Plot ${++plots} drawn by ${purpose}`} />
+        : <Plot key={i} client={client} projectId={projectId} cell={cell} output={output} label={uiText("Plot {0} drawn by {1}", ++plots, purpose)} />
       : <Printed key={i} output={output} />)}
     {(cell.saved ?? []).map(saved => <Saved key={saved.number} client={client} projectId={projectId} cell={cell} saved={saved} named={!!onPlot} />)}
-    {cell.cut && <p className="nb-note">Only the first {sizeText(cell.kept)} of the {sizeText(cell.bytes)} it printed were kept.</p>}
+    {cell.cut && <p className="nb-note">{uiText("Only the first")} {sizeText(cell.kept)} {uiText("of the")} {sizeText(cell.bytes)} {uiText("it printed were kept.")}</p>}
   </>;
 }
 const sizeText = (bytes: number) => bytes < 1024 ? bytes + ' bytes' : bytes < 1024 * 1024 ? Math.round(bytes / 1024) + ' KB' : (bytes / 1024 / 1024).toFixed(1) + ' MB';
 
 function Ending({ cell, now }: { cell: Cell; now: number }) {
   const took = cell.startedAt && cell.endedAt ? durationText(Date.parse(cell.endedAt) - Date.parse(cell.startedAt)) : '';
-  if (cell.state === 'queued') return <span className="nb-ending waiting">Waiting</span>;
-  if (cell.state === 'running') return <span className="nb-ending running"><span className="pulse-dot" aria-hidden="true" />Running {durationText(now - Date.parse(cell.startedAt ?? cell.queuedAt))}</span>;
+  if (cell.state === 'queued') return <span className="nb-ending waiting">{uiText("Waiting")}</span>;
+  if (cell.state === 'running') return <span className="nb-ending running"><span className="pulse-dot" aria-hidden="true" />{uiText("Running")} {durationText(now - Date.parse(cell.startedAt ?? cell.queuedAt))}</span>;
   if (cell.state === 'done') return <span className="nb-ending">{took}</span>;
-  if (cell.state === 'error') return <span className="nb-ending failed">Error{took ? ' · ' + took : ''}</span>;
-  if (cell.state === 'interrupted') return <span className="nb-ending failed">Interrupted{took ? ' · ' + took : ''}</span>;
-  if (cell.state === 'not-run') return <span className="nb-ending">Not run</span>;
-  return <span className="nb-ending failed">Outcome unknown</span>;
+  if (cell.state === 'error') return <span className="nb-ending failed">{uiText("Error")}{took ? ' · ' + took : ''}</span>;
+  if (cell.state === 'interrupted') return <span className="nb-ending failed">{uiText("Interrupted")}{took ? ' · ' + took : ''}</span>;
+  if (cell.state === 'not-run') return <span className="nb-ending">{uiText("Not run")}</span>;
+  return <span className="nb-ending failed">{uiText("Outcome unknown")}</span>;
 }
 
 // A cell named where another reads from it or is read by it; it goes to that cell where the page
@@ -250,12 +251,12 @@ function Ending({ cell, now }: { cell: Cell; now: number }) {
 export const relationLimits = { cells: 3 };
 function CellLink({ cell, language, onCell, what }: { cell: LineageCell; language: Language; onCell?: (cellId: string) => void; what: string }) {
   const name = `${languageName[language]} ${cell.number}`;
-  return onCell ? <button className="nb-cell-link" title={`Go to ${name}, which ${what}`} onClick={() => onCell(cell.cellId)}>{name}</button> : <span className="nb-cell-link">{name}</span>;
+  return onCell ? <button className="nb-cell-link" title={uiText("Go to {0}, which {1}", name, what)} onClick={() => onCell(cell.cellId)}>{name}</button> : <span className="nb-cell-link">{name}</span>;
 }
 // The later cells that read a value, at most `cells` of them; the rest are counted.
 function CellLinks({ cells, language, onCell }: { cells: LineageCell[]; language: Language; onCell?: (cellId: string) => void }) {
   const shown = cells.slice(0, relationLimits.cells);
-  return <>{shown.map((c, i) => <span key={c.cellId} className="nb-cell-links"><CellLink cell={c} language={language} onCell={onCell} what="read it" />{i < shown.length - 1 && ','}</span>)}{cells.length > shown.length && <span>and {cells.length - shown.length} more</span>}</>;
+  return <>{shown.map((c, i) => <span key={c.cellId} className="nb-cell-links"><CellLink cell={c} language={language} onCell={onCell} what={uiText("read it")} />{i < shown.length - 1 && ','}</span>)}{cells.length > shown.length && <span>{uiText("and")} {cells.length - shown.length} {uiText("more")}</span>}</>;
 }
 // The cells that produced a session's current values, following any checkpoint chain it restored.
 export function sessionChainCells(cells: readonly Cell[], sessions: readonly Session[] | undefined, sessionId: string | undefined): Cell[] {
@@ -313,10 +314,10 @@ function CellView({ cell, earlier = [], reveal, author, who, client, projectId, 
   const settled = !['queued', 'running'].includes(cell.state);
   const reads = relations?.reads.get(cell.cellId) ?? [], readers = relations?.readers.get(cell.cellId);
   const value = (name: string) => onObject
-    ? <button className="nb-value" title={'Look at ' + name} onClick={() => onObject(cell.language, name)}>{name}</button>
+    ? <button className="nb-value" title={(uiText("Look at") + " ") + name} onClick={() => onObject(cell.language, name)}>{name}</button>
     : <code className="nb-value">{name}</code>;
-  const interrupted = cell.interrupt ? `Interrupted by ${who(cell.interrupt.by).name === 'You' ? 'you' : who(cell.interrupt.by).name} at ${at(cell.interrupt.at)}.` : null;
-  const name = `${languageName[cell.language]} cell ${cell.number}`, titled = !!cell.purpose || cell.by !== me;
+  const interrupted = cell.interrupt ? uiText("Interrupted by {0} at {1}.", who(cell.interrupt.by).name === 'You' ? 'you' : who(cell.interrupt.by).name, at(cell.interrupt.at)) : null;
+  const name = uiText("{0} cell {1}", languageName[cell.language], cell.number), titled = !!cell.purpose || cell.by !== me;
   // The code being written over this cell: where the keyboard goes once the box is there (the
   // point pressed, or its end), and whether the box has taken the code's place yet.
   const [edit, setEdit] = useState<{ draft: string; at: { x: number; y: number } | true; ready: boolean } | null>(null);
@@ -339,7 +340,7 @@ function CellView({ cell, earlier = [], reveal, author, who, client, projectId, 
     <div className="nb-body">
       {titled && <header className="nb-head">
         <span className="nb-who">{author.conversationId
-          ? <button className="text-button" title={author.title ? 'Open ' + author.title : undefined} onClick={() => onConversation(author.conversationId!)}>{author.name}</button>
+          ? <button className="text-button" title={author.title ? (uiText("Open") + " ") + author.title : undefined} onClick={() => onConversation(author.conversationId!)}>{author.name}</button>
           : author.name}</span>
         {cell.purpose && <span className="nb-purpose">{cell.purpose}</span>}
       </header>}
@@ -348,41 +349,41 @@ function CellView({ cell, earlier = [], reveal, author, who, client, projectId, 
         <div className="nb-gutter" aria-hidden="true"><span className="nb-number" title={name}>{cell.state === 'running' ? '*' : cell.state === 'queued' ? ' ' : cell.number}</span></div>
         {!edit?.ready && <Code code={cell.code} language={cell.language} onPress={editable ? begin : undefined} />}
         {edit && <div className={'nb-edit' + (edit.ready ? '' : ' waiting')}>
-          <CodeBox value={edit.draft} onChange={draft => setEdit(was => was && { ...was, draft })} language={cell.language} label={name + ', edited where it stands'} focusAt={edit.at}
+          <CodeBox value={edit.draft} onChange={draft => setEdit(was => was && { ...was, draft })} language={cell.language} label={name + uiText(", edited where it stands")} focusAt={edit.at}
             onRun={() => void send(edit.draft)} onCancel={() => leave(true)} complete={complete?.(cell)} onReady={() => setEdit(was => was && { ...was, ready: true })} />
           <div className="nb-edit-foot">
-            <small>Shift+Enter runs it here · Esc leaves it as it was</small>
-            <button type="button" className="secondary" disabled={sending} onClick={() => leave(true)}>Cancel</button>
-            <button type="button" className="primary" disabled={sending || !edit.draft.trim()} onClick={() => void send(edit.draft)}><Icon name="run" size={12} stroke={2} />{sending ? 'Sending…' : 'Run'}</button>
+            <small>{uiText("Shift+Enter runs it here · Esc leaves it as it was")}</small>
+            <button type="button" className="secondary" disabled={sending} onClick={() => leave(true)}>{uiText("Cancel")}</button>
+            <button type="button" className="primary" disabled={sending || !edit.draft.trim()} onClick={() => void send(edit.draft)}><Icon name="run" size={12} stroke={2} />{sending ? uiText("Sending…") : uiText("Run")}</button>
           </div>
         </div>}
-        {editable && !edit && <div className="nb-actions" role="group" aria-label={'Change or run ' + name}>
-          <button ref={editButton} type="button" aria-label="Edit" title="Edit its code here" onClick={() => begin(true)}><Icon name="pencil" size={14} /></button>
-          <button type="button" aria-label="Run again" title="Run again, here" disabled={sending} onClick={() => void send(cell.code)}><Icon name="run" size={14} /></button>
+        {editable && !edit && <div className="nb-actions" role="group" aria-label={(uiText("Change or run") + " ") + name}>
+          <button ref={editButton} type="button" aria-label={uiText("Edit")} title={uiText("Edit its code here")} onClick={() => begin(true)}><Icon name="pencil" size={14} /></button>
+          <button type="button" aria-label={uiText("Run again")} title={uiText("Run again, here")} disabled={sending} onClick={() => void send(cell.code)}><Icon name="run" size={14} /></button>
         </div>}
       </div>
       {refusal && <p className="inline-error" role="alert">{refusal}</p>}
       <p className="nb-status">
-        <span className="visually-hidden">{name}{titled ? '' : ', run by you'}.</span>
+        <span className="visually-hidden">{name}{titled ? '' : uiText(", run by you")}.</span>
         <Ending cell={cell} now={now} />
         <time dateTime={cell.queuedAt}>{at(cell.queuedAt)}</time>
-        {elsewhere && <span className="nb-elsewhere" title={'Run in ' + elsewhere + ', in the same session'}>{elsewhere}</span>}
-        {earlier.length > 0 && <button type="button" className="text-button nb-earlier-toggle" aria-expanded={history} onClick={() => setHistory(!history)}>{earlier.length} earlier {earlier.length === 1 ? 'run' : 'runs'}</button>}
+        {elsewhere && <span className="nb-elsewhere" title={(uiText("Run in") + " ") + elsewhere + uiText(", in the same session")}>{elsewhere}</span>}
+        {earlier.length > 0 && <button type="button" className="text-button nb-earlier-toggle" aria-expanded={history} onClick={() => setHistory(!history)}>{earlier.length} {uiText("earlier")} {earlier.length === 1 ? uiText("run") : uiText("runs")}</button>}
         {mixed && <span className="nb-cell-lang" aria-hidden="true">{languageName[cell.language]}</span>}
       </p>
       <Outputs cell={cell} client={client} projectId={projectId} onPlot={onPlot} plotNumber={plotNumber} />
       {settled && (reads.length > 0 || (cell.defined?.length ?? 0) > 0 || (cell.removed?.length ?? 0) > 0) && <p className="nb-values">
-        {reads.length > 0 && <><span>Read</span>{reads.map(({ name, from }) => <span key={name} className="nb-rel">{value(name)}{from && <>from <CellLink cell={from} language={cell.language} onCell={onCell} what="made it" /></>}</span>)}</>}
-        {(cell.defined?.length ?? 0) > 0 && <><span>Made or changed</span>{cell.defined!.map(name => {
+        {reads.length > 0 && <><span>{uiText("Read")}</span>{reads.map(({ name, from }) => <span key={name} className="nb-rel">{value(name)}{from && <>{uiText("from")} <CellLink cell={from} language={cell.language} onCell={onCell} what={uiText("made it")} /></>}</span>)}</>}
+        {(cell.defined?.length ?? 0) > 0 && <><span>{uiText("Made or changed")}</span>{cell.defined!.map(name => {
           const by = readers?.get(name) ?? [];
-          return <span key={name} className="nb-rel">{value(name)}{by.length > 0 && <>read in <CellLinks cells={by} language={cell.language} onCell={onCell} /></>}</span>;
+          return <span key={name} className="nb-rel">{value(name)}{by.length > 0 && <>{uiText("read in")} <CellLinks cells={by} language={cell.language} onCell={onCell} /></>}</span>;
         })}</>}
-        {(cell.removed?.length ?? 0) > 0 && <><span>Removed</span>{cell.removed!.map(name => <code key={name} className="nb-value gone">{name}</code>)}</>}
+        {(cell.removed?.length ?? 0) > 0 && <><span>{uiText("Removed")}</span>{cell.removed!.map(name => <code key={name} className="nb-value gone">{name}</code>)}</>}
       </p>}
       {settled && <CellScriptFlow code={cell.code} language={cell.language} />}
       {(interrupted || (cell.problem && cell.state !== 'interrupted')) && <p className="nb-problem">{interrupted ?? cell.problem}</p>}
       <CellHelp cell={cell} projectId={projectId} />
-      {history && earlier.length > 0 && <ol className="nb-earlier" aria-label={'Earlier runs in the place of ' + name}>{earlier.map(run => <CellView key={run.cellId} cell={run} author={who(run.by)} who={who} client={client} projectId={projectId} now={now}
+      {history && earlier.length > 0 && <ol className="nb-earlier" aria-label={(uiText("Earlier runs in the place of") + " ") + name}>{earlier.map(run => <CellView key={run.cellId} cell={run} author={who(run.by)} who={who} client={client} projectId={projectId} now={now}
         onConversation={onConversation} relations={relations} onCell={onCell} mixed={mixed} />)}</ol>}
     </div>
   </li>;
@@ -393,42 +394,42 @@ function Mark({ session, edge, who, checkpoint }: { session: Session; edge: 'sta
   const name = languageName[session.language];
   if (edge === 'start') {
     const by = who(session.startedBy).name;
-    const restored = session.restoredFrom ? ` · restored ${session.restoredFrom.count} ${session.restoredFrom.count === 1 ? 'value' : 'values'}${session.restoredFrom.skippedCount ? ` (${session.restoredFrom.skippedCount} skipped)` : ''}` : '';
-    return <li className="nb-mark"><span>{session.version ? versionOf(session) : name + ' session'} started{session.place ? ' ' + whereOf(session) : ''}{restored} · by {by === 'You' ? 'you' : by} at {at(session.startedAt)}</span></li>;
+    const restored = session.restoredFrom ? (" " + uiText("· restored {0} {1}{2}", session.restoredFrom.count, session.restoredFrom.count === 1 ? uiText("value") : uiText("values"), session.restoredFrom.skippedCount ? (" " + uiText("({0} skipped)", session.restoredFrom.skippedCount)) : '')) : '';
+    return <li className="nb-mark"><span>{session.version ? versionOf(session) : name + (" " + uiText("session"))} {uiText("started")}{session.place ? ' ' + whereOf(session) : ''}{restored} {uiText("· by")} {by === 'You' ? uiText("you") : by} {uiText("at")} {at(session.startedAt)}</span></li>;
   }
   return <li className={'nb-mark ended' + (session.ending === 'stopped' ? '' : ' problem')}>
-    <span>{name} session ended at {at(session.endedAt!)} · {endedHow(session, who, checkpoint)}.</span>
+    <span>{name} {uiText("session ended at")} {at(session.endedAt!)} · {endedHow(session, who, checkpoint)}.</span>
     {session.problem && session.ending !== 'stopped' && session.ending !== 'rho-closed' &&
-      !(checkpoint?.sessionId === session.sessionId && checkpoint.autoRestore && session.problem.includes('its variables are gone')) && <small role={session.ending === 'not-started' ? 'alert' : undefined}>{session.ending === 'disconnected' ? `Its process there${session.pid ? ` (${session.pid})` : ''} was not seen to end.` : session.problem}</small>}
+      !(checkpoint?.sessionId === session.sessionId && checkpoint.autoRestore && session.problem.includes('its variables are gone')) && <small role={session.ending === 'not-started' ? 'alert' : undefined}>{session.ending === 'disconnected' ? uiText("Its process there{0} was not seen to end.", session.pid ? ` (${session.pid})` : '') : session.problem}</small>}
   </li>;
 }
 
 // How a session ended, as its marks say it.
 export function endedHow(session: Session, who: (by: string) => Author, checkpoint?: Checkpoint) {
-  if (session.ending === 'not-started') return 'it did not start';
-  if (session.ending === 'disconnected') return `the connection to ${session.place?.label ?? 'its server'} was lost. Its values are out of reach`;
-  const how = session.ending === 'stopped' ? `stopped by ${session.stop ? (who(session.stop.by).name === 'You' ? 'you' : who(session.stop.by).name) : 'request'}`
-    : session.ending === 'rho-closed' ? 'Rho closed' : 'its process ended';
+  if (session.ending === 'not-started') return uiText("it did not start");
+  if (session.ending === 'disconnected') return uiText("the connection to {0} was lost. Its values are out of reach", session.place?.label ?? uiText("its server"));
+  const how = session.ending === 'stopped' ? uiText("stopped by {0}", session.stop ? (who(session.stop.by).name === 'You' ? uiText("you") : who(session.stop.by).name) : uiText("request"))
+    : session.ending === 'rho-closed' ? uiText("Rho closed") : uiText("its process ended");
   if (checkpoint && checkpoint.sessionId === session.sessionId && checkpoint.autoRestore && (checkpoint.variables.length + checkpoint.variablesOmitted) > 0) {
     const total = checkpoint.variables.length + checkpoint.variablesOmitted;
-    return `${how}. ${total} ${total === 1 ? 'value' : 'values'} saved in checkpoint at ${at(checkpoint.createdAt)}${checkpoint.skipped.length ? `, ${checkpoint.skipped.length} skipped` : ''}`;
+    return uiText("{0}. {1} {2} saved in checkpoint at {3}{4}", how, total, total === 1 ? uiText("value") : uiText("values"), at(checkpoint.createdAt), checkpoint.skipped.length ? uiText(", {0} skipped", checkpoint.skipped.length) : '');
   }
-  return how + '. Values defined before this are gone';
+  return how + uiText(". Values defined before this are gone");
 }
 
 function SessionRow({ language, session, onInterrupt, onStop, asking }: { language: Language; session: Session | undefined; onInterrupt: () => void; onStop: (session: Session) => void; asking: string }) {
   const name = languageName[language];
   if (!session || session.state === 'ended') return <div className="nb-session off">
     <span className="nb-dot" aria-hidden="true" />
-    <div><strong>{name}</strong><small>{session ? 'Ended. The next ' + name + ' cell starts a new session.' : 'Starts with the first ' + name + ' cell.'}</small></div>
+    <div><strong>{name}</strong><small>{session ? (uiText("Ended. The next") + " ") + name + (" " + uiText("cell starts a new session.")) : (uiText("Starts with the first") + " ") + name + (" " + uiText("cell."))}</small></div>
   </div>;
   const busy = session.state === 'busy';
   return <div className={'nb-session ' + session.state}>
     <span className="nb-dot" aria-hidden="true" />
-    <div><strong>{session.version ? versionOf(session) : name}</strong><small>{[whereOf(session), session.state === 'starting' ? (session.place ? 'Connecting…' : 'Starting…') : busy ? 'Running a cell' : 'Idle', `${session.cells} ${session.cells === 1 ? 'cell' : 'cells'}`].filter(Boolean).join(' · ')}</small></div>
+    <div><strong>{session.version ? versionOf(session) : name}</strong><small>{[whereOf(session), session.state === 'starting' ? (session.place ? uiText("Connecting…") : uiText("Starting…")) : busy ? uiText("Running a cell") : uiText("Idle"), `${session.cells} ${session.cells === 1 ? uiText("cell") : uiText("cells")}`].filter(Boolean).join(' · ')}</small></div>
     <div className="nb-session-actions">
-      {busy && <button className="secondary" disabled={asking.startsWith('interrupt:')} onClick={onInterrupt}>Interrupt</button>}
-      <button className="text-button" disabled={asking === 'stop:' + session.sessionId} title={`End the ${name} session; its values are gone`} onClick={() => onStop(session)}>Stop</button>
+      {busy && <button className="secondary" disabled={asking.startsWith('interrupt:')} onClick={onInterrupt}>{uiText("Interrupt")}</button>}
+      <button className="text-button" disabled={asking === 'stop:' + session.sessionId} title={uiText("End the {0} session; its values are gone", name)} onClick={() => onStop(session)}>{uiText("Stop")}</button>
     </div>
   </div>;
 }
@@ -443,18 +444,18 @@ function Variables({ sessions, onObject, pane = false, recent, relations, onCell
   const id = useId();
   return <section className={'nb-rail-section' + (pane ? ' nb-pane-section' : '')} aria-labelledby={id}>
     <header>{pane
-      ? <h2 id={id} className="nb-pane-state">{session ? <><span className={'nb-dot ' + session.state} aria-hidden="true" />{[versionOf(session), whereOf(session), session.state === 'busy' ? 'running a cell' : session.state === 'starting' ? 'starting' : 'idle', `${session.variables.length + session.variablesOmitted} ${session.variables.length + session.variablesOmitted === 1 ? 'value' : 'values'}`].filter(Boolean).join(' · ')}</> : 'Variables'}</h2>
-      : <h2 id={id}>Variables</h2>}
-      {live.length > 1 && <div className="nb-tabs" role="group" aria-label="Session">{live.map(l => <button key={l} aria-pressed={l === shown} onClick={() => setChosen(l)}>{languageName[l]}</button>)}</div>}
+      ? <h2 id={id} className="nb-pane-state">{session ? <><span className={'nb-dot ' + session.state} aria-hidden="true" />{[versionOf(session), whereOf(session), session.state === 'busy' ? uiText("running a cell") : session.state === 'starting' ? uiText("starting") : uiText("idle"), `${session.variables.length + session.variablesOmitted} ${session.variables.length + session.variablesOmitted === 1 ? uiText("value") : uiText("values")}`].filter(Boolean).join(' · ')}</> : uiText("Variables")}</h2>
+      : <h2 id={id}>{uiText("Variables")}</h2>}
+      {live.length > 1 && <div className="nb-tabs" role="group" aria-label={uiText("Session")}>{live.map(l => <button key={l} aria-pressed={l === shown} onClick={() => setChosen(l)}>{languageName[l]}</button>)}</div>}
     </header>
-    {!session ? <p className="nb-empty-line">{pane ? 'No live session. Values show here once a cell runs in R or Python, from the Notebook or a script\'s line.' : 'No live session.'}</p>
-      : !session.variables.length ? <p className="nb-empty-line">Nothing defined in {languageName[session.language]} yet.</p>
+    {!session ? <p className="nb-empty-line">{pane ? uiText("No live session. Values show here once a cell runs in R or Python, from the Notebook or a script's line.") : uiText("No live session.")}</p>
+      : !session.variables.length ? <p className="nb-empty-line">{uiText("Nothing defined in")} {languageName[session.language]} {uiText("yet.")}</p>
       : <ul className="nb-vars">{session.variables.map(v => <li key={v.name} title={v.summary}>
-          {onObject ? <button className="nb-var-name" title={'Look at ' + v.name} onClick={() => onObject(session.language, v.name)}>{v.name}</button> : <span className="nb-var-name">{v.name}</span>}<span className="nb-var-type">{v.type}{v.size ? ' · ' + v.size : ''}</span>
+          {onObject ? <button className="nb-var-name" title={(uiText("Look at") + " ") + v.name} onClick={() => onObject(session.language, v.name)}>{v.name}</button> : <span className="nb-var-name">{v.name}</span>}<span className="nb-var-type">{v.type}{v.size ? ' · ' + v.size : ''}</span>
           {v.summary && <span className="nb-var-summary">{v.summary}</span>}
           <Made name={v.name} session={session} relations={relations?.get(session.sessionId)} onCell={onCell} />
         </li>)}</ul>}
-    {session && session.variablesOmitted > 0 && <p className="nb-note">{session.variablesOmitted} more not listed.</p>}
+    {session && session.variablesOmitted > 0 && <p className="nb-note">{session.variablesOmitted} {uiText("more not listed.")}</p>}
   </section>;
 }
 
@@ -464,14 +465,14 @@ function Made({ name, session, relations, onCell }: { name: string; session: Ses
   const maker = relations?.maker.get(name);
   if (!maker) return null;
   const by = relations!.readers.get(maker.cellId)?.get(name) ?? [];
-  return <span className="nb-var-made">Made in <CellLink cell={maker} language={session.language} onCell={onCell} what="made it" />
-    {by.length > 0 && <> · read in <CellLinks cells={by} language={session.language} onCell={onCell} /></>}</span>;
+  return <span className="nb-var-made">{uiText("Made in")} <CellLink cell={maker} language={session.language} onCell={onCell} what={uiText("made it")} />
+    {by.length > 0 && <> {uiText("· read in")} <CellLinks cells={by} language={session.language} onCell={onCell} /></>}</span>;
 }
 
 function RailPlot({ client, projectId, cell, output, onShow }: { client: UiClient; projectId: string; cell: Cell; output: Output; onShow: () => void }) {
   const { src } = usePlot(client, projectId, cell.cellId, output.plot!);
-  const label = (cell.purpose ?? `${languageName[cell.language]} cell ${cell.number}`);
-  return <button className="nb-thumb" title={'Show ' + label} onClick={onShow}>{src ? <img src={src} alt="" /> : <span className="nb-plot-wait" />}<span>{label}</span></button>;
+  const label = (cell.purpose ?? uiText("{0} cell {1}", languageName[cell.language], cell.number));
+  return <button className="nb-thumb" title={(uiText("Show") + " ") + label} onClick={onShow}>{src ? <img src={src} alt="" /> : <span className="nb-plot-wait" />}<span>{label}</span></button>;
 }
 
 // The person's own cell: the language it runs in and its code. A failed request keeps its
@@ -485,12 +486,12 @@ function example(language: Language, session: Session | undefined, checkpoint?: 
 }
 
 // The session a notebook's cell runs in: the project's, shared with the Agent, or a notebook's own.
-const runsIn = (language: Language, own?: boolean) => own ? `this notebook's own ${languageName[language]} session` : `the ${languageName[language]} session you share with the Agent`;
+const runsIn = (language: Language, own?: boolean) => own ? uiText("this notebook's own {0} session", languageName[language]) : uiText("the {0} session you share with the Agent", languageName[language]);
 // Which session a cell goes to, as the chip each cell carries: pressing it switches to the other.
 function LanguageChip({ language, onLanguage, own }: { language: Language; onLanguage: (language: Language) => void; own?: boolean }) {
   const other: Language = language === 'r' ? 'python' : 'r';
-  return <button type="button" className={'nb-lang-switch ' + language} aria-label={`${languageName[language]}. Switch to ${languageName[other]}`}
-    title={`Runs in ${runsIn(language, own)}. Switch to ${languageName[other]}`} onClick={() => onLanguage(other)}>
+  return <button type="button" className={'nb-lang-switch ' + language} aria-label={uiText("{0}. Switch to {1}", languageName[language], languageName[other])}
+    title={uiText("Runs in {0}. Switch to {1}", runsIn(language, own), languageName[other])} onClick={() => onLanguage(other)}>
     {languageName[language]}<Icon name="updown" size={10} stroke={2.2} /></button>;
 }
 
@@ -510,34 +511,34 @@ function SessionChip({ language, session, checkpoint, sessions, names, linked }:
   const live = session && session.state !== 'ended' ? session : undefined;
   const savedCount = !live && checkpoint ? checkpoint.variables.length + checkpoint.variablesOmitted : 0;
   const available = sessions.filter(s => s.language === language);
-  const state = live ? (live.state === 'busy' ? 'running' : live.state) : savedCount ? `${savedCount} saved`
-    : session?.ending === 'not-started' ? 'failed to start' : sessions.length ? 'Choose session' : 'not started';
+  const state = live ? (live.state === 'busy' ? 'running' : live.state) : savedCount ? uiText("{0} saved", savedCount)
+    : session?.ending === 'not-started' ? uiText("failed to start") : sessions.length ? uiText("Choose session") : uiText("not started");
   const picker = Popover && linked.openSession && (sessions.length > 0 || open);
   return <>
     <button ref={button} type="button" className={'nb-session-chip ' + (live?.state ?? (savedCount ? 'saved' : 'off'))}
       aria-haspopup={picker ? 'dialog' : undefined} aria-expanded={picker ? open : undefined}
-      title={picker ? 'Choose a live session' : 'Show the sessions'}
+      title={picker ? uiText("Choose a live session") : uiText("Show the sessions")}
       onClick={() => picker ? setOpen(!open) : linked.sessions()}>
       <span className="nb-dot" aria-hidden="true" /><span>{live?.version ? versionOf(live) : languageName[language]} · {state}</span>
       {picker && <Icon name="updown" size={11} stroke={2.2} />}
     </button>
-    {picker && <Popover open={open} anchor={button.current} label="Choose a live session" className="sv-chip-menu nb-session-menu" autoFocusFirst onClose={close}>
-      <p>{sessions.length ? 'Open a running session in its notebook' : 'No live sessions'}</p>
+    {picker && <Popover open={open} anchor={button.current} label={uiText("Choose a live session")} className="sv-chip-menu nb-session-menu" autoFocusFirst onClose={close}>
+      <p>{sessions.length ? uiText("Open a running session in its notebook") : uiText("No live sessions")}</p>
       {[...available, ...sessions.filter(s => s.language !== language)].map(s => {
         const selected = s.sessionId === live?.sessionId;
-        const location = [s.place?.label ?? 'This machine', s.place && s.host, s.jobId ? 'Job ' + s.jobId : s.pid ? 'PID ' + s.pid : null].filter(Boolean).join(' · ');
+        const location = [s.place?.label ?? uiText("This machine"), s.place && s.host, s.jobId ? (uiText("Job") + " ") + s.jobId : s.pid ? 'PID ' + s.pid : null].filter(Boolean).join(' · ');
         return <button key={s.sessionId} type="button" aria-pressed={selected} onClick={() => {
           close(selected);
           linked.openSession?.(s.notebook ?? null, s.language);
         }}>
           <span className={'nb-dot ' + s.state} aria-hidden="true" />
           <span><strong>{languageName[s.language]}</strong> · {notebookName(s.notebook, names)}
-            <small>{location} · {s.state === 'busy' ? 'running' : s.state}</small></span>
+            <small>{location} · {s.state === 'busy' ? uiText("running") : s.state}</small></span>
           {selected && <Icon name="check" size={14} />}
         </button>;
       })}
       <button type="button" className="nb-manage" onClick={() => { close(false); linked.sessions(); }}>
-        <Icon name="monitor" size={14} />Manage sessions
+        <Icon name="monitor" size={14} />{uiText("Manage sessions")}
       </button>
     </Popover>}
   </>;
@@ -556,13 +557,13 @@ function Composer({ language, setLanguage, jobNotice, draft, setDraft, busy, pro
     <div className="nb-new">
       <div className="nb-gutter" aria-hidden="true"><span className="nb-number"> </span></div>
       {note && <p className="nb-compose-note">{note}</p>}
-      <CodeBox handle={input} value={draft} onChange={setDraft} language={language} wrap lines={lines} label={`New ${languageName[language]} cell, run in ${runsIn(language, own)}`} placeholder={placeholder} onRun={onRun} complete={complete} />
+      <CodeBox handle={input} value={draft} onChange={setDraft} language={language} wrap lines={lines} label={uiText("New {0} cell, run in {1}", languageName[language], runsIn(language, own))} placeholder={placeholder} onRun={onRun} complete={complete} />
       <div className="nb-compose-foot">
         <LanguageChip language={language} own={own} onLanguage={l => { setLanguage(l); input.current?.focus(); }} />
         {kernel}
-        <small>Shift+Enter to run</small>
-        {running && <button type="button" className="secondary" onClick={onInterrupt}>Interrupt</button>}
-        <button type="submit" className="primary" disabled={busy || !draft.trim()}><Icon name="run" size={12} stroke={2} />{busy ? 'Sending…' : 'Run'}</button>
+        <small>{uiText("Shift+Enter to run")}</small>
+        {running && <button type="button" className="secondary" onClick={onInterrupt}>{uiText("Interrupt")}</button>}
+        <button type="submit" className="primary" disabled={busy || !draft.trim()}><Icon name="run" size={12} stroke={2} />{busy ? uiText("Sending…") : uiText("Run")}</button>
       </div>
     </div>
     {problem && <p className="inline-error" role="alert">{problem}</p>}
@@ -618,10 +619,10 @@ function PromptCode({ code, language }: { code: string; language: Language }) {
 // session ends, when Plots no longer lists it.
 function ConsolePlot({ client, projectId, cell, output, number, onPlot }: { client: UiClient; projectId: string; cell: Cell; output: Output; number?: number; onPlot?: (cellId: string, plot: number) => void }) {
   return <div className="nbc-plot">
-    {onPlot && <button type="button" className="text-button nbc-plot-line" title="Show it in Plots" onClick={() => onPlot(cell.cellId, output.plot!)}>
-      <Icon name="chart" size={13} />{number ? `Plot ${number}` : 'Plot'} · Open in Plots
+    {onPlot && <button type="button" className="text-button nbc-plot-line" title={uiText("Show it in Plots")} onClick={() => onPlot(cell.cellId, output.plot!)}>
+      <Icon name="chart" size={13} />{number ? uiText("Plot {0}", number) : uiText("Plot")} {uiText("· Open in Plots")}
     </button>}
-    <Plot client={client} projectId={projectId} cell={cell} output={output} label={`Plot drawn by ${cell.purpose ?? 'this cell'}`} />
+    <Plot client={client} projectId={projectId} cell={cell} output={output} label={uiText("Plot drawn by {0}", cell.purpose ?? uiText("this cell"))} />
   </div>;
 }
 
@@ -639,7 +640,7 @@ function helpDraft(cell: Cell) {
   const output = error || messages.map(o => o.text).join('');
   const diagnostic = !error && output.match(/^(?:Error(?: in |:)|Traceback \()/m);
   const detail = diagnostic ? output.slice(diagnostic.index) : output;
-  const status = cell.state === 'error' ? 'failed' : cell.state === 'unknown' ? 'has an unknown outcome' : 'did not run';
+  const status = cell.state === 'error' ? 'failed' : cell.state === 'unknown' ? uiText("has an unknown outcome") : uiText("did not run");
   return [
     `This ${languageName[cell.language]} cell ${status}${cell.placeId ? ' on ' + cell.placeId : ''}. Explain why and suggest a safe next step. Do not rerun it or change files.`,
     `Rho cell ${cell.cellId}${cell.version ? ' · ' + cell.version : ''}`,
@@ -652,9 +653,9 @@ function helpDraft(cell: Cell) {
 function CellHelp({ cell, projectId }: { cell: Cell; projectId: string }) {
   const { draftAgent } = useShell();
   if (!draftAgent || !['error', 'unknown', 'not-run'].includes(cell.state)) return null;
-  return <button className="nb-help" type="button" title="Review the code and output in an editable draft before sending"
+  return <button className="nb-help" type="button" title={uiText("Review the code and output in an editable draft before sending")}
     onClick={() => draftAgent(projectId, helpDraft(cell))}><Icon name="chat" size={14} />
-    {cell.state === 'error' ? 'Ask Agent about this error' : 'Ask Agent about this cell'}
+    {cell.state === 'error' ? uiText("Ask Agent about this error") : uiText("Ask Agent about this cell")}
   </button>;
 }
 
@@ -662,48 +663,48 @@ function CellHelp({ cell, projectId }: { cell: Cell; projectId: string }) {
 function ConsoleCell({ cell, author, who, client, projectId, now, plotNumber, onConversation, onPlot }: {
   cell: Cell; author: Author; who: (by: string) => Author; client: UiClient; projectId: string; now: number; plotNumber: (cellId: string, plot: number) => number | undefined; onConversation: (id: string) => void; onPlot?: (cellId: string, plot: number) => void;
 }) {
-  const interrupted = cell.interrupt ? `Interrupted by ${who(cell.interrupt.by).name === 'You' ? 'you' : who(cell.interrupt.by).name}` : null;
+  const interrupted = cell.interrupt ? uiText("Interrupted by {0}", who(cell.interrupt.by).name === 'You' ? 'you' : who(cell.interrupt.by).name) : null;
   const command = <PromptCode code={cell.code} language={cell.language} />;
   const install = cell.by === me && cell.changeId.startsWith('plot-install-') && cell.purpose;
   return <div className={'nbc-cell ' + cell.state + ' ' + cell.language} id={'cell-' + cell.cellId}>
-    {author.name !== 'You' && <p className="nbc-who"># {author.conversationId ? <button className="text-button" title={author.title ? 'Open ' + author.title : undefined} onClick={() => onConversation(author.conversationId!)}>{author.name}</button> : author.name}{cell.purpose ? ' · ' + cell.purpose : ''}</p>}
+    {author.name !== 'You' && <p className="nbc-who"># {author.conversationId ? <button className="text-button" title={author.title ? (uiText("Open") + " ") + author.title : undefined} onClick={() => onConversation(author.conversationId!)}>{author.name}</button> : author.name}{cell.purpose ? ' · ' + cell.purpose : ''}</p>}
     {install ? <details className="nbc-install"><summary>{install}</summary>{command}</details> : command}
     {cell.outputs.map((output, i) => output.kind === 'plot'
       ? <ConsolePlot key={i} client={client} projectId={projectId} cell={cell} output={output} number={plotNumber(cell.cellId, output.plot!)} onPlot={onPlot} />
       : <pre key={i} className={'nbc-out ' + output.kind}>{(output.text ?? '').replace(/\n$/, '')}</pre>)}
-    {(cell.saved ?? []).map(saved => <p key={saved.number} className="nbc-quiet"># Saved {saved.path}{saved.figure ? ` · ${saved.figure.bound.toLocaleString()} marks bound` : saved.figureProblem ? ` · kept as a picture: ${saved.figureProblem}` : ''}</p>)}
-    {cell.cut && <p className="nbc-quiet">Only the first {sizeText(cell.kept)} of the {sizeText(cell.bytes)} it printed were kept.</p>}
-    {cell.state === 'running' && <p className="nbc-state running"><span className="pulse-dot" aria-hidden="true" />Running {durationText(now - Date.parse(cell.startedAt ?? cell.queuedAt))}</p>}
-    {cell.state === 'queued' && <p className="nbc-state">Waiting for the cell before it</p>}
+    {(cell.saved ?? []).map(saved => <p key={saved.number} className="nbc-quiet"># {uiText("Saved")} {saved.path}{saved.figure ? (" " + uiText("· {0} marks bound", saved.figure.bound.toLocaleString())) : saved.figureProblem ? (" " + uiText("· kept as a picture: {0}", saved.figureProblem)) : ''}</p>)}
+    {cell.cut && <p className="nbc-quiet">{uiText("Only the first")} {sizeText(cell.kept)} {uiText("of the")} {sizeText(cell.bytes)} {uiText("it printed were kept.")}</p>}
+    {cell.state === 'running' && <p className="nbc-state running"><span className="pulse-dot" aria-hidden="true" />{uiText("Running")} {durationText(now - Date.parse(cell.startedAt ?? cell.queuedAt))}</p>}
+    {cell.state === 'queued' && <p className="nbc-state">{uiText("Waiting for the cell before it")}</p>}
     {(interrupted || cell.state === 'not-run' || cell.state === 'unknown' || (cell.problem && cell.state !== 'error' && cell.state !== 'interrupted')) &&
-      <p className="nbc-state">{interrupted ?? (cell.state === 'not-run' ? 'Not run' : cell.state === 'unknown' ? 'Outcome unknown' : cell.problem)}</p>}
+      <p className="nbc-state">{interrupted ?? (cell.state === 'not-run' ? uiText("Not run") : cell.state === 'unknown' ? uiText("Outcome unknown") : cell.problem)}</p>}
     {cell.state === 'error' && cell.problem && <p className="nbc-state failed">{cell.problem}</p>}
     <CellHelp cell={cell} projectId={projectId} />
   </div>;
 }
 function ConsoleMark({ session, edge, who, checkpoint }: { checkpoint?: Checkpoint; session: Session; edge: 'start' | 'end'; who: (by: string) => Author }) {
   const name = languageName[session.language];
-  if (edge === 'start') { const by = who(session.startedBy).name; return <p className="nbc-mark">{session.version ? versionOf(session) : name + ' session'} started{session.place ? ' ' + whereOf(session) : ''} · by {by === 'You' ? 'you' : by} at {at(session.startedAt)}</p>; }
-  return <p className={'nbc-mark ended' + (session.ending === 'stopped' ? '' : ' problem')}>{name} session ended at {at(session.endedAt!)} · {endedHow(session, who, checkpoint)}.</p>;
+  if (edge === 'start') { const by = who(session.startedBy).name; return <p className="nbc-mark">{session.version ? versionOf(session) : name + (" " + uiText("session"))} {uiText("started")}{session.place ? ' ' + whereOf(session) : ''} {uiText("· by")} {by === 'You' ? uiText("you") : by} {uiText("at")} {at(session.startedAt)}</p>; }
+  return <p className={'nbc-mark ended' + (session.ending === 'stopped' ? '' : ' problem')}>{name} {uiText("session ended at")} {at(session.endedAt!)} · {endedHow(session, who, checkpoint)}.</p>;
 }
 // The sessions above the console: their state, Interrupt while a cell runs, Stop, and Clear.
 function ConsoleBar({ sessions, asking, onInterrupt, onStop, onClear, place, picker, onSessions, toolbar }: { picker?: ReactNode; sessions: Partial<Record<Language, Session>>; asking: string; onInterrupt: (language: Language) => void; onStop: (session: Session) => void; onClear?: () => void; place?: React.ReactNode; onSessions?: () => void; toolbar?: Toolbar }) {
   const live = languages.filter(l => sessions[l] && sessions[l]!.state !== 'ended');
-  const state = (text: string) => onSessions ? <button className="text-button nbc-bar-state" title="Show the sessions" onClick={onSessions}>{text}</button> : text;
+  const state = (text: string) => onSessions ? <button className="text-button nbc-bar-state" title={uiText("Show the sessions")} onClick={onSessions}>{text}</button> : text;
   const content = <>
     <div className="nbc-bar-lead" data-toolbar-lead="">
       {picker}
       {picker && live.filter(l => sessions[l]?.state === 'busy').map(l =>
-        <button key={l} className="text-button" disabled={asking.startsWith('interrupt:')} onClick={() => onInterrupt(l)}>Interrupt {languageName[l]}</button>)}
-      {!picker && !live.length && <span className="nbc-bar-session off"><span className="nb-dot" aria-hidden="true" />{state('No live session')}</span>}
+        <button key={l} className="text-button" disabled={asking.startsWith('interrupt:')} onClick={() => onInterrupt(l)}>{uiText("Interrupt")} {languageName[l]}</button>)}
+      {!picker && !live.length && <span className="nbc-bar-session off"><span className="nb-dot" aria-hidden="true" />{state(uiText("No live session"))}</span>}
       {!picker && live.map(l => { const s = sessions[l]!; return <span key={l} className={'nbc-bar-session ' + s.state}>
-        <span className="nb-dot" aria-hidden="true" />{state([versionOf(s), whereOf(s), s.state === 'busy' ? 'running' : s.state].filter(Boolean).join(' · '))}
-        {s.state === 'busy' && <button className="text-button" disabled={asking.startsWith('interrupt:')} onClick={() => onInterrupt(l)}>Interrupt</button>}
-        {!onSessions && <button className="text-button nbc-stop" disabled={asking === 'stop:' + s.sessionId} title={`End the ${languageName[l]} session; its values are gone`} onClick={() => onStop(s)}>Stop</button>}
+        <span className="nb-dot" aria-hidden="true" />{state([versionOf(s), whereOf(s), s.state === 'busy' ? uiText("running") : s.state].filter(Boolean).join(' · '))}
+        {s.state === 'busy' && <button className="text-button" disabled={asking.startsWith('interrupt:')} onClick={() => onInterrupt(l)}>{uiText("Interrupt")}</button>}
+        {!onSessions && <button className="text-button nbc-stop" disabled={asking === 'stop:' + s.sessionId} title={uiText("End the {0} session; its values are gone", languageName[l])} onClick={() => onStop(s)}>{uiText("Stop")}</button>}
       </span>; })}
       {place}
     </div>
-    {onClear && <button className="text-button nbc-clear" title="Clear the console (Ctrl+L); the sessions keep their values" onClick={onClear}>Clear</button>}
+    {onClear && <button className="text-button nbc-clear" title={uiText("Clear the console (Ctrl+L); the sessions keep their values")} onClick={onClear}>{uiText("Clear")}</button>}
   </>;
   return toolbar ? <>{toolbar(content)}</> : <div className="nbc-bar">{content}</div>;
 }
@@ -750,9 +751,9 @@ function ConsolePrompt({ language, setLanguage, draft, setDraft, note, problem, 
     <div className="nbc-prompt-line">
       <LanguageChip language={language} own={own} onLanguage={l => { setLanguage(l); input.current?.focus(); }} />
       <pre className="nbc-prompt" aria-hidden="true">{[first, ...Array(lines - 1).fill(rest)].join('\n')}</pre>
-      <CodeBox handle={input} value={draft} onChange={text => { setBack(null); setDraft(text); }} language={language} lines={lines} label={`${languageName[language]} prompt`}
+      <CodeBox handle={input} value={draft} onChange={text => { setBack(null); setDraft(text); }} language={language} lines={lines} label={uiText("{0} prompt", languageName[language])}
         onRun={() => send()} onEnter={onEnter} onHistory={onHistory} onClear={onClear} onCancel={onCancel} complete={complete} />
-      {busy && <span className="nbc-busy">Sending…</span>}
+      {busy && <span className="nbc-busy">{uiText("Sending…")}</span>}
     </div>
     {problem && <p className="inline-error" role="alert">{problem}</p>}
   </div>;
@@ -857,7 +858,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
   // The notebook's own cells; a conversation's record lists its cells wherever they ran.
   const cells = useMemo(() => { const scoped = scopedCells(read?.cells ?? [], scope); return notebook ? scoped.filter(c => c.notebook === notebook) : scope ? scoped : scoped.filter(c => !c.notebook); }, [read, notebook, scope?.principal, scope?.since, scope?.at, scope?.cellIds]);
   // In a conversation's record, where a cell of another notebook was run.
-  const elsewhere = (cell: Cell) => notebook || !cell.notebook ? undefined : notebooks?.[cell.notebook] ?? 'Another notebook';
+  const elsewhere = (cell: Cell) => notebook || !cell.notebook ? undefined : notebooks?.[cell.notebook] ?? uiText("Another notebook");
   const latest = useMemo(() => latestSessions(read, notebook ?? null), [read, notebook]);
   const checkpoints = useMemo(() => latestCheckpoints(read, notebook ?? null, places?.use), [read, notebook, places]);
   // The other views follow the notebook the person shows, presses or runs a cell in.
@@ -1046,7 +1047,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
   async function stop(session: Session) {
     const name = languageName[session.language];
     const saves = session.state === 'idle' && (session.variables.length + session.variablesOmitted) > 0;
-    if (!window.confirm(saves ? `Stop the ${name} session? Serializable values within the checkpoint limit will be saved and restored on the next ${name} cell.` : `Stop the ${name} session${session.place ? ' on ' + session.place.label : ''}? The values defined in it are gone; the next ${name} cell starts a new session.`)) return;
+    if (!window.confirm(saves ? uiText("Stop the {0} session? Serializable values within the checkpoint limit will be saved and restored on the next {1} cell.", name, name) : uiText("Stop the {0} session{1}? The values defined in it are gone; the next {2} cell starts a new session.", name, session.place ? ' on ' + session.place.label : '', name))) return;
     setAsking('stop:' + session.sessionId); setAskProblem('');
     try { await call(client, 'kernel.stop', { projectId, sessionId: session.sessionId }); void again(); }
     catch (error) { setAskProblem(failure(error)); }
@@ -1087,22 +1088,22 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
   const jobNotice = !scope && failedStart && (form === 'console' || !cells.length || !rows.some(row => 'session' in row && row.session === currentSession && row.edge === 'end'))
     ? <p className="inline-error" role="alert">{failedStart}</p>
     : existing && <div className="nb-job-notice">
-    <span>Run starts a new Slurm job.</span>
+    <span>{uiText("Run starts a new Slurm job.")}</span>
     {elsewhereOnSlurm.length === 1
       ? <button type="button" className="text-button" onClick={() => navigation?.openSession?.(existing.notebook ?? null, existing.language)}>
-        Open {existing.jobId ? 'job ' + existing.jobId : languageName[existing.language]} in {notebookName(existing.notebook, notebooks)}
+        {uiText("Open")} {existing.jobId ? (uiText("job") + " ") + existing.jobId : languageName[existing.language]} {uiText("in")} {notebookName(existing.notebook, notebooks)}
       </button>
-      : <span>Choose from {elsewhereOnSlurm.length} live sessions to reuse a job.</span>}
+      : <span>{uiText("Choose from")} {elsewhereOnSlurm.length} {uiText("live sessions to reuse a job.")}</span>}
   </div>;
-  const barred = composing && form === 'notebook' && toolbar ? toolbar(<div className="nb-kernel" role="group" aria-label="The session the next cell runs in">{sessionChip}{!narrow && placeChip}</div>) : null;
+  const barred = composing && form === 'notebook' && toolbar ? toolbar(<div className="nb-kernel" role="group" aria-label={uiText("The session the next cell runs in")}>{sessionChip}{!narrow && placeChip}</div>) : null;
   const kernel = toolbar ? narrow ? placeChip : undefined : <>{sessionChip}{placeChip}</>;
   const composer = (small: boolean) => composing && <Composer own={!!notebook} small={small} jobNotice={jobNotice} language={shownLanguage} setLanguage={chooseLanguage} draft={draft} setDraft={updateDraft} busy={busy} problem={runProblem} note={note} onRun={() => void run(draft, shownLanguage)}
     running={latest[shownLanguage]?.state === 'busy'} onInterrupt={() => void interrupt(shownLanguage)} input={newCell} placeholder={example(shownLanguage, latest[shownLanguage], checkpoints[shownLanguage])} kernel={kernel} complete={completeIn(shownLanguage, notebook ?? undefined)} />;
-  const nothing = scope?.at != null ? 'No cells by then.'
+  const nothing = scope?.at != null ? uiText("No cells by then.")
     : !scope && currentSession && currentSession.state !== 'ended'
-      ? [languageName[shownLanguage], currentSession.state === 'starting' ? 'is starting' : currentSession.state === 'busy' ? 'is busy' : 'is ready',
-        whereOf(currentSession), currentSession.jobId && '· Job ' + currentSession.jobId].filter(Boolean).join(' ')
-    : notebook ? 'Nothing has run in this notebook yet. It has R and Python sessions of its own, which its first cell of each language starts; values of the other notebooks are not here.' : scope ? 'No cells in this conversation yet. What you run here runs in the sessions you share with the Agent.' : 'Nothing has run in the live sessions yet. What you run here runs in the sessions you share with the Agent.';
+      ? [languageName[shownLanguage], currentSession.state === 'starting' ? uiText("is starting") : currentSession.state === 'busy' ? uiText("is busy") : uiText("is ready"),
+        whereOf(currentSession), currentSession.jobId && (uiText("· Job") + " ") + currentSession.jobId].filter(Boolean).join(' ')
+    : notebook ? uiText("Nothing has run in this notebook yet. It has R and Python sessions of its own, which its first cell of each language starts; values of the other notebooks are not here.") : scope ? uiText("No cells in this conversation yet. What you run here runs in the sessions you share with the Agent.") : uiText("Nothing has run in the live sessions yet. What you run here runs in the sessions you share with the Agent.");
   // In a narrow view the cells take the whole view; the sessions and their values fold above them.
   const live = languages.filter(l => latest[l] && latest[l]!.state !== 'ended' && (!scope || cells.some(c => c.sessionId === latest[l]!.sessionId)));
   // A value named in a cell opens while that cell's session is live; with an ended session its
@@ -1124,11 +1125,11 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
       <ConsoleBar picker={composing && linked && available.length > 0 ? sessionChip : null} sessions={latest} asking={asking} onInterrupt={l => void interrupt(l)} onStop={session => void stop(session)} onClear={composing ? () => setCleared(rows.at(-1)?.at ?? Date.now()) : undefined} place={composing ? <>{!linked && sessionChip}{placeChip}</> : undefined} onSessions={linked?.sessions} toolbar={toolbar} />
       {problem && <p className="inline-error" role="alert">{problem}</p>}
       {askProblem && <p className="inline-error" role="alert">{askProblem}</p>}
-      <div className="nbc-log" role="log" aria-label="Console">
-        {!read ? <p className="nbc-quiet">Reading the live sessions…</p>
+      <div className="nbc-log" role="log" aria-label={uiText("Console")}>
+        {!read ? <p className="nbc-quiet">{uiText("Reading the live sessions…")}</p>
           : !cells.length ? <p className="nbc-quiet">{nothing}</p> : null}
-        {read && read.omitted > 0 && cleared === 0 && <p className="nbc-quiet">{read.omitted} earlier {read.omitted === 1 ? 'cell is' : 'cells are'} kept but not shown.</p>}
-        {cleared > 0 && <p className="nbc-quiet">Earlier output is cleared from this view; the sessions keep their values. <button className="text-button" onClick={() => setCleared(0)}>Show it again</button></p>}
+        {read && read.omitted > 0 && cleared === 0 && <p className="nbc-quiet">{read.omitted} {uiText("earlier")} {read.omitted === 1 ? uiText("cell is") : uiText("cells are")} {uiText("kept but not shown.")}</p>}
+        {cleared > 0 && <p className="nbc-quiet">{uiText("Earlier output is cleared from this view; the sessions keep their values.")} <button className="text-button" onClick={() => setCleared(0)}>{uiText("Show it again")}</button></p>}
         <PlotSessions.Provider value={composing ? read : null}>{shownRows.map(row => 'cell' in row
           ? <ConsoleCell key={row.key} cell={row.cell} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} plotNumber={plotNumber} onConversation={onConversation} onPlot={current.has(row.cell.sessionId) ? linked?.plot : undefined} />
           : <ConsoleMark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider>
@@ -1143,15 +1144,15 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
     <div className="nb-main">
       {problem && <p className="inline-error" role="alert">{problem}</p>}
       {live.length > 0 && !beside.variables && !linked && <details className="nb-strip">
-        <summary>{live.map(l => <span key={l} className={'nb-strip-session ' + latest[l]!.state}><span className="nb-dot" aria-hidden="true" />{versionOf(latest[l]!)} · {latest[l]!.state === 'busy' ? 'running' : latest[l]!.state} · {latest[l]!.variables.length} {latest[l]!.variables.length === 1 ? 'value' : 'values'}</span>)}</summary>
+        <summary>{live.map(l => <span key={l} className={'nb-strip-session ' + latest[l]!.state}><span className="nb-dot" aria-hidden="true" />{versionOf(latest[l]!)} · {latest[l]!.state === 'busy' ? uiText("running") : latest[l]!.state} · {latest[l]!.variables.length} {latest[l]!.variables.length === 1 ? uiText("value") : uiText("values")}</span>)}</summary>
         <Variables sessions={Object.fromEntries(live.map(l => [l, latest[l]]))} onObject={openObject} relations={relations.bySession} onCell={show} />
       </details>}
-      {!read ? <p className="nb-empty-line">Reading the live sessions…</p>
+      {!read ? <p className="nb-empty-line">{uiText("Reading the live sessions…")}</p>
         : !cells.length ? <p className="nb-empty-line">{nothing}</p>
         : <ol className="nb-cells" ref={list}><PlotSessions.Provider value={composing ? read : null}>{rows.map(row => 'cell' in row
           ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} reveal={reveal} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} onPlot={linked && current.has(row.cell.sessionId) ? linked.plot : undefined} plotNumber={plotNumber} mixed={mixed} />
           : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider></ol>}
-      {read && read.omitted > 0 && linked && <p className="nb-note">{read.omitted} earlier {read.omitted === 1 ? 'cell is' : 'cells are'} kept but not shown.</p>}
+      {read && read.omitted > 0 && linked && <p className="nb-note">{read.omitted} {uiText("earlier")} {read.omitted === 1 ? uiText("cell is") : uiText("cells are")} {uiText("kept but not shown.")}</p>}
       {askProblem && <p className="inline-error" role="alert">{askProblem}</p>}
       {composer(!narrow ? false : true)}
     </div>
@@ -1160,26 +1161,26 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
     {barred}
     <div className="nb-main">
       {problem && <p className="inline-error" role="alert">{problem}</p>}
-      {!read ? <p className="nb-empty-line">Reading the live sessions…</p>
+      {!read ? <p className="nb-empty-line">{uiText("Reading the live sessions…")}</p>
         : !cells.length ? inView ? <p className="nb-empty-line">{nothing}</p> : <div className="nb-empty">
-          <h2>Nothing has run here yet</h2>
-          <p>When the Agent runs R or Python in this project's live sessions, each cell shows here with its purpose, its code, what it printed, its plots and the values it left. Your own cells run in the same sessions, so you can look at what the Agent made.</p>
+          <h2>{uiText("Nothing has run here yet")}</h2>
+          <p>{uiText("When the Agent runs R or Python in this project's live sessions, each cell shows here with its purpose, its code, what it printed, its plots and the values it left. Your own cells run in the same sessions, so you can look at what the Agent made.")}</p>
         </div>
         : <ol className="nb-cells" ref={list}><PlotSessions.Provider value={composing ? read : null}>{rows.map(row => 'cell' in row
           ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} reveal={reveal} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} mixed={mixed} />
           : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider></ol>}
-      {read && read.omitted > 0 && <p className="nb-note">{read.omitted} earlier {read.omitted === 1 ? 'cell is' : 'cells are'} kept but not shown.</p>}
+      {read && read.omitted > 0 && <p className="nb-note">{read.omitted} {uiText("earlier")} {read.omitted === 1 ? uiText("cell is") : uiText("cells are")} {uiText("kept but not shown.")}</p>}
       {composer(false)}
     </div>
-    <aside className="nb-rail" aria-label="Live sessions">
+    <aside className="nb-rail" aria-label={uiText("Live sessions")}>
       <section className="nb-rail-section" aria-labelledby="nb-sessions">
-        <header><h2 id="nb-sessions">Sessions</h2></header>
+        <header><h2 id="nb-sessions">{uiText("Sessions")}</h2></header>
         {languages.map(l => <SessionRow key={l} language={l} session={latest[l]} asking={asking} onInterrupt={() => void interrupt(l)} onStop={session => void stop(session)} />)}
         {askProblem && <p className="inline-error" role="alert">{askProblem}</p>}
       </section>
       {!beside.variables && <Variables sessions={latest} onObject={openObject} relations={relations.bySession} onCell={show} />}
       {plots.length > 0 && !beside.plots && <section className="nb-rail-section" aria-labelledby="nb-plots">
-        <header><h2 id="nb-plots">Plots</h2></header>
+        <header><h2 id="nb-plots">{uiText("Plots")}</h2></header>
         <div className="nb-thumbs">{plots.map(({ cell, output }) => <RailPlot key={cell.cellId + ':' + output.plot} client={client} projectId={projectId} cell={cell} output={output} onShow={() => show(cell.cellId)} />)}</div>
       </section>}
     </aside>
@@ -1244,41 +1245,41 @@ function Plots({ client, snapshot, onCell, notebooks, notebook: givenNotebook, v
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => { strip.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [shown?.key]);
   if (off || (problem && !read)) return <div className="nb-pane" data-rho-view-state="error"><p className="nb-empty-line">{problem}</p></div>;
-  if (!read) return <div className="nb-pane" data-rho-view-state="loading"><p className="nb-empty-line">Reading the live sessions…</p></div>;
+  if (!read) return <div className="nb-pane" data-rho-view-state="loading"><p className="nb-empty-line">{uiText("Reading the live sessions…")}</p></div>;
   if (retained) return <div className="nb-pane nb-plots">
-    <header className="nb-plots-head">Saved plot <button className="text-button" onClick={() => { setRetained(null); setChosen(null); }}>Back to live plots</button></header>
-    <figure className="nb-plots-fit"><PlotPreview key={retained.cellId + ':' + retained.plot} client={client} projectId={projectId} cellId={retained.cellId} plot={retained.plot} label="Saved plot"/></figure>
+    <header className="nb-plots-head">{uiText("Saved plot")} <button className="text-button" onClick={() => { setRetained(null); setChosen(null); }}>{uiText("Back to live plots")}</button></header>
+    <figure className="nb-plots-fit"><PlotPreview key={retained.cellId + ':' + retained.plot} client={client} projectId={projectId} cellId={retained.cellId} plot={retained.plot} label={uiText("Saved plot")}/></figure>
   </div>;
   const pick = <NotebookPick sessions={read.sessions} checkpoints={read.checkpoints} shown={notebook} names={notebooks} />;
-  if (!shown) return <div className="nb-pane" data-rho-view-state="empty">{pick && <header className="nb-plots-head">{pick}</header>}<p className="nb-empty-line">No plots in the live sessions{notebook ? ' of this notebook' : ''} yet. What R and Python draw shows here, the newest first.</p></div>;
+  if (!shown) return <div className="nb-pane" data-rho-view-state="empty">{pick && <header className="nb-plots-head">{pick}</header>}<p className="nb-empty-line">{uiText("No plots in the live sessions")}{notebook ? (" " + uiText("of this notebook")) : ''} {uiText("yet. What R and Python draw shows here, the newest first.")}</p></div>;
   // A cell is named by its purpose, else by its code's first line.
-  const label = (cell: Cell) => cell.purpose ?? (cell.code.split('\n').find(line => line.trim())?.trim() || `${languageName[cell.language]} cell ${cell.number}`);
+  const label = (cell: Cell) => cell.purpose ?? (cell.code.split('\n').find(line => line.trim())?.trim() || uiText("{0} cell {1}", languageName[cell.language], cell.number));
   const step = (by: number) => setChosen(plots[Math.min(plots.length - 1, Math.max(0, index + by))]!.key);
   const cell = onCell || document.getElementById('cell-' + shown.cell.cellId) ? shown.cell.cellId : null;
   return <div className="nb-pane nb-plots" data-rho-view-state="ready" onKeyDown={event => { if (event.key === 'ArrowLeft') step(-1); else if (event.key === 'ArrowRight') step(1); }}>
     <header className="nb-plots-head">
       {pick}
       <div className="nb-plots-nav">
-        <button className="text-button" disabled={index === 0} aria-label="Previous plot" onClick={() => step(-1)}><Icon name="back" size={14} /></button>
-        <span>{all.length - plots.length + index + 1} of {all.length}</span>
-        <button className="text-button nb-next" disabled={index === plots.length - 1} aria-label="Next plot" onClick={() => step(1)}><Icon name="back" size={14} /></button>
+        <button className="text-button" disabled={index === 0} aria-label={uiText("Previous plot")} onClick={() => step(-1)}><Icon name="back" size={14} /></button>
+        <span>{all.length - plots.length + index + 1} {uiText("of")} {all.length}</span>
+        <button className="text-button nb-next" disabled={index === plots.length - 1} aria-label={uiText("Next plot")} onClick={() => step(1)}><Icon name="back" size={14} /></button>
       </div>
       <p className="nb-plots-from" title={label(shown.cell)}><span className={'nb-lang ' + shown.cell.language}>{languageName[shown.cell.language]}</span> {shown.cell.number} · {label(shown.cell)} · {who(shown.cell.by).name} · {at(shown.cell.queuedAt)}</p>
-      {cell && <button className="text-button" onClick={() => onCell ? onCell(cell, notebook) : document.getElementById('cell-' + cell)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>Show the cell</button>}
+      {cell && <button className="text-button" onClick={() => onCell ? onCell(cell, notebook) : document.getElementById('cell-' + cell)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>{uiText("Show the cell")}</button>}
     </header>
-    <PlotFit client={client} projectId={projectId} cell={shown.cell} output={shown.output} label={`Plot drawn by ${label(shown.cell)}`} />
+    <PlotFit client={client} projectId={projectId} cell={shown.cell} output={shown.output} label={uiText("Plot drawn by {0}", label(shown.cell))} />
     {shown.output.figureProblem && <PlotSessions.Provider value={read}><PlotIssue key={shown.key} client={client} projectId={projectId} cell={shown.cell} problem={shown.output.figureProblem} /></PlotSessions.Provider>}
-    {plots.length > 1 && <div className="nb-plots-strip" ref={strip} role="group" aria-label="Plots">
+    {plots.length > 1 && <div className="nb-plots-strip" ref={strip} role="group" aria-label={uiText("Plots")}>
       {plots.map((plot, i) => <PlotThumb key={plot.key} client={client} projectId={projectId} cell={plot.cell} output={plot.output} current={i === index} label={label(plot.cell)} onShow={() => setChosen(plot.key)} />)}
     </div>}
-    {all.length > plots.length && <p className="nb-note">The {plotsPaneLimits.plots} newest plots are here; earlier ones stay with their cells in the Notebook.</p>}
+    {all.length > plots.length && <p className="nb-note">{uiText("The")} {plotsPaneLimits.plots} {uiText("newest plots are here; earlier ones stay with their cells in the Notebook.")}</p>}
   </div>;
 }
 function PlotFit({ client, projectId, cell, output, label }: { client: UiClient; projectId: string; cell: Cell; output: Output; label: string }) {
   const { src, problem } = usePlot(client, projectId, cell.cellId, output.plot!);
-  const picture = <figure className="nb-plots-fit" data-rho-view-state={src ? 'ready' : 'loading'}>{src ? <img src={src} alt={label} /> : <span className="nb-plot-wait" aria-label="Reading the plot" />}</figure>;
+  const picture = <figure className="nb-plots-fit" data-rho-view-state={src ? 'ready' : 'loading'}>{src ? <img src={src} alt={label} /> : <span className="nb-plot-wait" aria-label={uiText("Reading the plot")} />}</figure>;
   const described = useFigure(client, projectId, cell, output, label, picture, true);
-  if (problem) return <p className="nb-note" data-rho-view-state="error">This plot could not be read. {problem}</p>;
+  if (problem) return <p className="nb-note" data-rho-view-state="error">{uiText("This plot could not be read.")} {problem}</p>;
   return described ? <div className="nb-plots-figure">{described}</div> : picture;
 }
 function PlotThumb({ client, projectId, cell, output, current, label, onShow }: { client: UiClient; projectId: string; cell: Cell; output: Output; current: boolean; label: string; onShow: () => void }) {

@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { useEffect, useState } from 'react';
 import { Icon } from './ui-icons.js';
 import { askCell } from './ui-notebook-target.js';
@@ -13,7 +14,7 @@ export const notebookWorkLimits = { cells: 3, sessions: 4 };
 type Read = KernelOutputs['kernel.read'];
 type Cell = Read['cells'][number];
 const browser = 'browser:local';
-const stateWords: Partial<Record<Cell['state'], string>> = { queued: 'waiting', running: 'running', error: 'ended with an error', interrupted: 'interrupted', 'not-run': 'not run', unknown: 'outcome unknown' };
+const stateWords: Partial<Record<Cell['state'], string>> = { queued: 'waiting', running: 'running', get error() { return uiText("ended with an error"); }, interrupted: 'interrupted', get 'not-run'() { return uiText("not run"); }, get unknown() { return uiText("outcome unknown"); } };
 
 export interface NotebookWork { read: Read | null; problem: string; cells: number }
 export function useNotebookWork(client: UiClient, projectId: string, cursor: number, enabled: boolean): NotebookWork {
@@ -22,19 +23,19 @@ export function useNotebookWork(client: UiClient, projectId: string, cursor: num
     if (!enabled) return;
     let current = true;
     call(client, 'kernel.read', { projectId, limit: notebookWorkLimits.cells }).then(read => { if (current) setState({ read, problem: '' }); },
-      error => { if (current) setState(s => ({ ...s, problem: error instanceof Error ? error.message : 'The Notebook could not be read.' })); });
+      error => { if (current) setState(s => ({ ...s, problem: error instanceof Error ? error.message : uiText("The Notebook could not be read.") })); });
     return () => { current = false; };
   }, [client, projectId, cursor, enabled]);
   return { ...state, cells: state.read ? state.read.cells.length + state.read.omitted : 0 };
 }
 
-const firstLine = (code: string) => code.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? 'A cell';
+const firstLine = (code: string) => code.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? uiText("A cell");
 
 export function NotebookWorkSection({ work, snapshot, names, onOpen }: { work: NotebookWork; snapshot: UiSnapshot; names?: NotebookNames; onOpen: (notebook?: string | null) => void }) {
   const { read, problem, cells } = work;
   if (!cells && !problem) return null;
   const agents = agentNames(snapshot);
-  const author = (by: string) => by === browser ? 'You' : agents.get(by) ?? 'An Agent';
+  const author = (by: string) => by === browser ? uiText("You") : agents.get(by) ?? uiText("An Agent");
   // Sessions that ran cells, the live ones first, then the newest.
   const sessions = [...(read?.sessions ?? [])].filter(s => s.cells > 0)
     .sort((a, b) => Number(a.state === 'ended') - Number(b.state === 'ended') || b.startedAt.localeCompare(a.startedAt)).slice(0, notebookWorkLimits.sessions);
@@ -43,16 +44,16 @@ export function NotebookWorkSection({ work, snapshot, names, onOpen }: { work: N
     ...sessions.map(session => notebookName(session.notebook, names)),
     ...(read?.cells ?? []).map(cell => notebookName(cell.notebook, names)),
   ])];
-  const heading = labels.length === 1 ? labels[0] : labels.length > 1 ? 'Notebooks' : 'Notebook';
+  const heading = labels.length === 1 ? labels[0] : labels.length > 1 ? uiText("Notebooks") : uiText("Notebook");
   return <section className="project-section notebook-work" aria-labelledby="notebook-work-title">
-    <div className="section-heading"><h2 id="notebook-work-title">{heading}</h2><button className="text-button" onClick={() => onOpen()}>Open Notebook</button></div>
+    <div className="section-heading"><h2 id="notebook-work-title">{heading}</h2><button className="text-button" onClick={() => onOpen()}>{uiText("Open Notebook")}</button></div>
     {problem && <p role="alert">{problem}</p>}
     {/* A live session runs on this machine unless a server runs it. An ended one may come with a
         copied project, such as the one Rho ships, so it names only the server it ran on. */}
     {sessions.length > 0 && <ul className="notebook-work-sessions">{sessions.map(s => <li key={s.sessionId}>
       <Icon name={s.place ? 'server' : 'code'} size={15} />
-      <span><strong>{notebookName(s.notebook, names)}</strong> · {versionOf(s)} {s.place ? 'on ' + s.place.label : s.state !== 'ended' ? 'on this machine' : ''}</span>
-      <small>{s.state === 'ended' ? 'ended' : s.state} · {s.cells} {s.cells === 1 ? 'cell' : 'cells'}{s.state !== 'ended' ? ` · ${s.variables.length + s.variablesOmitted} ${s.variables.length + s.variablesOmitted === 1 ? 'value' : 'values'}` : ''}</small>
+      <span><strong>{notebookName(s.notebook, names)}</strong> · {versionOf(s)} {s.place ? (uiText("on") + " ") + s.place.label : s.state !== 'ended' ? uiText("on this machine") : ''}</span>
+      <small>{s.state === 'ended' ? uiText("ended") : s.state} · {s.cells} {s.cells === 1 ? uiText("cell") : uiText("cells")}{s.state !== 'ended' ? ` · ${s.variables.length + s.variablesOmitted} ${s.variables.length + s.variablesOmitted === 1 ? uiText("value") : uiText("values")}` : ''}</small>
     </li>)}</ul>}
     {newest.length > 0 && <div className="activity-list">{newest.map(cell => <button className="activity-row" key={cell.cellId} onClick={() => { askCell(cell.cellId); onOpen(cell.notebook ?? null); }}>
       <span className={'activity-symbol' + (cell.state === 'running' || cell.state === 'queued' ? ' active' : '')}><Icon name="code" size={16} /></span>
@@ -60,6 +61,6 @@ export function NotebookWorkSection({ work, snapshot, names, onOpen }: { work: N
         <small>{author(cell.by)} · {when(cell.endedAt ?? cell.startedAt ?? cell.queuedAt).text}{stateWords[cell.state] ? ' · ' + stateWords[cell.state] : ''}</small></span>
       <Icon name="chevron" size={13} />
     </button>)}</div>}
-    {earlier > 0 && <p className="quiet-empty">{earlier} earlier {earlier === 1 ? 'cell' : 'cells'} in the Notebook</p>}
+    {earlier > 0 && <p className="quiet-empty">{earlier} {uiText("earlier")} {earlier === 1 ? uiText("cell") : uiText("cells")} {uiText("in the Notebook")}</p>}
   </section>;
 }

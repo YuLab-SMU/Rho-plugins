@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Shared AG Grid theme, density preference, filter value conversion and column width estimation
 // used by both resource-backed TableView and figure-linked FigureTableView.
 import { themeQuartz } from 'ag-grid-community';
@@ -24,7 +25,7 @@ export function writeDensity(next: Density) {
   try { localStorage.setItem(densityKey, next); } catch { /* preference only */ }
 }
 
-export const opLabel = { contains: 'contains', eq: 'is', lt: 'is below', gt: 'is above', isNull: 'is empty' } as const;
+export const opLabel = { contains: 'contains', eq: 'is', get lt() { return uiText("is below"); }, get gt() { return uiText("is above"); }, get isNull() { return uiText("is empty"); } } as const;
 
 const baseThemeParams = {
   fontFamily: 'var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)',

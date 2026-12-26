@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // A Markdown document read as formatted text, from the same buffer every view of the
 // document shares: an Agent's edit or the person's typing shows here as it is confirmed.
 // A to-do ticks in place, as an edit of its line. Edit (Source where the session may only
@@ -124,12 +125,12 @@ function useEnhance(page: HTMLElement | null, rendered: Rendered | null, shell?:
     for (const img of page.querySelectorAll<HTMLImageElement>('img[data-rho-image]')) {
       const path = img.dataset.rhoImage!, known = images.current.get(path);
       if (known) img.src = known;
-      if (!shell?.imageUrl) { img.replaceWith(note(img.alt, 'images are not available here')); continue; }
+      if (!shell?.imageUrl) { img.replaceWith(note(img.alt, uiText("images are not available here"))); continue; }
       shell.imageUrl(path).then(url => {
         if (!live) return;
         images.current.set(path, url);
-        if (url) { if (img.src !== url) img.src = url; } else img.replaceWith(note(img.alt || path, 'not readable as an image'));
-      }, () => { if (live) img.replaceWith(note(img.alt || path, 'could not be read')); });
+        if (url) { if (img.src !== url) img.src = url; } else img.replaceWith(note(img.alt || path, uiText("not readable as an image")));
+      }, () => { if (live) img.replaceWith(note(img.alt || path, uiText("could not be read"))); });
     }
     for (const pre of page.querySelectorAll<HTMLElement>('pre[data-language]')) {
       const element = pre.firstElementChild as HTMLElement | null, language = pre.dataset.language!;
@@ -161,7 +162,7 @@ export function MarkdownView(props: MarkdownViewProps) {
   const { sync, buffer, failure, retry } = useDocumentBuffer({ client: props.client, projectId: props.projectId, documentId: binding?.documentId, documentVersion: doc?.version, principalId: props.principalId, maxUnconfirmedBytes });
   const [mode, setMode] = useState<'read' | 'source'>('read');
   const [renderer, setRenderer] = useState<Renderer | null>(null), [loadFailure, setLoadFailure] = useState('');
-  useEffect(() => { let live = true; loadRenderer().then(r => { if (live) setRenderer(r); }, () => { if (live) setLoadFailure('The Markdown reader could not be loaded. Source shows the text.'); }); return () => { live = false; }; }, []);
+  useEffect(() => { let live = true; loadRenderer().then(r => { if (live) setRenderer(r); }, () => { if (live) setLoadFailure(uiText("The Markdown reader could not be loaded. Source shows the text.")); }); return () => { live = false; }; }, []);
   const large = buffer ? bytes(buffer.content) > (renderer?.markdownLimits.maxRenderBytes ?? Infinity) : false;
   const rendered = useMemo(() => renderer && buffer && !large ? renderer.renderMarkdown(buffer.content, buffer.path, undefined, !!props.onReadSurface) : null, [renderer, buffer?.content, buffer?.path, large, props.onReadSurface]);
   const [page, setPage] = useState<HTMLElement | null>(null);
@@ -203,15 +204,15 @@ export function MarkdownView(props: MarkdownViewProps) {
       const text = document.createElement('span');
       text.className = 'rho-md-stale-text';
       const strong = document.createElement('strong');
-      strong.textContent = 'Outdated';
-      text.append(strong, document.createTextNode(fileList ? ` · ${fileList} changed since this note was written` : ' · underlying result changed since this note was written'));
+      strong.textContent = uiText("Outdated");
+      text.append(strong, document.createTextNode(fileList ? (" " + uiText("· {0} changed since this note was written", fileList)) : (" " + uiText("· underlying result changed since this note was written"))));
       bar.append(dot, text);
       const firstPath = claim.staleFiles[0]?.path;
       if (shell?.compareStaleClaim || (firstPath && shell?.openPath)) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'rho-md-stale-btn';
-        btn.textContent = shell?.compareStaleClaim ? 'See diff' : 'Open file';
+        btn.textContent = shell?.compareStaleClaim ? uiText("See diff") : uiText("Open file");
         btn.addEventListener('click', ev => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -283,28 +284,28 @@ export function MarkdownView(props: MarkdownViewProps) {
     }
   }
 
-  const modes = <div className="rho-md-modes" role="group" aria-label="Show as">
-    <button aria-pressed={!showSource} disabled={large || !!loadFailure} onClick={() => setMode('read')}>Read</button>
-    <button aria-pressed={showSource} onClick={() => setMode('source')}>{editable ? 'Edit' : 'Source'}</button>
+  const modes = <div className="rho-md-modes" role="group" aria-label={uiText("Show as")}>
+    <button aria-pressed={!showSource} disabled={large || !!loadFailure} onClick={() => setMode('read')}>{uiText("Read")}</button>
+    <button aria-pressed={showSource} onClick={() => setMode('source')}>{editable ? uiText("Edit") : uiText("Source")}</button>
   </div>;
-  const tools: Array<[FormatCommand, string, string] | null> = [['bold', 'B', 'Bold'], ['italic', 'I', 'Italic'], null, ['h1', 'H1', 'Heading 1'], ['h2', 'H2', 'Heading 2'], null, ['bullet', '•', 'Bulleted list'], ['number', '1.', 'Numbered list'], ['task', '☐', 'To-do']];
-  const toolbar = editable && <div className="rho-md-tools" data-toolbar-lead="" role="toolbar" aria-label="Format">
+  const tools: Array<[FormatCommand, string, string] | null> = [['bold', 'B', uiText("Bold")], ['italic', 'I', uiText("Italic")], null, ['h1', 'H1', uiText("Heading 1")], ['h2', 'H2', uiText("Heading 2")], null, ['bullet', '•', uiText("Bulleted list")], ['number', '1.', uiText("Numbered list")], ['task', '☐', uiText("To-do")]];
+  const toolbar = editable && <div className="rho-md-tools" data-toolbar-lead="" role="toolbar" aria-label={uiText("Format")}>
     {tools.map((tool, i) => tool ? <button key={tool[0]} className={'rho-md-tool-' + tool[1].toLowerCase()} title={tool[2]} aria-label={tool[2]} onMouseDown={event => event.preventDefault()} onClick={() => format(tool[0])}>{tool[1]}</button> : <span key={'sep' + i} className="rho-md-tool-sep" aria-hidden="true" />)}
   </div>;
   const header = props.headerTarget ? createPortal(<>{showSource && toolbar}{modes}</>, props.headerTarget) : null;
-  if (!binding?.documentId) return <p className="rho-md-note">This view has no document bound.</p>;
+  if (!binding?.documentId) return <p className="rho-md-note">{uiText("This view has no document bound.")}</p>;
   if (showSource) return <div className="rho-md-source">
     {header}{!header && <div className="rho-md-bar">{toolbar}{modes}</div>}
-    {large && <p className="rho-md-note">This document is larger than {Math.round((renderer?.markdownLimits.maxRenderBytes ?? 0) / 1024)} KB, so it shows as its source.</p>}
+    {large && <p className="rho-md-note">{uiText("This document is larger than")} {Math.round((renderer?.markdownLimits.maxRenderBytes ?? 0) / 1024)} {uiText("KB, so it shows as its source.")}</p>}
     <DocumentEditorView view={props.view} projectId={props.projectId} client={props.client} active={props.active} documentVersion={doc?.version} documentRevision={doc?.revision}
       principalId={props.principalId} contextTarget={props.contextTarget} headerTarget={props.headerTarget} maxUnconfirmedBytes={maxUnconfirmedBytes}
       editable={editable} saveable={allowed(ops, 'document.save')}
       askable={allowed(ops, 'context.create')} extensionsFor={props.sourceExtensions ?? shell?.languageExtensions} onEditor={cm => { editor.current = cm as EditorLike | null; props.onSourceEditor?.(cm); }} />
   </div>;
-  return <div className="rho-md" aria-label={buffer ? buffer.path : 'Markdown document'}>
+  return <div className="rho-md" aria-label={buffer ? buffer.path : uiText("Markdown document")}>
     {header ?? <div className="rho-md-bar">{modes}</div>}
-    {failure ? <p className="rho-md-note" role="alert">{failure} <button onClick={retry}>Try again</button></p>
-      : !rendered ? <p className="rho-md-note" role="status">Reading…</p>
+    {failure ? <p className="rho-md-note" role="alert">{failure} <button onClick={retry}>{uiText("Try again")}</button></p>
+      : !rendered ? <p className="rho-md-note" role="status">{uiText("Reading…")}</p>
       : <article ref={setPage} className="rho-md-page" onClick={click} dangerouslySetInnerHTML={{ __html: rendered.html }} />}
   </div>;
 }

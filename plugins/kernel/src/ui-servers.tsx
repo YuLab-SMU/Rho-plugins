@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { createContext, useContext, type ComponentType, type ReactNode, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from './ui-icons.js';
 import { at, languageName, languages, latestSessions, useAuthors, useKernel, versionOf, type Session } from './ui-notebook.js';
@@ -20,7 +21,7 @@ export function slurmSummary(r: NonNullable<Place['slurm']>) {
 }
 type Listing = KernelOutputs['kernel.place.list'];
 type Language = Session['language'];
-const failure = (error: unknown) => error instanceof Error ? error.message : 'The server could not be reached.';
+const failure = (error: unknown) => error instanceof Error ? error.message : uiText("The server could not be reached.");
 function FileName({ name }: { name: string }) {
   const dot = name.lastIndexOf('.');
   return dot <= 0 || name.length - dot > 8 ? <span>{name}</span>
@@ -55,7 +56,7 @@ function useServers(client: UiClient, projectId: string) {
         tool: {
           program: 'hoploom',
           ok: false,
-          problem: timedOut ? 'Timed out reading saved hosts. Refresh or add an SSH server.' : failure(error),
+          problem: timedOut ? uiText("Timed out reading saved hosts. Refresh or add an SSH server.") : failure(error),
         },
         servers: [],
         readAt: new Date().toISOString(),
@@ -96,11 +97,11 @@ export function PlaceChip({ client, projectId, language, session, places, onChan
   const button = useRef<HTMLButtonElement>(null);
   if (!places || !places.places.length) return null;
   const live = session && session.state !== 'ended' ? session : undefined, chosen = places.use[language];
-  const label = (id: string) => id === 'local' ? 'This machine' : places.places.find(p => p.placeId === id)?.label ?? id;
+  const label = (id: string) => id === 'local' ? uiText("This machine") : places.places.find(p => p.placeId === id)?.label ?? id;
   const target = places.places.find(p => p.placeId === (live ? live.place?.placeId : chosen));
-  const route = live?.place?.slurm ? live.host ?? 'Slurm' : target?.slurm ? (live ? 'Blocked' : 'Slurm') : '';
-  const shown = (live ? (live.place ? live.place.label : 'This machine') : label(chosen)) + (route ? ' · ' + route : '');
-  const title = 'Where ' + languageName[language] + ' runs';
+  const route = live?.place?.slurm ? live.host ?? 'Slurm' : target?.slurm ? (live ? uiText("Blocked") : 'Slurm') : '';
+  const shown = (live ? (live.place ? live.place.label : uiText("This machine")) : label(chosen)) + (route ? ' · ' + route : '');
+  const title = (uiText("Where") + " ") + languageName[language] + ' runs';
   const close = (refocus: boolean) => {
     setOpen(false);
     if (refocus) button.current?.focus({ preventScroll: true });
@@ -120,8 +121,8 @@ export function PlaceChip({ client, projectId, language, session, places, onChan
       choose(id);
     }}>
       <Icon name={id === 'local' ? 'monitor' : 'server'} size={14} /><span>{label(id)}</span>{chosen === id && <Icon name="check" size={13} />}</button>)}
-    {target?.slurm && <p>New sessions · {slurmSummary(target.slurm)}</p>}
-    {live && (live.place?.placeId ?? 'local') !== chosen && <p>The live {languageName[language]} session stays {live.place ? 'on ' + live.place.label : 'on this machine'} until it is stopped. The next one starts on {label(chosen)}.</p>}
+    {target?.slurm && <p>{uiText("New sessions ·")} {slurmSummary(target.slurm)}</p>}
+    {live && (live.place?.placeId ?? 'local') !== chosen && <p>{uiText("The live")} {languageName[language]} {uiText("session stays")} {live.place ? (uiText("on") + " ") + live.place.label : uiText("on this machine")} {uiText("until it is stopped. The next one starts on")} {label(chosen)}.</p>}
     {problem && <p className="inline-error">{problem}</p>}
   </>;
   if (!Popover) return <details className="sv-chip">
@@ -152,7 +153,7 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
   const request = useAsked();
   useEffect(() => { if (!onBrowse && request) setBrowsing({ placeId: request.placeId, path: request.path.replace(/\/?[^/]*$/, ''), focus: request.path.split('/').at(-1) }); }, [request?.at, !!onBrowse]);
   const id = useId();
-  if (!places) return <div className="nb-pane"><p className="nb-empty-line">{problem || 'Reading where the sessions run…'}</p></div>;
+  if (!places) return <div className="nb-pane"><p className="nb-empty-line">{problem || uiText("Reading where the sessions run…")}</p></div>;
 
   const name = (by: string) => { const n = who(by).name; return n === 'You' ? 'you' : n.replace(/^An /, 'an '); };
   const sessionsOn = (placeId: string) => latest.filter((s): s is Session => !!s && (s.place?.placeId ?? 'local') === placeId);
@@ -168,7 +169,7 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
     finally { setChecking(c => c.filter(x => x !== place.placeId)); }
   }
   async function remove(place: Place) {
-    if (!window.confirm(`Remove ${place.label}? Sessions will no longer start there; files copied from it stay in the project.`)) return;
+    if (!window.confirm(uiText("Remove {0}? Sessions will no longer start there; files copied from it stay in the project.", place.label))) return;
     try { setPlaces(await call(client, 'kernel.place.set', { projectId, remove: place.placeId })); if (browsing?.placeId === place.placeId) setBrowsing(null); }
     catch (error) { setProblems(p => ({ ...p, [place.placeId]: failure(error) })); }
   }
@@ -176,26 +177,26 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
   const manager = legacyCli(servers) ? 'serverctl' : 'Hoploom';
   return <div className="nb-pane sv-pane" aria-labelledby={id}>
     <header className="sv-head">
-      <h2 id={id} className="nb-pane-state">New sessions</h2>
-      {!form && <button className="secondary" onClick={() => setForm('new')}><Icon name="plus" size={13} stroke={2} />Add a server</button>}
+      <h2 id={id} className="nb-pane-state">{uiText("New sessions")}</h2>
+      {!form && <button className="secondary" onClick={() => setForm('new')}><Icon name="plus" size={13} stroke={2} />{uiText("Add a server")}</button>}
     </header>
     <div className="sv-defaults">{languages.map(l => <label key={l}>
       {languageName[l]}
-      <select aria-label={languageName[l] + ' for new sessions'} value={places.use[l]} onChange={event => choose(l, event.target.value)}>
-        <option value="local">This machine</option>
+      <select aria-label={languageName[l] + (" " + uiText("for new sessions"))} value={places.use[l]} onChange={event => choose(l, event.target.value)}>
+        <option value="local">{uiText("This machine")}</option>
         {places.places.map(p => <option key={p.placeId} value={p.placeId}>{p.label}</option>)}
       </select>
     </label>)}</div>
     {problems.defaults && <p className="inline-error" role="alert">{problems.defaults}</p>}
-    {latest.some(s => s && s.state !== 'ended') && <p className="sv-lede">Changing these defaults leaves running sessions where they are.</p>}
+    {latest.some(s => s && s.state !== 'ended') && <p className="sv-lede">{uiText("Changing these defaults leaves running sessions where they are.")}</p>}
     {sessionsOn('local').some(s => s.state !== 'ended') && <div className="sv-place">
-      <div className="sv-place-head"><Icon name="monitor" size={16} /><strong>This machine</strong></div>
+      <div className="sv-place-head"><Icon name="monitor" size={16} /><strong>{uiText("This machine")}</strong></div>
       <Sessions sessions={sessionsOn('local')} />
     </div>}
     <div className="sv-registry">
       <span title={registry?.program}>{manager}{registry?.version && ' ' + registry.version}</span>
-      <span>{!servers ? 'Reading hosts…' : registry?.ok ? `${servers.servers.length} saved ${servers.servers.length === 1 ? 'host' : 'hosts'}` : 'Unavailable'}</span>
-      <button className="text-button" aria-label="Refresh saved hosts" title="Refresh saved hosts" onClick={() => void readServers()}><Icon name="refresh" size={13} /></button>
+      <span>{!servers ? uiText("Reading hosts…") : registry?.ok ? uiText("{0} saved {1}", servers.servers.length, servers.servers.length === 1 ? uiText("host") : uiText("hosts")) : uiText("Unavailable")}</span>
+      <button className="text-button" aria-label={uiText("Refresh saved hosts")} title={uiText("Refresh saved hosts")} onClick={() => void readServers()}><Icon name="refresh" size={13} /></button>
     </div>
     {form === 'new' && <PlaceForm client={client} projectId={projectId} places={places.places} servers={servers} onDone={(next, added) => { setForm(null); if (next) setPlaces(next); if (added) void check(added); }} />}
     <ul className="sv-places">
@@ -210,29 +211,29 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
                 <span className="sv-via">{place.via === 'ssh' ? 'SSH' : manager}</span>
                 <button type="button" className="secondary sv-browse" aria-pressed={onBrowse ? undefined : browsing?.placeId === place.placeId}
                   onClick={() => onBrowse ? onBrowse(place.placeId) : setBrowsing(browsing?.placeId === place.placeId ? null : { placeId: place.placeId, path: '' })}>
-                  <Icon name="folder" size={14} />{onBrowse ? 'Open in Files' : 'Files'}
+                  <Icon name="folder" size={14} />{onBrowse ? uiText("Open in Files") : uiText("Files")}
                 </button>
               </div>
               <p className="sv-where"><code>{place.destination}</code><span>{place.check?.folder ?? place.folder}</span></p>
               {place.slurm ? <p className="sv-slurm"><strong>Slurm</strong> {slurmSummary(place.slurm)}</p> :
-                place.check?.hasSlurm && <p className="nb-no-job">Slurm detected. Edit this server to choose compute resources.</p>}
+                place.check?.hasSlurm && <p className="nb-no-job">{uiText("Slurm detected. Edit this server to choose compute resources.")}</p>}
               <CheckLine check={place.check} busy={busy} name={name} skills={!!managed?.skills.length} />
               {place.via !== 'ssh' && servers && (managed ? managed.skills.length > 0 && <SkillList server={managed.server} skills={managed.skills} reading={reading} onRead={setReading} />
-                : <p className="sv-skills-none">{toolProblem(servers) ?? `Hoploom cannot find ${place.destination}. Refresh saved hosts or edit the connection.`}</p>)}
-              {place.setup && <details className="sv-setup"><summary>Session setup</summary><pre>{place.setup}</pre></details>}
+                : <p className="sv-skills-none">{toolProblem(servers) ?? uiText("Hoploom cannot find {0}. Refresh saved hosts or edit the connection.", place.destination)}</p>)}
+              {place.setup && <details className="sv-setup"><summary>{uiText("Session setup")}</summary><pre>{place.setup}</pre></details>}
               <Sessions sessions={sessionsOn(place.placeId).filter(s => s.state !== 'ended')} />
-              {lost.map(s => <p key={s.sessionId} className="sv-lost"><Icon name="offline" size={13} />The {languageName[s.language]} session lost its connection at {at(s.endedAt!)}. Its process there{s.pid ? ` (${s.pid})` : ''} was not seen to end, and the cell it was running may have gone on.</p>)}
+              {lost.map(s => <p key={s.sessionId} className="sv-lost"><Icon name="offline" size={13} />{uiText("The")} {languageName[s.language]} {uiText("session lost its connection at")} {at(s.endedAt!)}{uiText(". Its process there")}{s.pid ? ` (${s.pid})` : ''} {uiText("was not seen to end, and the cell it was running may have gone on.")}</p>)}
               {problems[place.placeId] && <p className="inline-error" role="alert">{problems[place.placeId]}</p>}
               <footer className="sv-actions">
-                <button className="secondary" disabled={busy} onClick={() => void check(place)}><Icon name="signal" size={13} />{busy ? 'Checking…' : 'Check'}</button>
-                <button className="text-button sv-edit" title={`Last set by ${name(place.by)} · ${day(place.at)}`} onClick={() => setForm(place)}>Edit</button>
-                <button className="text-button" disabled={sessionsOn(place.placeId).some(s => s.state !== 'ended')} title={sessionsOn(place.placeId).some(s => s.state !== 'ended') ? 'A live session runs there' : undefined} onClick={() => void remove(place)}>Remove</button>
+                <button className="secondary" disabled={busy} onClick={() => void check(place)}><Icon name="signal" size={13} />{busy ? uiText("Checking…") : uiText("Check")}</button>
+                <button className="text-button sv-edit" title={uiText("Last set by {0} · {1}", name(place.by), day(place.at))} onClick={() => setForm(place)}>{uiText("Edit")}</button>
+                <button className="text-button" disabled={sessionsOn(place.placeId).some(s => s.state !== 'ended')} title={sessionsOn(place.placeId).some(s => s.state !== 'ended') ? uiText("A live session runs there") : undefined} onClick={() => void remove(place)}>{uiText("Remove")}</button>
               </footer>
             </>}
         </li>;
       })}
     </ul>
-    {!places.places.length && form !== 'new' && <p className="nb-empty-line">Add a server to browse its files and run R or Python in a remote folder.</p>}
+    {!places.places.length && form !== 'new' && <p className="nb-empty-line">{uiText("Add a server to browse its files and run R or Python in a remote folder.")}</p>}
     {reading && <SkillReader key={reading.server + '/' + reading.name} client={client} projectId={projectId} server={reading.server} name={reading.name} onClose={() => { setReading(null); void readServers(); }} />}
     {browsing && places.places.some(p => p.placeId === browsing.placeId) && <ServerFiles key={browsing.placeId} client={client} projectId={projectId} place={places.places.find(p => p.placeId === browsing.placeId)!} start={browsing.path} focus={browsing.focus}
       copies={places.copies.filter(c => c.placeId === browsing.placeId)} onCopied={copy => setPlaces(now => now && { ...now, copies: [...now.copies.filter(c => c.to !== copy.to), copy] })} onPath={onPath} />}
@@ -241,9 +242,9 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
 
 // The skills bound to a server in Hoploom: how that server is used, for the person and the Agent.
 function SkillList({ server, skills, reading, onRead }: { server: string; skills: Skill[]; reading: { server: string; name: string } | null; onRead: (skill: { server: string; name: string } | null) => void }) {
-  if (!skills.length) return <p className="sv-skills-none">No skills are bound to {server} in Hoploom.</p>;
-  return <div className="sv-skills" role="group" aria-label={`Skills for ${server}`}>
-    <small>Skills</small>
+  if (!skills.length) return <p className="sv-skills-none">{uiText("No skills are bound to")} {server} {uiText("in Hoploom.")}</p>;
+  return <div className="sv-skills" role="group" aria-label={uiText("Skills for {0}", server)}>
+    <small>{uiText("Skills")}</small>
     {skills.map(skill => {
       const open = reading?.server === server && reading.name === skill.name;
       return <button key={skill.name} type="button" className={skill.status === 'ready' ? '' : 'problem'} aria-pressed={open} title={skill.problem ?? skill.description} onClick={() => onRead(open ? null : { server, name: skill.name })}>
@@ -258,28 +259,28 @@ function SkillReader({ client, projectId, server, name, onClose }: { client: UiC
   const [problem, setProblem] = useState('');
   useEffect(() => { call(client, 'kernel.server.skill', { projectId, server, name }).then(setSkill, error => setProblem(failure(error))); }, [client, projectId, server, name]);
   const { markdown } = useShell(), body = skill?.text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '') ?? '';
-  return <section className="sv-reader" aria-label={`${name}, a skill for ${server}`}>
+  return <section className="sv-reader" aria-label={uiText("{0}, a skill for {1}", name, server)}>
     <header>
       <h3><Icon name="book" size={14} />{name}</h3>
-      <button className="text-button" onClick={onClose}>Close</button>
+      <button className="text-button" onClick={onClose}>{uiText("Close")}</button>
     </header>
-    {problem ? <p className="inline-error" role="alert">{problem}</p> : !skill ? <p className="nb-empty-line">Reading the skill…</p> : <>
+    {problem ? <p className="inline-error" role="alert">{problem}</p> : !skill ? <p className="nb-empty-line">{uiText("Reading the skill…")}</p> : <>
       {skill.description && <p className="sv-reader-what">{skill.description}</p>}
       <div className="sv-reader-body">{markdown ? markdown(body) : <pre className="sv-reader-text">{body}</pre>}</div>
-      <p className="nb-note">Bound to {server} in Hoploom · <code>{skill.path}</code>. The Agent is asked to read it before working there.</p>
+      <p className="nb-note">{uiText("Bound to")} {server} {uiText("in Hoploom ·")} <code>{skill.path}</code>{uiText(". The Agent is asked to read it before working there.")}</p>
     </>}
   </section>;
 }
 
 function CheckLine({ check, busy, name, skills }: { check: Check | null; busy: boolean; name: (by: string) => string; skills: boolean }) {
-  if (busy && !check) return <p className="sv-check">Connecting…</p>;
-  if (!check) return <p className="sv-check">Not checked yet.</p>;
-  const missing = [check.r && check.jsonlite === false && 'jsonlite for R', check.python && check.matplotlib === false && 'matplotlib for figures in Python'].filter(Boolean);
+  if (busy && !check) return <p className="sv-check">{uiText("Connecting…")}</p>;
+  if (!check) return <p className="sv-check">{uiText("Not checked yet.")}</p>;
+  const missing = [check.r && check.jsonlite === false && uiText("jsonlite for R"), check.python && check.matplotlib === false && uiText("matplotlib for figures in Python")].filter(Boolean);
   return <div className={'sv-check' + (check.ok ? ' passed' : ' problem')}>
-    {check.ok ? <p>{[check.system, check.r?.replace(/^R version (\S+).*$/, 'R $1') ?? 'no R', check.python ?? 'no Python'].filter(Boolean).join(' · ')}{check.host && <span className="sv-host"> · {check.hasSlurm && 'login '}{check.host}</span>}</p> : <p>{check.problem}</p>}
-    {missing.length > 0 && <p className="sv-missing">Not installed there: {missing.join(', ')}.</p>}
-    {check.ok && skills && (!check.r || missing.length > 0) && <p className="sv-missing">The server's skills may say how to set up {check.r ? 'what is missing' : 'R'} there; setup lines run before each session.</p>}
-    <small>{busy ? 'Checking again…' : `Checked ${day(check.at)} · ${name(check.by)} · ${(check.ms / 1000).toFixed(1)} s`}</small>
+    {check.ok ? <p>{[check.system, check.r?.replace(/^R version (\S+).*$/, 'R $1') ?? uiText("no R"), check.python ?? uiText("no Python")].filter(Boolean).join(' · ')}{check.host && <span className="sv-host"> · {check.hasSlurm && (uiText("login") + " ")}{check.host}</span>}</p> : <p>{check.problem}</p>}
+    {missing.length > 0 && <p className="sv-missing">{uiText("Not installed there:")} {missing.join(', ')}.</p>}
+    {check.ok && skills && (!check.r || missing.length > 0) && <p className="sv-missing">{uiText("The server's skills may say how to set up")} {check.r ? uiText("what is missing") : 'R'} {uiText("there; setup lines run before each session.")}</p>}
+    <small>{busy ? uiText("Checking again…") : uiText("Checked {0} · {1} · {2} s", day(check.at), name(check.by), (check.ms / 1000).toFixed(1))}</small>
   </div>;
 }
 
@@ -287,8 +288,8 @@ function Sessions({ sessions }: { sessions: Session[] }) {
   const live = sessions.filter(s => s.state !== 'ended');
   if (!live.length) return null;
   return <ul className="sv-sessions">{live.map(s => <li key={s.sessionId} className={s.state}>
-    <span className={'nb-dot ' + s.state} aria-hidden="true" />{versionOf(s)} · {s.state === 'busy' ? 'running a cell' : s.state === 'starting' ? 'starting' : 'idle'} · {s.variables.length + s.variablesOmitted} {s.variables.length + s.variablesOmitted === 1 ? 'value' : 'values'}
-    {s.host && s.place && <small> · on {s.host}{s.pid ? `, process ${s.pid}` : ''}</small>}
+    <span className={'nb-dot ' + s.state} aria-hidden="true" />{versionOf(s)} · {s.state === 'busy' ? uiText("running a cell") : s.state === 'starting' ? uiText("starting") : uiText("idle")} · {s.variables.length + s.variablesOmitted} {s.variables.length + s.variablesOmitted === 1 ? uiText("value") : uiText("values")}
+    {s.host && s.place && <small> {uiText("· on")} {s.host}{s.pid ? uiText(", process {0}", s.pid) : ''}</small>}
   </li>)}</ul>;
 }
 
@@ -331,52 +332,52 @@ function PlaceForm({ client, projectId, places, servers, editing, onDone }: { cl
     finally { setBusy(false); }
   }
   return <form className="sv-form" onSubmit={event => { event.preventDefault(); void save(); }}>
-    <h3>{editing ? `Edit ${editing.label}` : 'Add a server'}</h3>
-    <div className="sv-modes" role="group" aria-label="Connection">
+    <h3>{editing ? uiText("Edit {0}", editing.label) : uiText("Add a server")}</h3>
+    <div className="sv-modes" role="group" aria-label={uiText("Connection")}>
       {[false, true].map(direct => <button key={String(direct)} type="button" aria-pressed={ssh === direct}
         onClick={() => { if (direct !== ssh) { setSsh(direct); setDestination(''); setReading(null); setFilter(''); setProblem(''); } }}>
         {direct ? 'SSH' : 'Hoploom'}</button>)}
     </div>
     {ssh ? <>
-      <label htmlFor={id + 'd'}>SSH destination<small>Uses your SSH config, keys and agent.</small></label>
-      <input id={id + 'd'} value={destination} onChange={e => setDestination(e.target.value)} placeholder="lab-server or me@lab.example.org" autoComplete="off" spellCheck={false} required />
+      <label htmlFor={id + 'd'}>{uiText("SSH destination")}<small>{uiText("Uses your SSH config, keys and agent.")}</small></label>
+      <input id={id + 'd'} value={destination} onChange={e => setDestination(e.target.value)} placeholder={uiText("lab-server or me@lab.example.org")} autoComplete="off" spellCheck={false} required />
     </> : <>
-      <label htmlFor={id + 'd'}>Saved host{destination && <small>Selected · {destination}</small>}</label>
-      <input id={id + 'd'} type="search" value={filter} onChange={e => { setFilter(e.target.value); setDestination(''); setReading(null); }} placeholder="Find a host or tag" autoComplete="off" spellCheck={false} />
-      {!servers ? <p className="nb-empty-line">Reading hosts…</p> : !servers.tool.ok
-        ? <p className="inline-error" role="alert">{toolProblem(servers) ?? 'Hoploom was not found. Install it or choose SSH.'}</p>
-        : !matches.length ? <p className="nb-empty-line">{filter ? 'No matching hosts.' : 'No hosts saved in Hoploom.'}</p>
-        : <div className="sv-managed" role="group" aria-label="Saved hosts">
+      <label htmlFor={id + 'd'}>{uiText("Saved host")}{destination && <small>{uiText("Selected ·")} {destination}</small>}</label>
+      <input id={id + 'd'} type="search" value={filter} onChange={e => { setFilter(e.target.value); setDestination(''); setReading(null); }} placeholder={uiText("Find a host or tag")} autoComplete="off" spellCheck={false} />
+      {!servers ? <p className="nb-empty-line">{uiText("Reading hosts…")}</p> : !servers.tool.ok
+        ? <p className="inline-error" role="alert">{toolProblem(servers) ?? uiText("Hoploom was not found. Install it or choose SSH.")}</p>
+        : !matches.length ? <p className="nb-empty-line">{filter ? uiText("No matching hosts.") : uiText("No hosts saved in Hoploom.")}</p>
+        : <div className="sv-managed" role="group" aria-label={uiText("Saved hosts")}>
           {matches.map(s => <button key={s.server} type="button" aria-pressed={destination === s.server} onClick={() => { setDestination(s.server); setReading(null); }}>
             <strong>{s.server}</strong><span>{[s.system, ...s.tags].filter(Boolean).join(' · ')}</span>{destination === s.server && <Icon name="check" size={14} />}</button>)}
         </div>}
     </>}
     {managed && managed.skills.length > 0 && <SkillList server={managed.server} skills={managed.skills} reading={reading} onRead={setReading} />}
     {reading && <SkillReader key={reading.server + '/' + reading.name} client={client} projectId={projectId} server={reading.server} name={reading.name} onClose={() => setReading(null)} />}
-    <label htmlFor={id + 'f'}>Remote folder<small>Files and new sessions start here. ~ is your home folder.</small></label>
+    <label htmlFor={id + 'f'}>{uiText("Remote folder")}<small>{uiText("Files and new sessions start here. ~ is your home folder.")}</small></label>
     <input id={id + 'f'} value={folder} onChange={e => setFolder(e.target.value)} placeholder="~/projects/rnaseq" autoComplete="off" spellCheck={false} required />
-    <label htmlFor={id + 'n'}>Display name</label>
-    <input id={id + 'n'} value={label} onChange={e => setLabel(e.target.value)} placeholder={destination || 'Lab server'} maxLength={80} />
-    <label htmlFor={id + 'route'}>New R and Python sessions</label>
+    <label htmlFor={id + 'n'}>{uiText("Display name")}</label>
+    <input id={id + 'n'} value={label} onChange={e => setLabel(e.target.value)} placeholder={destination || uiText("Lab server")} maxLength={80} />
+    <label htmlFor={id + 'route'}>{uiText("New R and Python sessions")}</label>
     <select id={id + 'route'} value={scheduled ? 'slurm' : 'direct'} onChange={e => setScheduled(e.target.value === 'slurm')}>
-      <option value="direct" disabled={editing?.check?.hasSlurm && editing.destination === destination}>Direct connection</option>
-      <option value="slurm">Slurm compute node</option>
+      <option value="direct" disabled={editing?.check?.hasSlurm && editing.destination === destination}>{uiText("Direct connection")}</option>
+      <option value="slurm">{uiText("Slurm compute node")}</option>
     </select>
     {scheduled && <>
-      <label htmlFor={id + 'partition'}>Partition<small>Each session requests one node. If Slurm cannot allocate it, the session stays stopped.</small></label>
+      <label htmlFor={id + 'partition'}>{uiText("Partition")}<small>{uiText("Each session requests one node. If Slurm cannot allocate it, the session stays stopped.")}</small></label>
       <input id={id + 'partition'} value={partition} onChange={e => setPartition(e.target.value)} required maxLength={63} pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]*" />
       <div className="sv-limits">
         <label>CPUs<input type="number" required min={1} max={1024} value={cpus} onChange={e => setCpus(e.target.value)} /></label>
-        <label>RAM (MiB)<input type="number" required min={1} max={16777216} value={memory} onChange={e => setMemory(e.target.value)} /></label>
-        <label>Time (min)<input type="number" required min={1} max={525600} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
+        <label>{uiText("RAM (MiB)")}<input type="number" required min={1} max={16777216} value={memory} onChange={e => setMemory(e.target.value)} /></label>
+        <label>{uiText("Time (min)")}<input type="number" required min={1} max={525600} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
       </div>
     </>}
-    <label htmlFor={id + 's'}>Session setup<small>{scheduled ? 'Runs on the allocated node. Check only inspects the login host.' : 'Optional shell commands run before each check and new session.'}</small></label>
+    <label htmlFor={id + 's'}>{uiText("Session setup")}<small>{scheduled ? uiText("Runs on the allocated node. Check only inspects the login host.") : uiText("Optional shell commands run before each check and new session.")}</small></label>
     <textarea id={id + 's'} value={setup} onChange={e => setSetup(e.target.value)} rows={2} placeholder={'module load R/4.3\nconda activate rnaseq'} spellCheck={false} />
     {problem && <p className="inline-error" role="alert">{problem}</p>}
     <div className="sv-form-foot">
-      <button type="button" className="text-button" onClick={() => onDone(null)}>Cancel</button>
-      <button type="submit" className="primary" disabled={busy || !ready || !folder.trim()}>{busy ? 'Saving…' : editing ? 'Save and check' : 'Add and check'}</button>
+      <button type="button" className="text-button" onClick={() => onDone(null)}>{uiText("Cancel")}</button>
+      <button type="submit" className="primary" disabled={busy || !ready || !folder.trim()}>{busy ? uiText("Saving…") : editing ? uiText("Save and check") : uiText("Add and check")}</button>
     </div>
   </form>;
 }
@@ -481,23 +482,23 @@ function Folder({ client, projectId, place, start, focus, copies, onCopied, onPa
   const entries = listing?.entries.filter(e => e.name.toLocaleLowerCase().includes(words)) ?? [];
   const known = new Map(copies.filter(c => c.placeId === place.placeId).map(c => [c.path, c]));
   const root = place.check?.folder ?? place.folder;
-  return <section className="sv-files" aria-label={`Files on ${place.label}`}>
+  return <section className="sv-files" aria-label={uiText("Files on {0}", place.label)}>
     <header>
       <label className="sv-search"><Icon name="search" size={14} />
-        <input type="search" placeholder="Filter this folder" aria-label="Filter remote folder" spellCheck={false} value={query} onChange={e => setQuery(e.target.value)} />
+        <input type="search" placeholder={uiText("Filter this folder")} aria-label={uiText("Filter remote folder")} spellCheck={false} value={query} onChange={e => setQuery(e.target.value)} />
       </label>
-      <button className="text-button" disabled={reading} aria-busy={reading} aria-label="Refresh remote folder" title={reading ? 'Refreshing…' : 'Refresh remote folder'} onClick={() => setRound(n => n + 1)}><Icon name="refresh" size={15} /></button>
+      <button className="text-button" disabled={reading} aria-busy={reading} aria-label={uiText("Refresh remote folder")} title={reading ? uiText("Refreshing…") : uiText("Refresh remote folder")} onClick={() => setRound(n => n + 1)}><Icon name="refresh" size={15} /></button>
     </header>
-    <nav className="sv-crumbs" aria-label="Remote folder">
+    <nav className="sv-crumbs" aria-label={uiText("Remote folder")}>
       <button title={root} disabled={busy} onClick={() => go('')}><Icon name="server" size={13} />{root.split('/').filter(Boolean).at(-1) || '/'}</button>
       {parts.map((part, i) => <span key={i}>/<button disabled={busy} onClick={() => go(parts.slice(0, i + 1).join('/'))}>{part}</button></span>)}
       {pathAction?.(listing?.folder ?? [root, path].filter(Boolean).join('/'))}
     </nav>
-    {reading && !listing && <p className="sv-message" role="status">Reading {place.label}…</p>}
-    {problem && <p className="inline-error" role="alert">{problem} <button className="text-button" onClick={() => setRound(n => n + 1)}>Try again</button></p>}
+    {reading && !listing && <p className="sv-message" role="status">{uiText("Reading")} {place.label}…</p>}
+    {problem && <p className="inline-error" role="alert">{problem} <button className="text-button" onClick={() => setRound(n => n + 1)}>{uiText("Try again")}</button></p>}
     {copyProblem && <p className="inline-error" role="alert">{copyProblem}</p>}
-    {listing && !problem && <ul className="sv-entries" aria-label={`Contents of ${listing.folder}`}>
-      {!entries.length && <li className="sv-message">{words ? 'No matching names.' : 'This folder is empty.'}</li>}
+    {listing && !problem && <ul className="sv-entries" aria-label={uiText("Contents of {0}", listing.folder)}>
+      {!entries.length && <li className="sv-message">{words ? uiText("No matching names.") : uiText("This folder is empty.")}</li>}
       {entries.map(entry => {
         const file = path ? path + '/' + entry.name : entry.name;
         const copy = known.get(file), folder = entry.kind === 'folder' || entry.kind === 'link';
@@ -505,7 +506,7 @@ function Folder({ client, projectId, place, start, focus, copies, onCopied, onPa
         const serverPath = 'server://' + place.placeId + '/' + file;
         const selected = (focus === entry.name && path === start) || activePath === serverPath || (copy && activePath === copy.to);
         const blocked = copy && dirty?.has(copy.to);
-        const description = folder ? 'Open folder' : onOpen ? 'Edit on server' : copy ? 'Open local copy' : 'Copy to project and open';
+        const description = folder ? uiText("Open folder") : onOpen ? uiText("Edit on server") : copy ? uiText("Open local copy") : uiText("Copy to project and open");
         return <li key={file} className={selected ? 'focus' : ''}>
           <button ref={focus === entry.name ? focused : undefined} className="sv-entry" data-kind={entry.kind} title={`${description} · ${file}`}
             disabled={busy || (!folder && (entry.kind !== 'file' || (!onOpen && !copy && !canCopy)))}
@@ -513,21 +514,21 @@ function Folder({ client, projectId, place, start, focus, copies, onCopied, onPa
             <Icon name={folder ? (entry.kind === 'link' ? 'link' : 'folder') : /\.(csv|tsv|parquet|xlsx?)$/i.test(file) ? 'table' : /\.(r|py|js|sh)$/i.test(file) ? 'code' : 'file'} size={15} />
             <FileName name={entry.name} />
           </button>
-          {opening === file ? <small role="status">Opening…</small> : copying === file ? <small role="status">Copying…</small> : copy
+          {opening === file ? <small role="status">{uiText("Opening…")}</small> : copying === file ? <small role="status">{uiText("Copying…")}</small> : copy
             ? <button className={'sv-copy' + (changed ? ' changed' : '')} disabled={!canCopy || busy || blocked}
-              title={blocked ? 'Save or discard your unsaved changes first' : `Update local copy · ${copy.to} · copied ${day(copy.copiedAt)}`}
-              aria-label={`Update local copy of ${entry.name}`} onClick={() => void copyFile(file)}>
-              {blocked ? 'Unsaved' : changed ? 'Changed' : 'Copied'}<Icon name="refresh" size={12} /></button>
+              title={blocked ? uiText("Save or discard your unsaved changes first") : uiText("Update local copy · {0} · copied {1}", copy.to, day(copy.copiedAt))}
+              aria-label={uiText("Update local copy of {0}", entry.name)} onClick={() => void copyFile(file)}>
+              {blocked ? uiText("Unsaved") : changed ? uiText("Changed") : uiText("Copied")}<Icon name="refresh" size={12} /></button>
             : <small className="sv-size">{entry.kind === 'file' ? size(entry.bytes) : ''}</small>}
-          {onOpen && dirty?.has(serverPath) && <small className="sv-draft">Draft</small>}
+          {onOpen && dirty?.has(serverPath) && <small className="sv-draft">{uiText("Draft")}</small>}
           {onOpen && canCopy && !copy && entry.kind === 'file' && <button className="sv-copy sv-download" disabled={busy}
-            aria-label={`Copy ${entry.name} to project`} title="Copy to project and open locally" onClick={() => void copyFile(file)}><Icon name="download" size={14} /></button>}
+            aria-label={uiText("Copy {0} to project", entry.name)} title={uiText("Copy to project and open locally")} onClick={() => void copyFile(file)}><Icon name="download" size={14} /></button>}
           <small className="sv-date">{entry.modifiedAt ? day(entry.modifiedAt) : ''}</small>
           {pathAction?.(file)}
         </li>;
       })}
-      {(listing.omitted > 0 || listing.cut) && <li className="sv-message">{listing.omitted > 0 ? `${listing.omitted} more entries are not listed.` : 'The listing reached its size limit.'}</li>}
+      {(listing.omitted > 0 || listing.cut) && <li className="sv-message">{listing.omitted > 0 ? uiText("{0} more entries are not listed.", listing.omitted) : uiText("The listing reached its size limit.")}</li>}
     </ul>}
-    <p className="sv-message sv-foot">{onOpen ? <>Text saves to <strong>{place.label}</strong>.{canCopy && ' Use the download button for a local copy.'}</> : canCopy ? <>Files open as local copies in <code>remote/{place.placeId}/</code>. Edits stay local.</> : 'You can browse this folder and open existing copies.'}</p>
+    <p className="sv-message sv-foot">{onOpen ? <>{uiText("Text saves to")} <strong>{place.label}</strong>.{canCopy && (" " + uiText("Use the download button for a local copy."))}</> : canCopy ? <>{uiText("Files open as local copies in")} <code>remote/{place.placeId}/</code>{uiText(". Edits stay local.")}</> : uiText("You can browse this folder and open existing copies.")}</p>
   </section>;
 }

@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 type Ref = { id: string; version: string };
 interface Client {
@@ -172,7 +173,7 @@ export function TableComparison({
               });
               if (active) setPage(diffPage);
             } catch (e: any) {
-              if (active) setError(e?.message ?? 'Comparison could not be computed.');
+              if (active) setError(e?.message ?? uiText("Comparison could not be computed."));
             }
           }
         } else {
@@ -328,7 +329,7 @@ export function TableComparison({
   }
   const fmt = (v: any) =>
     v === null || v === undefined
-      ? 'Missing value'
+      ? uiText("Missing value")
       : typeof v === 'number' && !Number.isInteger(v)
         ? Number(v.toPrecision(7)).toString()
         : String(v);
@@ -365,28 +366,28 @@ export function TableComparison({
   }, [activeCols, activeRows, changedOnly, hasAnyRowChange]);
 
   return (
-    <section className="rho-comparison" aria-label="Result differences">
+    <section className="rho-comparison" aria-label={uiText("Result differences")}>
       <div className="rho-comparison-head">
-        <h3>What changed</h3>
+        <h3>{uiText("What changed")}</h3>
         {onClose && (
           <button type="button" className="rho-comparison-btn" onClick={onClose}>
-            Back to table
+            {uiText("Back to table")}
           </button>
         )}
       </div>
       {(leftLabel || rightLabel) && (
         <p className="rho-comparison-meta">
-          <span><strong>Before:</strong> {leftLabel ?? left.version.slice(0, 8)}</span>
+          <span><strong>{uiText("Before:")}</strong> {leftLabel ?? left.version.slice(0, 8)}</span>
           <span aria-hidden="true">→</span>
-          <span><strong>After:</strong> {rightLabel ?? right.version.slice(0, 8)}</span>
+          <span><strong>{uiText("After:")}</strong> {rightLabel ?? right.version.slice(0, 8)}</span>
         </p>
       )}
       {error && <p role="alert">{error}</p>}
       {a && b && declaredKeyed && (
         <details open={!page}>
-          <summary>Comparison fields and keys</summary>
+          <summary>{uiText("Comparison fields and keys")}</summary>
           <p>
-            Match {a.entityKey} ({a.namespace}) to {b.entityKey} ({b.namespace}) by equal string keys. Include rows from both versions.
+            {uiText("Match")} {a.entityKey} ({a.namespace}{uiText(") to")} {b.entityKey} ({b.namespace}{uiText(") by equal string keys. Include rows from both versions.")}
           </p>
           <div className="review-fields">
             {a.columns
@@ -415,21 +416,21 @@ export function TableComparison({
               ))}
           </div>
           <button type="button" className="rho-comparison-btn" disabled={!fields.length} onClick={() => void compare()}>
-            Compare selected fields
+            {uiText("Compare selected fields")}
           </button>
         </details>
       )}
       {a && b && !declaredKeyed && (
         lexicalCandidates.length === 0 ? (
           <p>
-            Comparison needs a shared column with unique values in both tables. Row positions cannot identify observations.
+            {uiText("Comparison needs a shared column with unique values in both tables. Row positions cannot identify observations.")}
           </p>
         ) : (
           <div className="rho-comparison-controls">
             <label>
-              Match key column
+              {uiText("Match key column")}
               <select
-                aria-label="Match key column"
+                aria-label={uiText("Match key column")}
                 value={lexicalKey}
                 onChange={e => {
                   const nextKey = e.target.value;
@@ -444,23 +445,23 @@ export function TableComparison({
               </select>
             </label>
             <span className="rho-comparison-meta" style={{ margin: 0 }}>
-              Lexical CSV preview{lexicalDiff?.truncated ? ` (first ${LEXICAL_PREVIEW_LIMIT} rows)` : ''}
+              {uiText("Lexical CSV preview")}{lexicalDiff?.truncated ? (" " + uiText("(first {0} rows)", LEXICAL_PREVIEW_LIMIT)) : ''}
             </span>
           </div>
         )
       )}
       {hasSchemaChange && (
         <div className="rho-comparison-schema" role="status">
-          <strong>Columns:</strong>
+          <strong>{uiText("Columns:")}</strong>
           {schemaDiff.added.length > 0 && (
             <span>
-              <span className="rho-diff-badge added">+{schemaDiff.added.length} added</span>{' '}
+              <span className="rho-diff-badge added">+{schemaDiff.added.length} {uiText("added")}</span>{' '}
               {schemaDiff.added.map(name => <code key={'add-' + name}>{name}</code>)}
             </span>
           )}
           {schemaDiff.removed.length > 0 && (
             <span>
-              <span className="rho-diff-badge removed">−{schemaDiff.removed.length} removed</span>{' '}
+              <span className="rho-diff-badge removed">−{schemaDiff.removed.length} {uiText("removed")}</span>{' '}
               {schemaDiff.removed.map(name => <code key={'rem-' + name}>{name}</code>)}
             </span>
           )}
@@ -470,12 +471,12 @@ export function TableComparison({
         <>
           <div className="rho-comparison-controls">
             <span>
-              <strong>Rows (shared columns):</strong> <strong>{coverage.changed}</strong> changed · <strong>{coverage.added}</strong> added · <strong>{coverage.removed}</strong> removed
+              <strong>{uiText("Rows (shared columns):")}</strong> <strong>{coverage.changed}</strong> {uiText("changed ·")} <strong>{coverage.added}</strong> {uiText("added ·")} <strong>{coverage.removed}</strong> {uiText("removed")}
             </span>
             {hasAnyRowChange && (activeRows.length > displayedRows.length || indexedCols.length < activeCols.length || !changedOnly) && (
               <label>
                 <input type="checkbox" checked={changedOnly} onChange={e => setChangedOnly(e.target.checked)} />
-                <span>Changed only ({displayedRows.length} of {activeRows.length} rows)</span>
+                <span>{uiText("Changed only (")}{displayedRows.length} {uiText("of")} {activeRows.length} {uiText("rows)")}</span>
               </label>
             )}
           </div>
@@ -484,17 +485,17 @@ export function TableComparison({
               <thead>
                 <tr>
                   <th>{declaredKeyed ? a.entityKey : lexicalKey}</th>
-                  <th>Row</th>
+                  <th>{uiText("Row")}</th>
                   {addedCols.map((name, i) => {
                     const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['added_' + i]) !== null);
                     return <th key={'add-h-' + name} className={'rho-col-added' + (isNum ? ' num' : '')}>
-                      {name} <span className="rho-diff-badge added">Added</span>
+                      {name} <span className="rho-diff-badge added">{uiText("Added")}</span>
                     </th>;
                   })}
                   {removedCols.map((name, i) => {
                     const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['removed_' + i]) !== null);
                     return <th key={'rem-h-' + name} className={'rho-col-removed' + (isNum ? ' num' : '')}>
-                      {name} <span className="rho-diff-badge removed">Removed</span>
+                      {name} <span className="rho-diff-badge removed">{uiText("Removed")}</span>
                     </th>;
                   })}
                   {indexedCols.map((c) => (
@@ -508,18 +509,18 @@ export function TableComparison({
                   <th />
                   {addedCols.map((name, i) => {
                     const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['added_' + i]) !== null);
-                    return <th key={'add-sub-' + name} className={'rho-col-added' + (isNum ? ' num' : '')}>After</th>;
+                    return <th key={'add-sub-' + name} className={'rho-col-added' + (isNum ? ' num' : '')}>{uiText("After")}</th>;
                   })}
                   {removedCols.map((name, i) => {
                     const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['removed_' + i]) !== null);
-                    return <th key={'rem-sub-' + name} className={'rho-col-removed' + (isNum ? ' num' : '')}>Before</th>;
+                    return <th key={'rem-sub-' + name} className={'rho-col-removed' + (isNum ? ' num' : '')}>{uiText("Before")}</th>;
                   })}
                   {indexedCols.map((c) => {
                     const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['before_' + c.idx]) !== null || parseFiniteNumber(r['after_' + c.idx]) !== null);
                     return <Fragment key={c.name}>
-                      <th key={c.name + 'before'} className={isNum ? 'num' : undefined}>Before</th>
-                      <th key={c.name + 'after'} className={isNum ? 'num' : undefined}>After</th>
-                      <th key={c.name + 'delta'} className={isNum ? 'num' : undefined}>Change</th>
+                      <th key={c.name + 'before'} className={isNum ? 'num' : undefined}>{uiText("Before")}</th>
+                      <th key={c.name + 'after'} className={isNum ? 'num' : undefined}>{uiText("After")}</th>
+                      <th key={c.name + 'delta'} className={isNum ? 'num' : undefined}>{uiText("Change")}</th>
                     </Fragment>;
                   })}
                 </tr>
@@ -527,13 +528,13 @@ export function TableComparison({
               <tbody>
                 {displayedRows.map((row: any) => {
                   const status = !row.left_present
-                    ? 'added'
+                    ? uiText("added")
                     : !row.right_present
-                      ? 'removed'
+                      ? uiText("removed")
                       : row.changed
                         ? 'changed'
                         : 'same';
-                  const statusLabel = status === 'added' ? 'Added' : status === 'removed' ? 'Removed' : status === 'changed' ? 'Changed' : 'Same';
+                  const statusLabel = status === 'added' ? uiText("Added") : status === 'removed' ? uiText("Removed") : status === 'changed' ? uiText("Changed") : uiText("Same");
                   return (
                     <tr key={row.key} data-changed={String(Boolean(row.changed || !row.left_present || !row.right_present))}>
                       <th>{row.key}</th>
@@ -543,23 +544,23 @@ export function TableComparison({
                       {addedCols.map((name, i) => {
                         const val = row['added_' + i];
                         return <td key={'add-c-' + name} className={'rho-col-added' + (parseFiniteNumber(val) !== null ? ' num' : '')}>
-                          {row.right_present ? fmt(val) : 'No row'}
+                          {row.right_present ? fmt(val) : uiText("No row")}
                         </td>;
                       })}
                       {removedCols.map((name, i) => {
                         const val = row['removed_' + i];
                         return <td key={'rem-c-' + name} className={'rho-col-removed' + (parseFiniteNumber(val) !== null ? ' num' : '')}>
-                          {row.left_present ? fmt(val) : 'No row'}
+                          {row.left_present ? fmt(val) : uiText("No row")}
                         </td>;
                       })}
                       {indexedCols.map((c) => {
                         const bv = row['before_' + c.idx], av = row['after_' + c.idx], dv = row['delta_' + c.idx];
                         return <Fragment key={c.name}>
                           <td key={c.name + 'b'} className={parseFiniteNumber(bv) !== null ? 'num' : undefined}>
-                            {row.left_present ? fmt(bv) : 'No row'}
+                            {row.left_present ? fmt(bv) : uiText("No row")}
                           </td>
                           <td key={c.name + 'a'} className={parseFiniteNumber(av) !== null ? 'num' : undefined}>
-                            {row.right_present ? fmt(av) : 'No row'}
+                            {row.right_present ? fmt(av) : uiText("No row")}
                           </td>
                           <td key={c.name + 'd'} className={'rho-diff-delta' + (parseFiniteNumber(dv) !== null ? ' num' : '')}>
                             {fmtDelta(dv)}
@@ -580,9 +581,9 @@ export function TableComparison({
                 disabled={!offset}
                 onClick={() => void move(Math.max(0, offset - 100))}
               >
-                Previous rows
+                {uiText("Previous rows")}
               </button>{' '}
-              {offset + 1}–{Math.min(offset + page.rows.length, page.filtered)} of{' '}
+              {offset + 1}–{Math.min(offset + page.rows.length, page.filtered)} {uiText("of")}{' '}
               {page.filtered}{' '}
               <button
                 type="button"
@@ -590,7 +591,7 @@ export function TableComparison({
                 disabled={!page.more}
                 onClick={() => void move(page.nextOffset)}
               >
-                Next rows
+                {uiText("Next rows")}
               </button>
             </p>
           )}

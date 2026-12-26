@@ -1,3 +1,4 @@
+import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Optional browser entry for rho.media. Bytes are read in bounded chunks from the
 // exact bound version and shown as an object URL; the renderer never writes and never
 // changes the resource. A file larger than the budget is reported, not truncated
@@ -35,10 +36,10 @@ export function MediaView(props: MediaViewProps) {
 
   useEffect(() => {
     if (!props.active) { setState(null); return; }
-    if (!resource?.id || !resource?.version) { setState({ problem: 'This view has no media bound.' }); return; }
+    if (!resource?.id || !resource?.version) { setState({ problem: uiText("This view has no media bound.") }); return; }
     let source: Source | undefined, live = true;
     const controller = new AbortController();
-    setState({ problem: 'reading' });
+    setState({ problem: uiText("reading") });
     (async () => {
       try {
         const bytes = await readWhole(props.client, props.projectId, resource, props.maxDisplayBytes ?? mediaByteBudget, props.maxReadBytes, controller.signal);
@@ -48,7 +49,7 @@ export function MediaView(props: MediaViewProps) {
         source = mediaUrl(blob);
         setState({ request, source, bytes: bytes.length, mimeType: resolvedMime });
       } catch (error: any) {
-        if (live) setState({ problem: error?.error?.message ?? error?.message ?? 'This media could not be read.' });
+        if (live) setState({ problem: error?.error?.message ?? error?.message ?? uiText("This media could not be read.") });
       }
     })();
     return () => { live = false; controller.abort(); source?.release(); };
@@ -58,16 +59,16 @@ export function MediaView(props: MediaViewProps) {
 
   // An inactive view is not reading: it is waiting for its tab to be selected, and saying
   // "Reading" forever would describe work that never started.
-  if (!props.active) return <p data-rho-view-state="empty" style={message}>{title}{label && <> · version {label}</>} — open this tab to load it.</p>;
-  if (!state || 'request' in state && state.request !== request || 'problem' in state && state.problem === 'reading') return <p data-rho-view-state="loading" style={message}>Reading {title}…</p>;
-  if ('problem' in state) return <p data-rho-view-state="error" style={message} role="status">{state.problem}{label && <> · version {label}</>}</p>;
+  if (!props.active) return <p data-rho-view-state="empty" style={message}>{title}{label && <> {uiText("· version")} {label}</>} {uiText("— open this tab to load it.")}</p>;
+  if (!state || 'request' in state && state.request !== request || 'problem' in state && state.problem === 'reading') return <p data-rho-view-state="loading" style={message}>{uiText("Reading")} {title}…</p>;
+  if ('problem' in state) return <p data-rho-view-state="error" style={message} role="status">{state.problem}{label && <> {uiText("· version")} {label}</>}</p>;
   if (state.mimeType === 'application/pdf' || /\.pdf$/i.test(title)) {
     return <div data-rho-view-state="ready" className="rho-media-pdf" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%' }}>
       <div className="rho-media-pdf-bar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '6px 12px', borderBottom: '1px solid var(--color-divider, #edf0ee)', fontSize: 12.5, color: 'var(--color-muted, #596560)', background: 'var(--color-surface, #fff)' }}>
-        <span>PDF document · {(state.bytes / 1024).toFixed(state.bytes < 10240 ? 1 : 0)} KB</span>
+        <span>{uiText("PDF document ·")} {(state.bytes / 1024).toFixed(state.bytes < 10240 ? 1 : 0)} KB</span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          <a href={state.source.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent-strong, #164e3c)', fontWeight: 500, textDecoration: 'none' }}>Open in new tab</a>
-          <a href={state.source.url} download={title} style={{ color: 'var(--color-ink, #202927)', fontWeight: 500, textDecoration: 'none', padding: '2px 8px', border: '1px solid var(--color-control-border, #cfd6d2)', borderRadius: 5 }}>Download</a>
+          <a href={state.source.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent-strong, #164e3c)', fontWeight: 500, textDecoration: 'none' }}>{uiText("Open in new tab")}</a>
+          <a href={state.source.url} download={title} style={{ color: 'var(--color-ink, #202927)', fontWeight: 500, textDecoration: 'none', padding: '2px 8px', border: '1px solid var(--color-control-border, #cfd6d2)', borderRadius: 5 }}>{uiText("Download")}</a>
         </span>
       </div>
       <iframe src={state.source.url} title={title} style={{ flex: 1, width: '100%', height: '100%', minHeight: 0, border: 0, background: 'var(--color-well, #f3f5f5)' }} />
@@ -91,7 +92,7 @@ function Figure({ source, title, fit, onSize }: { source: Source; title: string;
   // A fitted figure that fills less than half its room's height sits at the top, under the
   // line that names it, instead of floating in the middle of a tall narrow screen.
   const middle = fit && !(size && room && size.height < room.height / 2);
-  return <figure ref={box} data-rho-view-state={natural ? 'ready' : 'loading'} data-fit={fit ? 'fit' : 'actual'} {...(fit ? {} : { 'data-scroll-region': '', tabIndex: 0, 'aria-label': title + ' at its own size' })}
+  return <figure ref={box} data-rho-view-state={natural ? 'ready' : 'loading'} data-fit={fit ? 'fit' : 'actual'} {...(fit ? {} : { 'data-scroll-region': '', tabIndex: 0, 'aria-label': title + (" " + uiText("at its own size")) })}
     style={{ margin: 0, padding: 12, flex: 1, minHeight: 0, height: '100%', display: 'flex', alignItems: middle ? 'center' : 'flex-start', justifyContent: fit ? 'center' : 'flex-start', overflow: fit ? 'hidden' : 'auto' }}>
     <img ref={source.attach} src={source.url} alt={title} onLoad={event => { const image = event.currentTarget, next = { width: image.naturalWidth, height: image.naturalHeight }; setNatural(next); onSize?.(next); }}
       style={{ flex: 'none', width: size?.width, height: size?.height, maxWidth: fit ? '100%' : 'none', visibility: natural ? 'visible' : 'hidden' }} />
