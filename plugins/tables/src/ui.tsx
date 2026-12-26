@@ -2,12 +2,12 @@
 // the exact bound table version; the shell supplies the scoped client.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { cellSpan, TableGrid, useGridFrame, useGridSizing } from './ui-grid.js';
+import { cellSpan, TableGrid, useGridFrame, useGridSizing, useGridViewport } from './ui-grid.js';
 import { CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, ModuleRegistry, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule, type ColDef, type GridApi, type IDatasource, type IHeaderParams, type RowClickedEvent, type RowSelectedEvent } from 'ag-grid-community';
 import { observeTableDom, canonicalDom, type TableRenderObservation } from './dom-observation.js';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { checkboxSelection, defaultColDef, estimateColWidth, isNumericColumn, opLabel, pageRows, readDensity, rowHeights, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
+import { checkboxSelection, defaultColDef, estimateColWidth, isNumericColumn, opLabel, pageRows, readDensity, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
 
 ModuleRegistry.registerModules([CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule]);
 
@@ -295,7 +295,6 @@ function BoundTable({
   const [flashCol, setFlashCol] = useState<string | null>(null);
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpDraft, setJumpDraft] = useState('');
-  const [viewRange, setViewRange] = useState<{ from: number; to: number } | null>(null);
   const [density, setDensity] = useState<Density>(readDensity);
   const [rawPrecision, setRawPrecision] = useState(false);
   const [failure, setFailure] = useState('');
@@ -441,40 +440,7 @@ function BoundTable({
     // Callback may change with a snapshot without resetting owner input/state.
   }, [!!renderObservation, resource?.id, resource?.version]);
   useEffect(() => { lastObservation.current = ''; schedule.current(); }, [active, renderObservation, meta]);
-  // A grid drawn in a hidden tab measured nothing; it sizes its columns again once seen.
-  // Wide tables (> 24 cols) virtualize horizontally and pre-size columns from a fast row sample
-  // instead of forcing DOM autoSize reflows; scroll depth shows crisp left/right edge shadows.
-  const [more, setMore] = useState(false);
-  const [scrolledLeft, setScrolledLeft] = useState(false);
-  const measureScroll = useCallback(() => {
-    const v = root.current?.querySelector<HTMLElement>('.ag-body-horizontal-scroll-viewport, .ag-grid-viewport');
-    setMore(!!v && v.scrollLeft + v.clientWidth < v.scrollWidth - 1);
-    setScrolledLeft(!!v && v.scrollLeft > 1);
-  }, []);
-  const densityRef = useRef(density); densityRef.current = density;
-  const updateRange = useCallback(() => {
-    const total = currentMeta.current?.filtered ?? 0;
-    if (total <= pageRows) { setViewRange(null); return; }
-    const vp = root.current?.querySelector<HTMLElement>('.ag-grid-viewport, .ag-body-viewport');
-    const vscroll = root.current?.querySelector<HTMLElement>('.ag-body-vertical-scroll-viewport');
-    const scroller = vp && vp.scrollHeight > vp.clientHeight ? vp : vscroll;
-    const rh = rowHeights[densityRef.current];
-    if (scroller && scroller.clientHeight > 0) {
-      const headerH = scroller === vp ? (root.current?.querySelector<HTMLElement>('.ag-header')?.offsetHeight ?? 0) : 0;
-      const bodyH = Math.max(rh, scroller.clientHeight - headerH);
-      const from = Math.max(1, Math.min(total, Math.floor(scroller.scrollTop / rh) + 1));
-      const to = Math.max(from, Math.min(total, Math.floor((scroller.scrollTop + bodyH - 1) / rh) + 1));
-      setViewRange(prev => prev && prev.from === from && prev.to === to ? prev : { from, to });
-      return;
-    }
-    const grid = api.current;
-    if (!grid) return;
-    const first = grid.getFirstDisplayedRowIndex?.() ?? -1, last = grid.getLastDisplayedRowIndex?.() ?? -1;
-    if (first >= 0 && last >= first) {
-      const from = first + 1, to = Math.min(total, last + 1);
-      setViewRange(prev => prev && prev.from === from && prev.to === to ? prev : { from, to });
-    }
-  }, []);
+  const { more, scrolledLeft, viewRange, measureScroll, updateRange } = useGridViewport(root, api, meta?.filtered ?? 0, density);
   const isWide = (meta?.columns.length ?? 0) > wideThreshold;
   const defaultPinned = useMemo(() => {
     if (!meta) return new Set<string>();

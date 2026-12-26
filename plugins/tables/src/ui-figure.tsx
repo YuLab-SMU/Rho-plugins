@@ -4,11 +4,11 @@
 // onto the figure's SVG marks.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { cellSpan, TableGrid, useGridFrame, useGridSizing } from './ui-grid.js';
+import { cellSpan, TableGrid, useGridFrame, useGridSizing, useGridViewport } from './ui-grid.js';
 import type { ColDef, GridApi, IDatasource, RowSelectedEvent } from 'ag-grid-community';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { checkboxSelection, defaultColDef, estimateColWidth, opLabel, pageRows, readDensity, rowHeights, themes, typedValue, writeDensity, type Density, type TableColumn, type TableFilter } from './ui-shared.js';
+import { checkboxSelection, defaultColDef, estimateColWidth, opLabel, pageRows, readDensity, themes, typedValue, writeDensity, type Density, type TableColumn, type TableFilter } from './ui-shared.js';
 
 export interface FigureTableRow {
   __id: string;
@@ -80,10 +80,7 @@ export function FigureTableView({
   const [flashCol, setFlashCol] = useState<string | null>(null);
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpDraft, setJumpDraft] = useState('');
-  const [viewRange, setViewRange] = useState<{ from: number; to: number } | null>(null);
   const [density, setDensity] = useState<Density>(readDensity);
-  const [more, setMore] = useState(false);
-  const [scrolledLeft, setScrolledLeft] = useState(false);
 
   const api = useRef<GridApi | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
@@ -96,7 +93,6 @@ export function FigureTableView({
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const syncing = useRef(false);
   const ownChange = useRef(false);
-  const densityRef = useRef(density); densityRef.current = density;
 
   // When a fresh selection arrives from the figure while previously empty, switch smoothly to
   // Selected unless the user is actively picking rows inside All mode.
@@ -129,28 +125,7 @@ export function FigureTableView({
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
-  const measureScroll = useCallback(() => {
-    const v = root.current?.querySelector<HTMLElement>('.ag-body-horizontal-scroll-viewport, .ag-grid-viewport');
-    setMore(!!v && v.scrollLeft + v.clientWidth < v.scrollWidth - 1);
-    setScrolledLeft(!!v && v.scrollLeft > 1);
-  }, []);
-
-  const updateRange = useCallback(() => {
-    const total = filteredRef.current.length;
-    if (total <= pageRows) { setViewRange(null); return; }
-    const vp = root.current?.querySelector<HTMLElement>('.ag-grid-viewport, .ag-body-viewport');
-    const vscroll = root.current?.querySelector<HTMLElement>('.ag-body-vertical-scroll-viewport');
-    const scroller = vp && vp.scrollHeight > vp.clientHeight ? vp : vscroll;
-    const rh = rowHeights[densityRef.current];
-    if (scroller && scroller.clientHeight > 0) {
-      const headerH = scroller === vp ? (root.current?.querySelector<HTMLElement>('.ag-header')?.offsetHeight ?? 0) : 0;
-      const bodyH = Math.max(rh, scroller.clientHeight - headerH);
-      const from = Math.max(1, Math.min(total, Math.floor(scroller.scrollTop / rh) + 1));
-      const to = Math.max(from, Math.min(total, Math.floor((scroller.scrollTop + bodyH - 1) / rh) + 1));
-      setViewRange(prev => prev && prev.from === from && prev.to === to ? prev : { from, to });
-    }
-  }, []);
-
+  const { more, scrolledLeft, viewRange, measureScroll, updateRange } = useGridViewport(root, api, filteredRows.length, density);
   const isWide = columns.length > wideThreshold;
   const defaultPinned = useMemo(() => {
     if (columns.length < autoPinThreshold) return new Set<string>();

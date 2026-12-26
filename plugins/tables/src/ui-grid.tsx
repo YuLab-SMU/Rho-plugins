@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createGrid, type Column, type GridApi, type GridOptions } from 'ag-grid-community';
+import { pageRows, rowHeights, type Density } from './ui-shared.js';
 
 // A background preview can stop receiving frames without a visibilitychange.
 // Keep one pending paint per operation and apply the latest committed inputs.
@@ -20,6 +21,47 @@ export function useGridFrame(paint: () => void) {
       latest.current?.();
     });
   }, []);
+}
+
+// Compare before dispatch. React can keep equal-value updates queued until the
+// next render, which may never happen during repeated height-only resizes.
+export function useGridViewport(root: RefObject<HTMLElement | null>, api: RefObject<GridApi | null>, total: number, density: Density) {
+  type Range = { from: number; to: number } | null;
+  const [viewRange, setViewRange] = useState<Range>(null);
+  const [edges, setEdges] = useState({ more: false, scrolledLeft: false });
+  const lastRange = useRef(viewRange), lastEdges = useRef(edges);
+  const measureScroll = useCallback(() => {
+    const v = root.current?.querySelector<HTMLElement>('.ag-body-horizontal-scroll-viewport, .ag-grid-viewport');
+    const more = !!v && v.scrollLeft + v.clientWidth < v.scrollWidth - 1;
+    const scrolledLeft = !!v && v.scrollLeft > 1;
+    if (more === lastEdges.current.more && scrolledLeft === lastEdges.current.scrolledLeft) return;
+    lastEdges.current = { more, scrolledLeft };
+    setEdges(lastEdges.current);
+  }, [root]);
+  const updateRange = useCallback(() => {
+    const publish = (next: Range) => {
+      if (lastRange.current?.from === next?.from && lastRange.current?.to === next?.to) return;
+      lastRange.current = next;
+      setViewRange(next);
+    };
+    if (total <= pageRows) return publish(null);
+    const vp = root.current?.querySelector<HTMLElement>('.ag-grid-viewport, .ag-body-viewport');
+    const vscroll = root.current?.querySelector<HTMLElement>('.ag-body-vertical-scroll-viewport');
+    const scroller = vp && vp.scrollHeight > vp.clientHeight ? vp : vscroll;
+    const rh = rowHeights[density];
+    if (scroller && scroller.clientHeight > 0) {
+      const headerH = scroller === vp ? (root.current?.querySelector<HTMLElement>('.ag-header')?.offsetHeight ?? 0) : 0;
+      const bodyH = Math.max(rh, scroller.clientHeight - headerH);
+      const from = Math.max(1, Math.min(total, Math.floor(scroller.scrollTop / rh) + 1));
+      const to = Math.max(from, Math.min(total, Math.floor((scroller.scrollTop + bodyH - 1) / rh) + 1));
+      return publish({ from, to });
+    }
+    const grid = api.current;
+    if (!grid) return;
+    const first = grid.getFirstDisplayedRowIndex(), last = grid.getLastDisplayedRowIndex();
+    if (first >= 0 && last >= first) publish({ from: first + 1, to: Math.min(total, last + 1) });
+  }, [root, api, total, density]);
+  return { ...edges, viewRange, measureScroll, updateRange };
 }
 
 // Auto-sizing re-measures cells and refreshes the displayed columns. AG Grid
