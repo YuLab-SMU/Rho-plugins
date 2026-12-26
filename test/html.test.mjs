@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { cssReferences, dataUrl, htmlLimits, linkGuard, mediaType, onTheWeb, projectPath } from '@rho-workspace/plugin-html/page';
+import { buildPanelThemeCss, cssReferences, dataUrl, htmlLimits, isRhoPanelPath, linkGuard, mediaType, onTheWeb, panelThemeBridgeScript, panelThemeTokens, projectPath } from '@rho-workspace/plugin-html/page';
 
 test('paths a page names resolve inside the project only', () => {
   assert.equal(projectPath('report/index.html', 'index_files/libs/app.js'), 'report/index_files/libs/app.js');
@@ -36,4 +36,22 @@ test('the manifest names the view over the Documents buffer', () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../plugins/html/rho-ui.json', import.meta.url), 'utf8'));
   assert.deepEqual([manifest.plugin, manifest.component, manifest.export, manifest.bindings.document], ['documents', 'html.reader', 'HtmlView', 'document']);
   assert.deepEqual(manifest.requiredOperations, ['document.read']);
+});
+
+test('rho.html panel theme CSS carries host dark/light tokens with low-specificity base rules', () => {
+  assert.equal(isRhoPanelPath('explore.rho.html'), true);
+  assert.equal(isRhoPanelPath('report.html'), false);
+  assert.ok(panelThemeTokens.includes('--color-surface') && panelThemeTokens.includes('--color-accent'));
+  const css = buildPanelThemeCss({
+    '--color-surface': '#191a21',
+    '--color-ink': '#eaebf2',
+    '--color-accent': '#a599ff}</style>',
+  }, 'dark');
+  assert.match(css, /color-scheme:dark/);
+  assert.match(css, /--color-surface:#191a21/);
+  assert.match(css, /--color-ink:#eaebf2/);
+  assert.doesNotMatch(css, /<\/style>/);
+  assert.match(css, /:where\(html,body\)/);
+  assert.match(panelThemeBridgeScript('tok-1'), /rho-html-theme/);
+  assert.match(panelThemeBridgeScript('tok-1'), /rho-host-theme/);
 });

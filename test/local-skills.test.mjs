@@ -49,8 +49,20 @@ test('listLocalAgentSkills & readLocalAgentSkill discover project + user skills 
 
   // Project-scoped skill
   writeSkill(path.join(proj, '.claude/skills/cohort-rules'), 'cohort-rules', 'Always exclude QC failed cells.');
-  // Shared ~/.agents/skills target (real directory)
-  writeSkill(path.join(home, '.agents/skills/get-paper'), 'get-paper', '下载科研文献与检索 PubMed/OpenAlex');
+  // Shared ~/.agents/skills target (real directory) with bundled references, scripts & SVG assets
+  const getPaperDir = path.join(home, '.agents/skills/get-paper');
+  writeSkill(getPaperDir, 'get-paper', '下载科研文献与检索 PubMed/OpenAlex');
+  fs.mkdirSync(path.join(getPaperDir, 'references'), { recursive: true });
+  fs.writeFileSync(path.join(getPaperDir, 'references/pubmed.md'), '# PubMed query rules\nUse MeSH terms.\n');
+  fs.mkdirSync(path.join(getPaperDir, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(getPaperDir, 'scripts/check.py'), 'print("ok")\n');
+  fs.mkdirSync(path.join(getPaperDir, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(getPaperDir, 'assets/icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"></svg>');
+  fs.mkdirSync(path.join(getPaperDir, 'agents'), { recursive: true });
+  fs.writeFileSync(
+    path.join(getPaperDir, 'agents/openai.yaml'),
+    'interface:\n  icon_small: "./assets/icon.svg"\n  brand_color: "#285DE7"\n  default_prompt: "Use $get-paper to find recent papers."\n',
+  );
   // Codex skill + .system skill + symlink to ~/.agents/skills/get-paper + ignored .backups
   writeSkill(path.join(home, '.codex/skills/xinye-plot'), 'xinye-plot', 'Publication-grade single-cell plotting');
   writeSkill(path.join(home, '.codex/skills/.system/skill-creator'), 'skill-creator', 'Create or update a Codex skill');
@@ -78,23 +90,48 @@ test('listLocalAgentSkills & readLocalAgentSkill discover project + user skills 
   assert.ok(getPaper.agents.includes('codex'));
   assert.ok(getPaper.agents.includes('agents'));
   assert.equal(getPaper.scope, 'user');
+  assert.ok(getPaper.iconDataUrl?.startsWith('data:image/svg+xml;base64,'), 'bundled SVG icon is exposed on list summary');
+  assert.equal(getPaper.brandColor, '#285DE7');
+  assert.equal(getPaper.defaultPrompt, 'Use $get-paper to find recent papers.');
 
-  // Whitelist-only read returns content and rejects unknown/traversal ids.
+  // Whitelist-only read returns content, package file tree, and rejects unknown/traversal ids or sibling escapes.
   const read = readLocalAgentSkill(proj, getPaper.id, { home });
   assert.ok(read);
+  assert.equal(read.activeFile, 'SKILL.md');
   assert.match(read.content, /Use carefully/);
   assert.equal(read.truncated, false);
+  assert.deepEqual(read.files.map(f => f.path), ['SKILL.md', 'agents/openai.yaml', 'assets/icon.svg', 'references/pubmed.md', 'scripts/check.py']);
+  const refRead = readLocalAgentSkill(proj, getPaper.id, { home, file: 'references/pubmed.md' });
+  assert.ok(refRead);
+  assert.equal(refRead.activeFile, 'references/pubmed.md');
+  assert.match(refRead.content, /MeSH terms/);
+  const svgRead = readLocalAgentSkill(proj, getPaper.id, { home, file: 'assets/icon.svg' });
+  assert.ok(svgRead?.dataUrl?.startsWith('data:image/svg+xml;base64,'));
+  assert.equal(readLocalAgentSkill(proj, getPaper.id, { home, file: '../xinye-plot/SKILL.md' }), null);
   assert.equal(readLocalAgentSkill(proj, '../../etc/passwd', { home }), null);
 
   // Oversized skill truncates honestly at maxReadBytes.
   const hugeDir = path.join(home, '.codex/skills/huge-skill');
   writeSkill(hugeDir, 'huge-skill', 'Big body', 'x'.repeat(localSkillLimits.maxReadBytes + 1024));
+  // Large package with > maxPackageFiles inside dist/ still keeps root SKILL.md and references/ ahead of dist/.
+  const distFlood = path.join(hugeDir, 'dist');
+  const refsDir = path.join(hugeDir, 'references');
+  fs.mkdirSync(distFlood, { recursive: true });
+  fs.mkdirSync(refsDir, { recursive: true });
+  fs.writeFileSync(path.join(refsDir, 'guide.md'), '# Guide\n');
+  for (let i = 0; i < localSkillLimits.maxPackageFiles + 12; i++) {
+    fs.writeFileSync(path.join(distFlood, `item-${String(i).padStart(3, '0')}.txt`), 'ok\n');
+  }
   clearLocalSkillCache();
   const hugeList = listLocalAgentSkills(proj, { home });
   const hugeItem = hugeList.skills.find(s => s.name === 'huge-skill');
   const hugeRead = readLocalAgentSkill(proj, hugeItem.id, { home });
   assert.equal(hugeRead.truncated, true);
   assert.ok(Buffer.byteLength(hugeRead.content, 'utf8') <= localSkillLimits.maxReadBytes);
+  assert.equal(hugeRead.files[0].path, 'SKILL.md', 'root SKILL.md stays pinned at index 0 even when dist/ overflows maxPackageFiles');
+  assert.ok(hugeRead.files.some(f => f.path === 'references/guide.md'), 'primary references/ files are indexed ahead of dist/');
+  assert.equal(hugeRead.files.length, localSkillLimits.maxPackageFiles);
+  assert.ok(hugeRead.omittedFiles >= 12);
 });
 
 test('SessionObserver retains ACP available_commands_update within maxCommands without counting as unrepresented', () => {

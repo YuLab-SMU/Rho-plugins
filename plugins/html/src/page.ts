@@ -51,6 +51,60 @@ export function dataUrl(bytes: Uint8Array, type: string) {
 // view, which opens a project file in Rho and leaves the web alone.
 export const linkGuard = `document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var h=a.getAttribute('href')||'';if(h.charAt(0)==='#')return;e.preventDefault();parent.postMessage({type:'rho-html-link',href:h},'*');},true);`;
 
+export const isRhoPanelPath = (path: string) => /\.rho\.html$/i.test(path);
+
+export const panelThemeTokens = [
+  '--color-canvas', '--color-surface', '--color-surface-subtle', '--color-well',
+  '--color-ink', '--color-muted', '--color-meta',
+  '--color-hairline', '--color-divider', '--color-control-border', '--color-hairline-strong',
+  '--color-hover', '--color-selected', '--color-pressed',
+  '--color-accent', '--color-accent-hover', '--color-accent-strong', '--color-accent-soft', '--color-accent-line', '--color-on-accent',
+  '--color-verified', '--color-verified-soft', '--color-failed', '--color-failed-soft', '--color-failed-line',
+  '--color-amber', '--color-amber-text', '--color-amber-soft', '--color-amber-line',
+  '--font-ui', '--font-mono',
+] as const;
+
+const cleanCssValue = (value: string) => value.replace(/[{}<>]/g, '').trim();
+
+// Low-specificity (:where) host theme bridge for *.rho.html interactive panels.
+// Panels inherit the host's live light/dark palette and clean native control styles automatically,
+// while any author rule overrides them cleanly without specificity wars.
+export function buildPanelThemeCss(vars: Record<string, string>, scheme: 'light' | 'dark'): string {
+  const decls = [`color-scheme:${scheme}`];
+  for (const name of panelThemeTokens) {
+    const raw = vars[name];
+    if (!raw) continue;
+    const cleaned = cleanCssValue(raw);
+    if (cleaned) decls.push(`${name}:${cleaned}`);
+  }
+  return [
+    `:root{${decls.join(';')}}`,
+    ':where(*,*::before,*::after){box-sizing:border-box}',
+    ':where(html,body){margin:0;background:var(--color-surface,#fff);color:var(--color-ink,#202927);font:14px/1.5 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}',
+    ':where(body){padding:16px}',
+    ':where(a){color:var(--color-accent,#1e6b52)}',
+    ':where(code,pre){font-family:var(--font-mono,ui-monospace,"SF Mono",Menlo,Consolas,monospace)}',
+    ':where(pre){padding:10px 12px;border:1px solid var(--color-hairline,#e1e6e3);border-radius:8px;background:var(--color-well,#f3f5f5);overflow:auto}',
+    ':where(hr){border:0;border-top:1px solid var(--color-divider,#edf0ee);margin:14px 0}',
+    ':where(button,input,select,textarea){font:inherit;color:inherit}',
+    ':where(button){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:30px;padding:4px 11px;border:1px solid var(--color-control-border,#cbd3ce);border-radius:7px;background:var(--color-surface,#fff);color:var(--color-ink,#202927);font-weight:500;cursor:pointer}',
+    ':where(button:hover:not(:disabled)){background:var(--color-hover,#eef2ef)}',
+    ':where(button:disabled){opacity:.5;cursor:not-allowed}',
+    ':where(input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea){padding:6px 10px;border:1px solid var(--color-control-border,#cbd3ce);border-radius:7px;background:var(--color-surface,#fff);color:var(--color-ink,#202927)}',
+    ':where(input[type=range],input[type=checkbox],input[type=radio]){accent-color:var(--color-accent,#1e6b52)}',
+    ':where(table){width:100%;border-collapse:collapse;font-size:13px}',
+    ':where(th,td){padding:6px 10px;border-bottom:1px solid var(--color-divider,#edf0ee);text-align:left}',
+    ':where(th){color:var(--color-muted,#596560);font-weight:600;background:var(--color-well,#f3f5f5)}',
+  ].join('\n');
+}
+
+// Updates <style id="rho-host-theme"> in-place when the host toggles light/dark mode so
+// interactive controls inside *.rho.html keep their state without reloading the iframe.
+export function panelThemeBridgeScript(token: string): string {
+  const t = JSON.stringify(token);
+  return `addEventListener('message',function(e){if(e.source!==parent||!e.data||e.data.type!=='rho-html-theme'||e.data.token!==${t}||typeof e.data.css!=='string')return;var s=document.getElementById('rho-host-theme');if(!s){s=document.createElement('style');s.id='rho-host-theme';if(document.head)document.head.prepend(s);}if(s)s.textContent=e.data.css;if(e.data.scheme==='dark'||e.data.scheme==='light')document.documentElement.dataset.rhoTheme=e.data.scheme;});`;
+}
+
 // Read-only visual probe listener inside sandboxed HTML frames: returns a bounded structural
 // summary (including open ShadowRoots) only when asked with this frame's per-render token.
 export function htmlVisualProbeScript(token: string): string {

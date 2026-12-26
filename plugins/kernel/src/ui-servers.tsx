@@ -1,6 +1,8 @@
 import { createContext, useContext, type ComponentType, type ReactNode, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from './ui-icons.js';
 import { at, languageName, languages, latestSessions, useAuthors, useKernel, versionOf, type Session } from './ui-notebook.js';
+import { bytesText } from './ui-variables.js';
+import { formatMiB } from './ui-session-resources.js';
 import { call, useShell, withShell, type KernelShell, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
 
 // Where the live sessions run: this machine, or a folder on one of the person's servers, reached
@@ -148,6 +150,7 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [browsing, setBrowsing] = useState<{ placeId: string; path: string; focus?: string } | null>(null);
   const [reading, setReading] = useState<{ server: string; name: string } | null>(null);
+  const [collapsedPlaces, setCollapsedPlaces] = useState<Record<string, boolean>>({});
   const { servers, again: readServers } = useServers(client, projectId);
   const request = useAsked();
   useEffect(() => { if (!onBrowse && request) setBrowsing({ placeId: request.placeId, path: request.path.replace(/\/?[^/]*$/, ''), focus: request.path.split('/').at(-1) }); }, [request?.at, !!onBrowse]);
@@ -156,6 +159,12 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
 
   const name = (by: string) => { const n = who(by).name; return n === 'You' ? 'you' : n.replace(/^An /, 'an '); };
   const sessionsOn = (placeId: string) => latest.filter((s): s is Session => !!s && (s.place?.placeId ?? 'local') === placeId);
+  const allLive = latest.filter((s): s is Session => !!s && s.state !== 'ended');
+  const runningLive = allLive.filter(s => s.state === 'busy' || s.state === 'starting');
+  const slurmPlaces = places.places.filter(p => !!p.slurm);
+  const slurmMemMiB = slurmPlaces.reduce((sum, p) => sum + (p.slurm?.memoryMiB ?? 0), 0);
+  const slurmCpus = slurmPlaces.reduce((sum, p) => sum + (p.slurm?.cpus ?? 0), 0);
+  const heldBytes = allLive.reduce((sum, s) => sum + s.variables.reduce((vSum, v) => vSum + v.bytes, 0), 0);
   const choose = (language: Language, placeId: string) => {
     setProblems(p => ({ ...p, defaults: '' }));
     void call(client, 'kernel.place.set', { projectId, use: { [language]: placeId } })
@@ -174,60 +183,168 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
   }
   const registry = servers?.tool;
   const manager = legacyCli(servers) ? 'serverctl' : 'Hoploom';
+  const showHero = places.places.length > 0 || allLive.length > 0;
+  const heroMemValue = heldBytes > 0 ? bytesText(heldBytes) : slurmMemMiB > 0 ? formatMiB(slurmMemMiB) : `${places.places.length} ${places.places.length === 1 ? 'host' : 'hosts'}`;
+  const heroMemSub = heldBytes > 0
+    ? `held across ${allLive.length} live ${allLive.length === 1 ? 'kernel' : 'kernels'}`
+    : slurmMemMiB > 0
+      ? `Slurm RAM quota · ${slurmPlaces.map(p => p.slurm!.partition).join(', ')}`
+      : 'direct SSH / Hoploom connection';
+  const heroCpuValue = slurmCpus > 0 ? `${slurmCpus} ${slurmCpus === 1 ? 'CPU' : 'CPUs'}` : `${allLive.length} live`;
+  const heroCpuSub = slurmCpus > 0
+    ? `Slurm preset · ${slurmPlaces[0]!.slurm!.minutes} min limit`
+    : runningLive.length > 0
+      ? `${runningLive.length} running right now`
+      : 'new sessions launch on demand';
+  const heroMemPct = heldBytes > 0 ? Math.min(100, Math.max(10, Math.log2(heldBytes / 1024 + 1) * 5)) : slurmMemMiB > 0 ? 18 : 0;
+  const heroCpuPct = runningLive.length > 0 ? Math.min(100, runningLive.length * 32) : slurmCpus > 0 ? 14 : 0;
+
   return <div className="nb-pane sv-pane" aria-labelledby={id}>
-    <header className="sv-head">
-      <h2 id={id} className="nb-pane-state">New sessions</h2>
-      {!form && <button className="secondary" onClick={() => setForm('new')}><Icon name="plus" size={13} stroke={2} />Add a server</button>}
+    <header className="sv-topbar">
+      <h2 id={id} className="sv-visually-hidden">New sessions</h2>
+      <div className="sv-routing" aria-label="Default targets for new sessions">
+        {languages.map(l => (
+          <label key={l} className="sv-route-pill">
+            <span className={'nb-lang ' + l}>{languageName[l]}</span>
+            <Icon name={places.use[l] === 'local' ? 'monitor' : 'server'} size={12} stroke={1.8} />
+            <select aria-label={languageName[l] + ' for new sessions'} value={places.use[l]} onChange={event => choose(l, event.target.value)}>
+              <option value="local">This machine</option>
+              {places.places.map(p => <option key={p.placeId} value={p.placeId}>{p.label}</option>)}
+            </select>
+          </label>
+        ))}
+      </div>
+      <div className="sv-topbar-right">
+        <div className="sv-registry-chip" title={registry?.program}>
+          <span className="sv-registry-name">{manager}{registry?.version && ' ' + registry.version}</span>
+          <span className="sv-registry-count">{!servers ? 'Reading…' : registry?.ok ? `${servers.servers.length} ${servers.servers.length === 1 ? 'host' : 'hosts'}` : 'Unavailable'}</span>
+          <button type="button" className="text-button" aria-label="Refresh saved hosts" title="Refresh saved hosts" onClick={() => void readServers()}><Icon name="refresh" size={12} /></button>
+        </div>
+        {!form && <button type="button" className="secondary sv-add-btn" onClick={() => setForm('new')}><Icon name="plus" size={13} stroke={2} />Add a server</button>}
+      </div>
     </header>
-    <div className="sv-defaults">{languages.map(l => <label key={l}>
-      {languageName[l]}
-      <select aria-label={languageName[l] + ' for new sessions'} value={places.use[l]} onChange={event => choose(l, event.target.value)}>
-        <option value="local">This machine</option>
-        {places.places.map(p => <option key={p.placeId} value={p.placeId}>{p.label}</option>)}
-      </select>
-    </label>)}</div>
     {problems.defaults && <p className="inline-error" role="alert">{problems.defaults}</p>}
-    {latest.some(s => s && s.state !== 'ended') && <p className="sv-lede">Changing these defaults leaves running sessions where they are.</p>}
-    {sessionsOn('local').some(s => s.state !== 'ended') && <div className="sv-place">
-      <div className="sv-place-head"><Icon name="monitor" size={16} /><strong>This machine</strong></div>
+
+    {showHero && (
+      <section className="nb-compute-hero sv-hero" aria-label="Remote compute overview">
+        <div className="nb-hero-metric">
+          <div className="nb-hero-line"><strong>{heroMemValue}</strong><span>{heroMemSub}</span></div>
+          <span className="nb-meter-track hero" aria-hidden="true"><span className="nb-meter-fill mem" style={{ width: `${heroMemPct}%` }} /></span>
+        </div>
+        <div className="nb-hero-metric">
+          <div className="nb-hero-line"><strong>{heroCpuValue}</strong><span>{heroCpuSub}</span></div>
+          <span className="nb-meter-track hero" aria-hidden="true"><span className="nb-meter-fill cpu" style={{ width: `${heroCpuPct}%` }} /></span>
+        </div>
+        <div className="nb-hero-count">
+          <strong>{places.places.length}</strong>
+          <span>{places.places.length === 1 ? 'remote' : 'remotes'} · {allLive.length} live</span>
+        </div>
+      </section>
+    )}
+
+    {allLive.length > 0 && <p className="sv-lede">Changing default targets only affects newly started sessions.</p>}
+
+    {sessionsOn('local').some(s => s.state !== 'ended') && <div className="sv-place sv-local">
+      <div className="sv-place-head">
+        <span className="sv-status-dot passed" aria-hidden="true" />
+        <Icon name="monitor" size={15} />
+        <strong>This machine</strong>
+        <span className="sv-via">Local</span>
+      </div>
       <Sessions sessions={sessionsOn('local')} />
     </div>}
-    <div className="sv-registry">
-      <span title={registry?.program}>{manager}{registry?.version && ' ' + registry.version}</span>
-      <span>{!servers ? 'Reading hosts…' : registry?.ok ? `${servers.servers.length} saved ${servers.servers.length === 1 ? 'host' : 'hosts'}` : 'Unavailable'}</span>
-      <button className="text-button" aria-label="Refresh saved hosts" title="Refresh saved hosts" onClick={() => void readServers()}><Icon name="refresh" size={13} /></button>
-    </div>
+
     {form === 'new' && <PlaceForm client={client} projectId={projectId} places={places.places} servers={servers} onDone={(next, added) => { setForm(null); if (next) setPlaces(next); if (added) void check(added); }} />}
+
     <ul className="sv-places">
       {places.places.map(place => {
         const busy = checking.includes(place.placeId), lost = sessionsOn(place.placeId).filter(s => s.ending === 'disconnected');
+        const placeLive = sessionsOn(place.placeId).filter(s => s.state !== 'ended');
         const managed = place.via !== 'ssh' ? servers?.servers.find(s => s.server === place.destination) : undefined;
-        return <li key={place.placeId} className={'sv-place' + (browsing?.placeId === place.placeId ? ' open' : '')}>
-          {form !== 'new' && form?.placeId === place.placeId
+        const isEditing = form !== 'new' && form?.placeId === place.placeId;
+        const isCollapsed = !isEditing && !!collapsedPlaces[place.placeId];
+        const missing = place.check?.ok
+          ? [place.check.r && place.check.jsonlite === false && 'jsonlite', place.check.python && place.check.matplotlib === false && 'matplotlib'].filter((x): x is string => Boolean(x))
+          : [];
+        const statusTone = busy ? 'checking' : !place.check ? 'idle' : !place.check.ok ? 'problem' : (missing.length > 0 || !place.check.r || !place.check.python) ? 'warn' : 'passed';
+        const usedBy = languages.filter(l => places.use[l] === place.placeId);
+        return <li key={place.placeId} className={'sv-place' + (browsing?.placeId === place.placeId ? ' open' : '') + (isCollapsed ? ' collapsed' : '')}>
+          {isEditing
             ? <PlaceForm client={client} projectId={projectId} places={places.places} servers={servers} editing={place} onDone={(next, changed) => { setForm(null); if (next) setPlaces(next); if (changed) void check(changed); }} />
             : <>
-              <div className="sv-place-head"><Icon name="server" size={16} /><strong title={place.label}>{place.label}</strong>
-                <span className="sv-via">{place.via === 'ssh' ? 'SSH' : manager}</span>
-                <button type="button" className="secondary sv-browse" aria-pressed={onBrowse ? undefined : browsing?.placeId === place.placeId}
-                  onClick={() => onBrowse ? onBrowse(place.placeId) : setBrowsing(browsing?.placeId === place.placeId ? null : { placeId: place.placeId, path: '' })}>
-                  <Icon name="folder" size={14} />{onBrowse ? 'Open in Files' : 'Files'}
+              <div className="sv-place-head">
+                <button
+                  type="button"
+                  className="sv-collapse-btn"
+                  aria-expanded={!isCollapsed}
+                  aria-label={(isCollapsed ? 'Expand ' : 'Collapse ') + place.label}
+                  onClick={() => setCollapsedPlaces(prev => ({ ...prev, [place.placeId]: !prev[place.placeId] }))}
+                >
+                  <Icon name="chevron" size={12} />
                 </button>
+                <span className={'sv-status-dot ' + statusTone} aria-hidden="true" />
+                <Icon name="server" size={15} />
+                <strong title={place.label}>{place.label}</strong>
+                <span className="sv-via">{place.via === 'ssh' ? 'SSH' : manager}</span>
+                <code className="sv-dest-chip" title={place.check?.host ? `${place.destination} · ${place.check.hasSlurm ? 'login ' : ''}${place.check.host}` : place.destination}>
+                  {place.destination}{place.check?.host ? ` · ${place.check.host}` : ''}
+                </code>
+                {usedBy.length > 0 && <span className="sv-default-tag">{usedBy.map(l => languageName[l]).join(' & ')}</span>}
+                <div className="sv-head-actions">
+                  <button type="button" className="secondary sv-browse" aria-pressed={onBrowse ? undefined : browsing?.placeId === place.placeId}
+                    onClick={() => onBrowse ? onBrowse(place.placeId) : setBrowsing(browsing?.placeId === place.placeId ? null : { placeId: place.placeId, path: '' })}>
+                    <Icon name="folder" size={13} />{onBrowse ? 'Open in Files' : 'Files'}
+                  </button>
+                  <button type="button" className="sv-action-btn" disabled={busy} title={place.check ? `Checked ${day(place.check.at)} · ${name(place.check.by)} · ${(place.check.ms / 1000).toFixed(1)} s` : 'Check server connection'} onClick={() => void check(place)}>
+                    <Icon name="signal" size={13} /><span>{busy ? 'Checking…' : 'Check'}</span>
+                  </button>
+                  <button type="button" className="text-button sv-edit" title={`Last set by ${name(place.by)} · ${day(place.at)}`} onClick={() => setForm(place)}>Edit</button>
+                  <button type="button" className="text-button sv-remove" disabled={placeLive.length > 0} title={placeLive.length > 0 ? 'A live session runs there' : `Remove ${place.label}`} onClick={() => void remove(place)}>Remove</button>
+                </div>
               </div>
-              <p className="sv-where"><code>{place.destination}</code><span>{place.check?.folder ?? place.folder}</span></p>
-              {place.slurm ? <p className="sv-slurm"><strong>Slurm</strong> {slurmSummary(place.slurm)}</p> :
-                place.check?.hasSlurm && <p className="nb-no-job">Slurm detected. Edit this server to choose compute resources.</p>}
-              <CheckLine check={place.check} busy={busy} name={name} skills={!!managed?.skills.length} />
-              {place.via !== 'ssh' && servers && (managed ? managed.skills.length > 0 && <SkillList server={managed.server} skills={managed.skills} reading={reading} onRead={setReading} />
-                : <p className="sv-skills-none">{toolProblem(servers) ?? `Hoploom cannot find ${place.destination}. Refresh saved hosts or edit the connection.`}</p>)}
-              {place.setup && <details className="sv-setup"><summary>Session setup</summary><pre>{place.setup}</pre></details>}
-              <Sessions sessions={sessionsOn(place.placeId).filter(s => s.state !== 'ended')} />
-              {lost.map(s => <p key={s.sessionId} className="sv-lost"><Icon name="offline" size={13} />The {languageName[s.language]} session lost its connection at {at(s.endedAt!)}. Its process there{s.pid ? ` (${s.pid})` : ''} was not seen to end, and the cell it was running may have gone on.</p>)}
-              {problems[place.placeId] && <p className="inline-error" role="alert">{problems[place.placeId]}</p>}
-              <footer className="sv-actions">
-                <button className="secondary" disabled={busy} onClick={() => void check(place)}><Icon name="signal" size={13} />{busy ? 'Checking…' : 'Check'}</button>
-                <button className="text-button sv-edit" title={`Last set by ${name(place.by)} · ${day(place.at)}`} onClick={() => setForm(place)}>Edit</button>
-                <button className="text-button" disabled={sessionsOn(place.placeId).some(s => s.state !== 'ended')} title={sessionsOn(place.placeId).some(s => s.state !== 'ended') ? 'A live session runs there' : undefined} onClick={() => void remove(place)}>Remove</button>
-              </footer>
+
+              {!isCollapsed && <div className="sv-place-body">
+                <div className="sv-spec-grid">
+                  <div className="sv-spec-left">
+                    <p className="sv-where" title={place.check?.folder ?? place.folder}>
+                      <Icon name="folder" size={12} />
+                      <span>{place.check?.folder ?? place.folder}</span>
+                    </p>
+                    <CheckLine check={place.check} busy={busy} name={name} skills={!!managed?.skills.length} />
+                  </div>
+                  {(place.slurm || place.check?.hasSlurm) && (
+                    <div className="sv-spec-right">
+                      {place.slurm ? (
+                        <div className="sv-slurm-card">
+                          <div className="sv-slurm-top">
+                            <span className="sv-slurm-badge">Slurm</span>
+                            <span className="sv-slurm-summary">{slurmSummary(place.slurm)}</span>
+                          </div>
+                          <span className="nb-meter-track" aria-hidden="true">
+                            <span className="nb-meter-fill cpu" style={{ width: placeLive.length > 0 ? '55%' : '18%' }} />
+                          </span>
+                        </div>
+                      ) : (
+                        <p className="nb-no-job sv-slurm-hint">Slurm detected · click Edit to configure resources</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <Sessions sessions={placeLive} />
+
+                {lost.map(s => <p key={s.sessionId} className="sv-lost"><Icon name="offline" size={13} />The {languageName[s.language]} session lost its connection at {at(s.endedAt!)}. Its process there{s.pid ? ` (${s.pid})` : ''} was not seen to end, and the cell it was running may have gone on.</p>)}
+                {problems[place.placeId] && <p className="inline-error" role="alert">{problems[place.placeId]}</p>}
+
+                {(place.via !== 'ssh' && servers && (!managed || managed.skills.length > 0) || place.setup) && (
+                  <div className="sv-meta-bar">
+                    {place.via !== 'ssh' && servers && (managed
+                      ? managed.skills.length > 0 && <SkillList server={managed.server} skills={managed.skills} reading={reading} onRead={setReading} />
+                      : <p className="sv-skills-none">{toolProblem(servers) ?? `Hoploom cannot find ${place.destination}. Refresh saved hosts or edit.`}</p>)}
+                    {place.setup && <details className="sv-setup"><summary>Session setup</summary><pre>{place.setup}</pre></details>}
+                  </div>
+                )}
+              </div>}
             </>}
         </li>;
       })}
@@ -274,22 +391,51 @@ function SkillReader({ client, projectId, server, name, onClose }: { client: UiC
 function CheckLine({ check, busy, name, skills }: { check: Check | null; busy: boolean; name: (by: string) => string; skills: boolean }) {
   if (busy && !check) return <p className="sv-check">Connecting…</p>;
   if (!check) return <p className="sv-check">Not checked yet.</p>;
-  const missing = [check.r && check.jsonlite === false && 'jsonlite for R', check.python && check.matplotlib === false && 'matplotlib for figures in Python'].filter(Boolean);
+  const missing = [check.r && check.jsonlite === false && 'jsonlite (R)', check.python && check.matplotlib === false && 'matplotlib (Python)'].filter((x): x is string => Boolean(x));
+  const skillTip = skills ? "The server's skills may describe how to configure runtimes or packages in Session setup." : undefined;
   return <div className={'sv-check' + (check.ok ? ' passed' : ' problem')}>
-    {check.ok ? <p>{[check.system, check.r?.replace(/^R version (\S+).*$/, 'R $1') ?? 'no R', check.python ?? 'no Python'].filter(Boolean).join(' · ')}{check.host && <span className="sv-host"> · {check.hasSlurm && 'login '}{check.host}</span>}</p> : <p>{check.problem}</p>}
-    {missing.length > 0 && <p className="sv-missing">Not installed there: {missing.join(', ')}.</p>}
-    {check.ok && skills && (!check.r || missing.length > 0) && <p className="sv-missing">The server's skills may say how to set up {check.r ? 'what is missing' : 'R'} there; setup lines run before each session.</p>}
-    <small>{busy ? 'Checking again…' : `Checked ${day(check.at)} · ${name(check.by)} · ${(check.ms / 1000).toFixed(1)} s`}</small>
+    {check.ok ? (
+      <div className="sv-runtime-pills">
+        {check.system && <span className="sv-pill">{check.system}</span>}
+        <span className={'sv-pill' + (check.r ? ' ok' : ' warn')} title={!check.r ? skillTip : undefined}>
+          {check.r ? check.r.replace(/^R version (\S+).*$/, 'R $1') : 'No R'}
+        </span>
+        <span className={'sv-pill' + (check.python ? ' ok' : ' warn')} title={!check.python ? skillTip : undefined}>
+          {check.python ?? 'No Python'}
+        </span>
+        {missing.map(m => (
+          <span key={m} className="sv-pill warn" title={skillTip ? `Not installed on login host. ${skillTip}` : 'Not installed on login host'}>
+            Missing {m}
+          </span>
+        ))}
+        <span className="sv-checked-at" title={`Checked by ${name(check.by)} in ${(check.ms / 1000).toFixed(1)} s`}>
+          {busy ? 'Checking…' : `${day(check.at)} · ${(check.ms / 1000).toFixed(1)}s`}
+        </span>
+      </div>
+    ) : (
+      <p className="sv-check-err">{check.problem} <small>{busy ? 'Checking…' : `${day(check.at)} · ${(check.ms / 1000).toFixed(1)}s`}</small></p>
+    )}
   </div>;
 }
 
 function Sessions({ sessions }: { sessions: Session[] }) {
   const live = sessions.filter(s => s.state !== 'ended');
   if (!live.length) return null;
-  return <ul className="sv-sessions">{live.map(s => <li key={s.sessionId} className={s.state}>
-    <span className={'nb-dot ' + s.state} aria-hidden="true" />{versionOf(s)} · {s.state === 'busy' ? 'running a cell' : s.state === 'starting' ? 'starting' : 'idle'} · {s.variables.length + s.variablesOmitted} {s.variables.length + s.variablesOmitted === 1 ? 'value' : 'values'}
-    {s.host && s.place && <small> · on {s.host}{s.pid ? `, process ${s.pid}` : ''}</small>}
-  </li>)}</ul>;
+  return <ul className="sv-sessions">{live.map(s => {
+    const held = s.variables.reduce((sum, v) => sum + v.bytes, 0);
+    const vals = s.variables.length + s.variablesOmitted;
+    return <li key={s.sessionId} className={'sv-session-row ' + s.state}>
+      <span className={'nb-dot ' + s.state} aria-hidden="true" />
+      <span className={'nb-lang ' + s.language}>{languageName[s.language]}</span>
+      <strong>{versionOf(s)}</strong>
+      <span className="sv-session-state">{s.state === 'busy' ? 'running' : s.state === 'starting' ? 'starting' : 'idle'}</span>
+      {s.host && s.place && <code className="sv-session-host">{s.host}{s.pid ? `:${s.pid}` : ''}</code>}
+      <span className="sv-session-stats">
+        <span>{vals} {vals === 1 ? 'val' : 'vals'}{held > 0 ? ` · ${bytesText(held)}` : ''}</span>
+        <span className="nb-meter-track micro" aria-hidden="true"><span className={'nb-meter-fill ' + (s.state === 'busy' ? 'cpu' : 'mem')} style={{ width: s.state === 'busy' ? '64%' : held > 0 ? '26%' : '10%' }} /></span>
+      </span>
+    </li>;
+  })}</ul>;
 }
 
 // A place is named by the person here, or by the Agent through the same operation.

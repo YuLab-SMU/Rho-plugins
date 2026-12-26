@@ -23,6 +23,9 @@ export interface LocalSkillSummary {
   bytes: number;
   modifiedAt: string;
   system?: boolean;
+  iconDataUrl?: string;
+  brandColor?: string;
+  defaultPrompt?: string;
 }
 
 export interface LocalSkillDirSummary {
@@ -38,11 +41,22 @@ export interface LocalSkillListResult {
   scannedDirs: LocalSkillDirSummary[];
 }
 
+export interface LocalSkillFileEntry {
+  path: string;
+  bytes: number;
+  kind: 'markdown' | 'code' | 'image' | 'text' | 'other';
+}
+
 export interface LocalSkillReadResult {
   skill: LocalSkillSummary;
+  activeFile: string;
   content: string;
   bytes: number;
   truncated: boolean;
+  binary?: boolean;
+  dataUrl?: string;
+  files: LocalSkillFileEntry[];
+  omittedFiles: number;
 }
 
 export interface LocalSkillRoots {
@@ -275,13 +289,87 @@ function computeDirStamp(candidates: CandidateRoot[]): string {
   }).join('|');
 }
 
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const DEFAULT_ICON_CANDIDATES = ['assets/icon.svg', 'assets/icon.png', 'assets/icon.webp', 'icon.svg', 'icon.png', 'icon.webp'] as const;
+
+function readOpenAiSkillMeta(skillDir: string, boundary: string): { iconPaths: string[]; brandColor?: string; defaultPrompt?: string } {
+  const yamlReal = safeRealpath(path.join(skillDir, 'agents', 'openai.yaml'));
+  if (!yamlReal || !insideBoundary(skillDir, yamlReal) || !insideBoundary(boundary, yamlReal)) return { iconPaths: [] };
+  const head = readHeadUtf8(yamlReal, 8192);
+  if (!head) return { iconPaths: [] };
+  let iconSmall = '';
+  let iconLarge = '';
+  let brandColor = '';
+  let defaultPrompt = '';
+  for (const rawLine of head.text.split(/\r?\n/)) {
+    const m = rawLine.match(/^\s*(icon_small|icon_large|brand_color|default_prompt):\s*(.+?)\s*$/);
+    if (!m) continue;
+    const key = m[1]!;
+    const val = stripQuotes(m[2]!);
+    if (!val) continue;
+    if (key === 'icon_small') iconSmall = val;
+    else if (key === 'icon_large') iconLarge = val;
+    else if (key === 'brand_color' && HEX_COLOR_RE.test(val)) brandColor = val;
+    else if (key === 'default_prompt') defaultPrompt = val.replace(/\s+/g, ' ').trim().slice(0, 400);
+  }
+  // Prefer `icon_large` (full-color card artwork) over `icon_small` (often monochrome `currentColor` inline glyph).
+  const iconPaths = [iconLarge, iconSmall].filter(Boolean);
+  return {
+    iconPaths,
+    ...(brandColor ? { brandColor } : {}),
+    ...(defaultPrompt ? { defaultPrompt } : {}),
+  };
+}
+
+function readSkillIconDataUrl(skillDir: string, boundary: string, preferredRels: readonly string[] = []): string | undefined {
+  const candidates: string[] = [];
+  for (const preferredRel of preferredRels) {
+    const norm = preferredRel.replace(/\\/g, '/').replace(/^\.\//, '').trim();
+    if (norm && !norm.startsWith('/') && !norm.includes('\0') && !norm.split('/').some(seg => seg === '..' || seg === '')) {
+      if (!candidates.includes(norm)) candidates.push(norm);
+    }
+  }
+  for (const fallback of DEFAULT_ICON_CANDIDATES) {
+    if (!candidates.includes(fallback)) candidates.push(fallback);
+  }
+  for (const rel of candidates) {
+    const mime = imageMimeType(rel);
+    if (!mime) continue;
+    const real = safeRealpath(path.join(skillDir, rel));
+    if (!real || !insideBoundary(skillDir, real) || !insideBoundary(boundary, real)) continue;
+    const raw = readHeadBuffer(real, localSkillLimits.maxIconBytes);
+    if (!raw || raw.truncated || raw.bytes === 0) continue;
+    if (mime === 'image/svg+xml') {
+      const svgText = raw.buf.toString('utf8');
+      // `currentColor` inside `<img src="data:image/svg+xml,...">` resolves to pure black and becomes invisible on dark tiles.
+      if (/\bcurrentColor\b/i.test(svgText) && !/#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(/i.test(svgText)) continue;
+    }
+    return `data:${mime};base64,${raw.buf.toString('base64')}`;
+  }
+  return undefined;
+}
+
 function scanSkillFolder(
   containerDir: string,
   candidate: CandidateRoot,
   resolvedProject: string,
   home: string,
   system: boolean,
-  onSkill: (entry: { name: string; description: string; filePath: string; displayPath: string; bytes: number; modifiedAt: string; scope: 'project' | 'user'; agent: string; boundary: string; system: boolean }) => void,
+  onSkill: (entry: {
+    name: string;
+    description: string;
+    filePath: string;
+    displayPath: string;
+    bytes: number;
+    modifiedAt: string;
+    scope: 'project' | 'user';
+    agent: string;
+    boundary: string;
+    system: boolean;
+    iconDataUrl?: string;
+    brandColor?: string;
+    defaultPrompt?: string;
+  }) => void,
 ): { count: number; omitted: number } {
   let entries: fs.Dirent[];
   try {
@@ -314,6 +402,8 @@ function scanSkillFolder(
     if (!head) continue;
     const parsed = parseSkillFrontmatter(head.text, entry.name);
     const displayPath = toDisplayPath(rawSkillFile, resolvedProject, home, candidate.scope);
+    const visual = readOpenAiSkillMeta(realSubdir, candidate.boundary);
+    const iconDataUrl = readSkillIconDataUrl(realSubdir, candidate.boundary, visual.iconPaths);
     count++;
     onSkill({
       name: parsed.name,
@@ -326,6 +416,9 @@ function scanSkillFolder(
       agent: candidate.agent,
       boundary: candidate.boundary,
       system,
+      ...(iconDataUrl ? { iconDataUrl } : {}),
+      ...(visual.brandColor ? { brandColor: visual.brandColor } : {}),
+      ...(visual.defaultPrompt ? { defaultPrompt: visual.defaultPrompt } : {}),
     });
   }
   return { count, omitted };
@@ -345,7 +438,21 @@ function indexLocalAgentSkills(projectRoot: string, roots: LocalSkillRoots = {})
   const scannedDirs: LocalSkillDirSummary[] = [];
   let omitted = 0;
 
-  const accept = (item: { name: string; description: string; filePath: string; displayPath: string; bytes: number; modifiedAt: string; scope: 'project' | 'user'; agent: string; boundary: string; system: boolean }) => {
+  const accept = (item: {
+    name: string;
+    description: string;
+    filePath: string;
+    displayPath: string;
+    bytes: number;
+    modifiedAt: string;
+    scope: 'project' | 'user';
+    agent: string;
+    boundary: string;
+    system: boolean;
+    iconDataUrl?: string;
+    brandColor?: string;
+    defaultPrompt?: string;
+  }) => {
     const slug = item.name.toLowerCase();
     const idKey = `${item.scope}:${slug}`;
     const existing = byKey.get(idKey);
@@ -362,6 +469,9 @@ function indexLocalAgentSkills(projectRoot: string, roots: LocalSkillRoots = {})
       }
       if (!existing.summary.description && item.description) existing.summary.description = item.description;
       if (existing.summary.system && !item.system) existing.summary.system = false;
+      if (!existing.summary.iconDataUrl && item.iconDataUrl) existing.summary.iconDataUrl = item.iconDataUrl;
+      if (!existing.summary.brandColor && item.brandColor) existing.summary.brandColor = item.brandColor;
+      if (!existing.summary.defaultPrompt && item.defaultPrompt) existing.summary.defaultPrompt = item.defaultPrompt;
       return;
     }
     if (byKey.size >= localSkillLimits.maxSkills) {
@@ -388,6 +498,9 @@ function indexLocalAgentSkills(projectRoot: string, roots: LocalSkillRoots = {})
         bytes: item.bytes,
         modifiedAt: item.modifiedAt,
         ...(item.system ? { system: true } : {}),
+        ...(item.iconDataUrl ? { iconDataUrl: item.iconDataUrl } : {}),
+        ...(item.brandColor ? { brandColor: item.brandColor } : {}),
+        ...(item.defaultPrompt ? { defaultPrompt: item.defaultPrompt } : {}),
       },
     });
   };
@@ -435,20 +548,187 @@ export function listLocalAgentSkills(projectRoot: string, roots: LocalSkillRoots
   };
 }
 
-/** Cold, whitelist-only read of one indexed local Agent/project SKILL.md body (bounded to maxReadBytes). */
-export function readLocalAgentSkill(projectRoot: string, id: string, roots: LocalSkillRoots = {}): LocalSkillReadResult | null {
+const skippedPackageDirs = new Set(['.git', 'node_modules', '__pycache__', '.venv', 'venv', '.pytest_cache']);
+
+function skillFileKind(relPath: string): LocalSkillFileEntry['kind'] {
+  const ext = relPath.split('.').at(-1)?.toLowerCase() ?? '';
+  if (['md', 'markdown', 'mdx', 'rmd', 'qmd'].includes(ext)) return 'markdown';
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'ico'].includes(ext)) return 'image';
+  if (['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'r', 'sh', 'bash', 'zsh', 'json', 'yaml', 'yml', 'toml', 'css', 'html', 'htm', 'sql', 'xml', 'ini', 'cfg'].includes(ext)) return 'code';
+  if (['txt', 'csv', 'tsv', 'log', 'env', 'gitignore', 'license'].includes(ext) || !relPath.includes('.')) return 'text';
+  return 'other';
+}
+
+function imageMimeType(relPath: string): string | null {
+  const ext = relPath.split('.').at(-1)?.toLowerCase() ?? '';
+  if (ext === 'png') return 'image/png';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'gif') return 'image/gif';
+  if (ext === 'svg') return 'image/svg+xml';
+  return null;
+}
+
+const secondaryPackageDirs = new Set(['dist', 'build', 'out', 'output', 'evals', 'coverage', 'tmp']);
+
+function listSkillPackageFiles(skillDir: string, boundary: string): { files: LocalSkillFileEntry[]; omittedFiles: number } {
+  const files: LocalSkillFileEntry[] = [];
+  let omittedFiles = 0;
+
+  const walk = (dir: string, prefix: string, depth: number) => {
+    if (depth > localSkillLimits.maxPackageDepth) return;
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+
+    const fileEntries: Array<{ name: string; rel: string; size: number }> = [];
+    const dirEntries: Array<{ name: string; rel: string; real: string }> = [];
+
+    for (const entry of entries) {
+      if (!entry.name || entry.name === '.DS_Store' || skippedPackageDirs.has(entry.name)) continue;
+      if (entry.name.startsWith('.') && entry.name !== '.env.example') continue;
+      const raw = path.join(dir, entry.name);
+      const real = safeRealpath(raw);
+      if (!real || !insideBoundary(skillDir, real) || !insideBoundary(boundary, real)) continue;
+      let stat: fs.Stats;
+      try { stat = fs.statSync(real); } catch { continue; }
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (stat.isFile()) {
+        fileEntries.push({ name: entry.name, rel, size: stat.size });
+      } else if (stat.isDirectory()) {
+        dirEntries.push({ name: entry.name, rel, real });
+      }
+    }
+
+    // Visit files at this level first (with SKILL.md pinned at index 0) so deep
+    // build/dist folders can never crowd SKILL.md or root config files out of the cap.
+    fileEntries.sort((a, b) => {
+      if (a.rel === 'SKILL.md') return -1;
+      if (b.rel === 'SKILL.md') return 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const f of fileEntries) {
+      if (files.length >= localSkillLimits.maxPackageFiles) {
+        omittedFiles++;
+        continue;
+      }
+      files.push({ path: f.rel, bytes: f.size, kind: skillFileKind(f.rel) });
+    }
+
+    // Visit primary skill subdirectories before generated/output folders.
+    dirEntries.sort((a, b) => {
+      const aSec = secondaryPackageDirs.has(a.name.toLowerCase()) ? 1 : 0;
+      const bSec = secondaryPackageDirs.has(b.name.toLowerCase()) ? 1 : 0;
+      if (aSec !== bSec) return aSec - bSec;
+      return a.name.localeCompare(b.name);
+    });
+    for (const d of dirEntries) {
+      walk(d.real, d.rel, depth + 1);
+    }
+  };
+
+  walk(skillDir, '', 0);
+  files.sort((a, b) => {
+    if (a.path === 'SKILL.md') return -1;
+    if (b.path === 'SKILL.md') return 1;
+    return a.path.localeCompare(b.path);
+  });
+  return { files, omittedFiles };
+}
+
+function readHeadBuffer(filePath: string, maxBytes: number): { buf: Buffer; bytes: number; truncated: boolean } | null {
+  let fd: number | null = null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
+    const toRead = Math.min(stat.size, maxBytes);
+    const buf = Buffer.allocUnsafe(toRead);
+    fd = fs.openSync(filePath, 'r');
+    let offset = 0;
+    while (offset < toRead) {
+      const n = fs.readSync(fd, buf, offset, toRead - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return { buf: buf.subarray(0, offset), bytes: stat.size, truncated: stat.size > offset };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+/** Cold, whitelist-only read of one indexed local Agent/project SKILL.md (or a sibling file in its skill folder). */
+export function readLocalAgentSkill(
+  projectRoot: string,
+  id: string,
+  roots: LocalSkillRoots & { file?: string } = {},
+): LocalSkillReadResult | null {
   const entry = indexLocalAgentSkills(projectRoot, roots);
   const hit = entry.indexed.find(item => item.summary.id === id);
   if (!hit) return null;
-  const real = safeRealpath(hit.filePath);
-  if (!real || !insideBoundary(hit.boundary, real)) return null;
-  const body = readHeadUtf8(real, localSkillLimits.maxReadBytes);
-  if (!body) return null;
+  const realSkillMd = safeRealpath(hit.filePath);
+  if (!realSkillMd || !insideBoundary(hit.boundary, realSkillMd)) return null;
+  const skillDir = safeRealpath(path.dirname(realSkillMd));
+  if (!skillDir || !insideBoundary(hit.boundary, skillDir)) return null;
+
+  const { files, omittedFiles } = listSkillPackageFiles(skillDir, hit.boundary);
+  const requestedRaw = (roots.file ?? 'SKILL.md').replace(/\\/g, '/').replace(/^\.\//, '').trim() || 'SKILL.md';
+  if (requestedRaw.includes('\0') || requestedRaw.startsWith('/') || requestedRaw.split('/').some(seg => seg === '..' || seg === '')) {
+    return null;
+  }
+  const targetReal = requestedRaw === 'SKILL.md' ? realSkillMd : safeRealpath(path.join(skillDir, requestedRaw));
+  if (!targetReal || !insideBoundary(skillDir, targetReal) || !insideBoundary(hit.boundary, targetReal)) return null;
+
+  const mime = imageMimeType(requestedRaw);
+  const isSvg = mime === 'image/svg+xml';
+  if (mime && !isSvg) {
+    const raw = readHeadBuffer(targetReal, localSkillLimits.maxPreviewImageBytes);
+    if (!raw) return null;
+    const dataUrl = !raw.truncated ? `data:${mime};base64,${raw.buf.toString('base64')}` : undefined;
+    return {
+      skill: structuredClone(hit.summary),
+      activeFile: requestedRaw,
+      content: '',
+      bytes: raw.bytes,
+      truncated: raw.truncated,
+      binary: true,
+      ...(dataUrl ? { dataUrl } : {}),
+      files,
+      omittedFiles,
+    };
+  }
+
+  const raw = readHeadBuffer(targetReal, localSkillLimits.maxReadBytes);
+  if (!raw) return null;
+  const probe = raw.buf.subarray(0, Math.min(4096, raw.buf.length));
+  const hasNullByte = probe.includes(0);
+  if (hasNullByte) {
+    return {
+      skill: structuredClone(hit.summary),
+      activeFile: requestedRaw,
+      content: '',
+      bytes: raw.bytes,
+      truncated: raw.truncated,
+      binary: true,
+      files,
+      omittedFiles,
+    };
+  }
+  const text = raw.buf.toString('utf8');
+  const svgDataUrl = isSvg && !raw.truncated && raw.bytes <= localSkillLimits.maxPreviewImageBytes
+    ? `data:image/svg+xml;base64,${raw.buf.toString('base64')}`
+    : undefined;
   return {
     skill: structuredClone(hit.summary),
-    content: body.text,
-    bytes: body.bytes,
-    truncated: body.truncated,
+    activeFile: requestedRaw,
+    content: text,
+    bytes: raw.bytes,
+    truncated: raw.truncated,
+    ...(svgDataUrl ? { dataUrl: svgDataUrl } : {}),
+    files,
+    omittedFiles,
   };
 }
 

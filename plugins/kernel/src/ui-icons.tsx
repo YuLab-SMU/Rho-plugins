@@ -1,5 +1,5 @@
 // The icons these views draw, in the same 24-pixel stroke style as the application's.
-export type IconName = 'back' | 'book' | 'braces' | 'chart' | 'chat' | 'check' | 'chevron' | 'code' | 'download' | 'file' | 'folder' | 'grid' | 'link' | 'list' | 'monitor' | 'offline' | 'pencil' | 'plus' | 'refresh' | 'run' | 'search' | 'server' | 'signal' | 'table' | 'updown';
+export type IconName = 'back' | 'book' | 'braces' | 'chart' | 'chat' | 'check' | 'chevron' | 'clock' | 'code' | 'download' | 'file' | 'folder' | 'grid' | 'link' | 'list' | 'monitor' | 'offline' | 'pencil' | 'plus' | 'refresh' | 'run' | 'search' | 'server' | 'signal' | 'stop' | 'table' | 'updown';
 export function Icon({ name, size = 20, stroke = 1.6 }: { name: IconName; size?: number; stroke?: number }) {
   const paths: Record<IconName, string> = {
     download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
@@ -10,6 +10,7 @@ export function Icon({ name, size = 20, stroke = 1.6 }: { name: IconName; size?:
     chat: 'M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-8l-5 4v-4a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3Z',
     check: 'M5.1 12.3 9.9 17.1 18.9 7.5',
     chevron: 'M9 5.25 15.75 12 9 18.75',
+    clock: 'M12 6.5v5.5l3.5 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
     code: 'M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5',
     file: 'M6 3h8l4 4v14H6z',
     folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
@@ -25,6 +26,7 @@ export function Icon({ name, size = 20, stroke = 1.6 }: { name: IconName; size?:
     search: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.25 15.25 20 20',
     server: 'M5 4h14a1.5 1.5 0 0 1 1.5 1.5v3A1.5 1.5 0 0 1 19 10H5a1.5 1.5 0 0 1-1.5-1.5v-3A1.5 1.5 0 0 1 5 4zM5 14h14a1.5 1.5 0 0 1 1.5 1.5v3A1.5 1.5 0 0 1 19 20H5a1.5 1.5 0 0 1-1.5-1.5v-3A1.5 1.5 0 0 1 5 14zM7.5 7h.01M7.5 17h.01',
     signal: 'M3 9.3a12.75 12.75 0 0 1 18 0M6.3 12.9a7.95 7.95 0 0 1 11.4 0M9.6 16.5a3.3 3.3 0 0 1 4.8 0M12 19.75h.01',
+    stop: 'M7 7h10v10H7z',
     table: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 10h18M9 10v10',
     updown: 'm8 9.5 4-4 4 4M8 14.5l4 4 4-4',
   };

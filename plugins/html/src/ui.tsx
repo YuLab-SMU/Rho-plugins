@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DocumentEditorView, useDocumentBuffer } from '@rho-workspace/plugin-documents/ui';
-import { cssReferences, dataUrl, htmlLimits, htmlVisualProbeScript, linkGuard, mediaType, onTheWeb, projectPath } from './page.js';
+import { buildPanelThemeCss, cssReferences, dataUrl, htmlLimits, htmlVisualProbeScript, isRhoPanelPath, linkGuard, mediaType, onTheWeb, panelThemeBridgeScript, panelThemeTokens, projectPath } from './page.js';
 
 export interface UiClient { call(method: string, input: any): Promise<any> }
 // Services the application offers any view. Without pageFrame the document shows as its
@@ -42,6 +42,7 @@ export interface HtmlViewProps {
 const styles = `
 .rho-html{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--color-surface,#fff)}
 .rho-html-frame{flex:1 1 auto;width:100%;min-height:0;border:0;background:#fff;color-scheme:light}
+.rho-html-frame.panel{background:var(--color-surface,#fff);color-scheme:inherit}
 .rho-html-note{margin:0;padding:5px 12px;border-bottom:1px solid var(--color-divider,#edf0ee);background:var(--color-well,#f3f5f5);color:var(--color-muted,#596560);font:12px/1.45 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif)}
 .rho-html-wait{padding:20px 28px;color:var(--color-muted,#596560);font:13.5px/1.5 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif)}
 .rho-html-modes{display:inline-flex;padding:2px;border:0;border-radius:7px;background:var(--color-well,#f3f5f5)}
@@ -60,11 +61,25 @@ function injectStyles() {
 const allowed = (ops: Operation[], method: string) => ops.some(o => o.method === method && o.state === 'available' && o.authorized);
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 
+export interface HostThemeSnapshot { scheme: 'light' | 'dark'; vars: Record<string, string> }
+function readHostTheme(): HostThemeSnapshot {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return { scheme: 'light', vars: {} };
+  const root = document.documentElement;
+  const computed = getComputedStyle(root);
+  const vars: Record<string, string> = {};
+  for (const name of panelThemeTokens) {
+    const value = computed.getPropertyValue(name).trim();
+    if (value) vars[name] = value;
+  }
+  const scheme: 'light' | 'dark' = root.dataset.theme === 'dark' || root.classList.contains('dark') || computed.colorScheme.includes('dark') ? 'dark' : 'light';
+  return { scheme, vars };
+}
+
 export interface Prepared { html: string; web: number; unread: string[]; probeToken: string }
 // The page with the project files it names put into it: stylesheets and scripts as their text,
 // images, media, icons and the fonts and images a stylesheet names as data. A file on the web
 // is left out and counted; one that cannot be read, or past the limits, is named.
-export async function preparePage(text: string, path: string, read?: ShellServices['fileBytes'], panel = false): Promise<Prepared> {
+export async function preparePage(text: string, path: string, read?: ShellServices['fileBytes'], panel = false, hostTheme?: HostThemeSnapshot): Promise<Prepared> {
   const doc = new DOMParser().parseFromString(text, 'text/html');
   let files = 0, total = 0, web = 0;
   const unread = new Set<string>(), known = new Map<string, Promise<Uint8Array | null>>();
@@ -155,8 +170,18 @@ export async function preparePage(text: string, path: string, read?: ShellServic
       else publish({items,filter});
     }};
   })();` : '';
-  guard.textContent = selectionBridge + linkGuard + scrollBridge + htmlVisualProbeScript(probeToken);
+  const themedPanel = panel || isRhoPanelPath(path);
+  const themeBridge = themedPanel ? panelThemeBridgeScript(probeToken) : '';
+  guard.textContent = selectionBridge + linkGuard + scrollBridge + themeBridge + htmlVisualProbeScript(probeToken);
   doc.head.prepend(guard);
+  if (themedPanel) {
+    const snapshot = hostTheme ?? readHostTheme();
+    doc.documentElement.dataset.rhoTheme = snapshot.scheme;
+    const themeStyle = doc.createElement('style');
+    themeStyle.id = 'rho-host-theme';
+    themeStyle.textContent = buildPanelThemeCss(snapshot.vars, snapshot.scheme);
+    doc.head.prepend(themeStyle);
+  }
   return { html: (doc.doctype ? '<!DOCTYPE html>\n' : '') + doc.documentElement.outerHTML, web, unread: [...unread], probeToken };
 }
 
@@ -175,17 +200,18 @@ export function HtmlView(props: HtmlViewProps) {
   const large = buffer ? bytes(buffer.content) > htmlLimits.maxRenderBytes : false;
   const framed = !!shell?.pageFrame;
   const showSource = mode === 'source' || large || !framed;
+  const isPanel = !!shell?.panelSelection || isRhoPanelPath(buffer?.path ?? '');
   // The page is made again as the text changes, a moment after the last change.
   const [page, setPage] = useState<{ key: number; prepared: Prepared } | null>(null), [problem, setProblem] = useState('');
   const made = useRef(0);
   useEffect(() => {
     if (!buffer || showSource) return;
     let live = true;
-    const timer = setTimeout(() => preparePage(buffer.content, buffer.path, shell?.fileBytes, !!shell?.panelSelection).then(
+    const timer = setTimeout(() => preparePage(buffer.content, buffer.path, shell?.fileBytes, !!shell?.panelSelection, isPanel ? readHostTheme() : undefined).then(
       prepared => { if (live) { setPage({ key: ++made.current, prepared }); setProblem(''); } },
       error => { if (live) setProblem(error instanceof Error ? error.message : 'The page could not be made.'); }), made.current ? 400 : 0);
     return () => { live = false; clearTimeout(timer); };
-  }, [buffer?.content, buffer?.path, showSource, shell]);
+  }, [buffer?.content, buffer?.path, showSource, shell, isPanel]);
   // The frame asks for the page once it is ready; a link it hands back opens a project file.
   const frame = useRef<HTMLIFrameElement>(null), [outside, setOutside] = useState(''), [frameReady, setFrameReady] = useState(false);
   useEffect(() => {
@@ -223,11 +249,22 @@ export function HtmlView(props: HtmlViewProps) {
         };
         return;
       }
-      if (page && event.data.token === page.prepared.probeToken && shell?.readingPosition) {
-        if (event.data.type === 'rho-html-offset') { shell.readingPosition(location.current, event.data.top); return; }
+      if (page && event.data.token === page.prepared.probeToken) {
+        if (event.data.type === 'rho-html-offset' && shell?.readingPosition) { shell.readingPosition(location.current, event.data.top); return; }
         if (event.data.type === 'rho-html-mounted') {
-          const top = shell.readingPosition(location.current);
-          if (top) frame.current.contentWindow?.postMessage({ type: 'rho-html-restore', token: page.prepared.probeToken, top }, '*');
+          if (shell?.readingPosition) {
+            const top = shell.readingPosition(location.current);
+            if (top) frame.current.contentWindow?.postMessage({ type: 'rho-html-restore', token: page.prepared.probeToken, top }, '*');
+          }
+          if (isPanel) {
+            const next = readHostTheme();
+            frame.current.contentWindow?.postMessage({
+              type: 'rho-html-theme',
+              token: page.prepared.probeToken,
+              scheme: next.scheme,
+              css: buildPanelThemeCss(next.vars, next.scheme),
+            }, '*');
+          }
           return;
         }
       }
@@ -243,14 +280,29 @@ export function HtmlView(props: HtmlViewProps) {
       }
     }
     window.addEventListener('message', message);
+    let themeObserver: MutationObserver | null = null;
+    if (isPanel && page && typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+      themeObserver = new MutationObserver(() => {
+        if (!loaded || !frame.current?.contentWindow) return;
+        const next = readHostTheme();
+        frame.current.contentWindow.postMessage({
+          type: 'rho-html-theme',
+          token: page.prepared.probeToken,
+          scheme: next.scheme,
+          css: buildPanelThemeCss(next.vars, next.scheme),
+        }, '*');
+      });
+      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
+    }
     return () => {
+      themeObserver?.disconnect();
       if (selection) { selection.close(); shell?.panelSelection?.({ items: [] }); }
       if (readyTimer !== null) window.clearTimeout(readyTimer);
       unregister?.();
       visualProbes.clear();
       window.removeEventListener('message', message);
     };
-  }, [page, buffer?.path, shell, showSource]);
+  }, [page, buffer?.path, shell, showSource, isPanel]);
 
   const editable = ['document.edit', 'document.undoOwn', 'document.revert', 'document.change.read'].every(m => allowed(ops, m));
   const modes = <div className="rho-html-modes" role="group" aria-label="Show as">
@@ -277,6 +329,6 @@ export function HtmlView(props: HtmlViewProps) {
     {failure ? <p className="rho-html-wait" role="alert">{failure} <button onClick={retry}>Try again</button></p>
       : problem ? <p className="rho-html-wait" role="alert">{problem}</p>
       : !page ? <p className="rho-html-wait" role="status">Making the page…</p>
-      : <iframe key={page.key} ref={frame} className="rho-html-frame" src={shell!.pageFrame} sandbox="allow-scripts" referrerPolicy="no-referrer" title={buffer?.path ?? 'HTML page'} />}
+      : <iframe key={page.key} ref={frame} className={'rho-html-frame' + (isPanel ? ' panel' : '')} src={shell!.pageFrame} sandbox="allow-scripts" referrerPolicy="no-referrer" title={buffer?.path ?? 'HTML page'} />}
   </div>;
 }
