@@ -4,7 +4,7 @@
 // onto the figure's SVG marks.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { TableGrid, useGridFrame } from './ui-grid.js';
+import { cellSpan, TableGrid, useGridFrame, useGridSizing } from './ui-grid.js';
 import type { ColDef, GridApi, IDatasource, RowSelectedEvent } from 'ag-grid-community';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
@@ -32,7 +32,6 @@ export interface FigureTableViewProps {
   headerTarget?: HTMLElement | null;
 }
 
-const Empty = () => <span className="rho-table-empty">empty</span>;
 const FilterIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7z" /></svg>;
 const ColumnsIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>;
 const PinIcon = () => <svg width={12} height={12} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h.5V3h-9v2H8a1 1 0 0 1 1 1z" /></svg>;
@@ -159,21 +158,12 @@ export function FigureTableView({
   }, [columns, keyColumn]);
   const activePinned = pinnedCols ?? defaultPinned;
 
-  const fitColumns = useCallback(() => requestAnimationFrame(() => {
-    if (!root.current?.offsetWidth || !api.current) return;
-    if (!isWide) {
-      api.current.autoSizeAllColumns();
-      const viewport = root.current.querySelector<HTMLElement>('.ag-grid-viewport, .ag-body-viewport');
-      const available = viewport?.clientWidth ?? root.current.clientWidth;
-      const cols = api.current.getAllDisplayedColumns?.() ?? [];
-      const totalWidth = cols.reduce((sum, col) => sum + col.getActualWidth(), 0);
-      if (totalWidth > 0 && totalWidth < available - 2) api.current.sizeColumnsToFit();
-    }
-    requestAnimationFrame(() => { measureScroll(); updateRange(); });
-  }), [isWide, measureScroll, updateRange]);
-
+  const { fitColumns, layoutColumns, userResized } = useGridSizing({
+    root, api, active, isWide, measureScroll, updateRange,
+  });
   const colSignature = useMemo(() => columns.map(c => c.name).join('\u0000'), [columns]);
-  useEffect(() => { if (active) fitColumns(); }, [active, density, colSignature, fitColumns]);
+  useEffect(fitColumns, [density, colSignature, isWide, fitColumns]);
+  useEffect(() => { if (active) layoutColumns(); }, [active, layoutColumns]);
 
   const syncGridSelection = useCallback(() => {
     const grid = api.current;
@@ -281,12 +271,12 @@ export function FigureTableView({
       ...(isWide ? { initialWidth: estimateColWidth(c, sample, density, isKey) } : {}),
       ...(c.type === 'number' ? {} : { maxWidth: 280 }),
       cellRenderer: (p: { value: unknown; data?: unknown }) => {
-        if (p.data === undefined) return <span className="rho-table-skel" aria-hidden="true" />;
-        if (p.value === null || p.value === undefined) return <Empty />;
-        if (typeof p.value === 'number') return <span className="rho-table-num" title={String(p.value)}>{formatCell(p.value)}</span>;
-        if (typeof p.value === 'boolean') return <span className="rho-table-bool">{String(p.value)}</span>;
-        const text = String(p.value ?? '');
-        return <span className="rho-table-text" title={text.length > 24 ? text : undefined}>{text}</span>;
+        if (p.data === undefined) return cellSpan('rho-table-skel');
+        if (p.value === null || p.value === undefined) return cellSpan('rho-table-empty', 'empty');
+        if (typeof p.value === 'number') return cellSpan('rho-table-num', formatCell(p.value), String(p.value));
+        if (typeof p.value === 'boolean') return cellSpan('rho-table-bool', String(p.value));
+        const text = String(p.value);
+        return cellSpan('rho-table-text', text, text.length > 24 ? text : undefined);
       },
     };
   }), [columns, keyColumn, hiddenCols, activePinned, flashCol, isWide, sample, density]);
@@ -301,6 +291,9 @@ export function FigureTableView({
     for (const m of data.__marks) {
       if (checked) next.add(m); else next.delete(m);
     }
+    // A row click can select the new row and deselect the old one before
+    // React commits either event. Apply both changes to the same selection.
+    selectedMarksRef.current = next;
     ownChange.current = true;
     onSelectMarks([...next]);
   }, [onSelectMarks]);
@@ -346,7 +339,8 @@ export function FigureTableView({
     api.current?.setColumnsVisible(all, true);
     api.current?.setColumnsPinned(all, null);
     if (defaultPinned.size) api.current?.setColumnsPinned([...defaultPinned], 'left');
-    requestAnimationFrame(() => { fitColumns(); });
+    userResized.current = false;
+    fitColumns();
   };
   const jumpToRow = (rowNum: number) => {
     const total = filteredRows.length;
@@ -549,9 +543,9 @@ export function FigureTableView({
         onModelUpdated={() => { syncGridSelection(); updateRange(); }}
         onViewportChanged={updateRange}
         onBodyScroll={e => { if (e.direction === 'horizontal') measureScroll(); else updateRange(); }}
-        onColumnResized={measureScroll}
+        onColumnResized={e => { if (e.source === 'uiColumnResized') userResized.current = true; measureScroll(); }}
         onRowSelected={onRowSelected}
-        onGridReady={e => { api.current = e.api; }}
+        gridRef={api}
       />
     </div>
   </div>;

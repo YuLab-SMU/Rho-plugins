@@ -30,8 +30,7 @@
   "peerDependencies": {
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "ag-grid-community": "36.2.0",
-    "ag-grid-react": "36.2.0"
+    "ag-grid-community": "36.2.0"
   },
   "peerDependenciesMeta": {
     "react": {
@@ -41,9 +40,6 @@
       "optional": true
     },
     "ag-grid-community": {
-      "optional": true
-    },
-    "ag-grid-react": {
       "optional": true
     }
   }

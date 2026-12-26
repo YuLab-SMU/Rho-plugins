@@ -2,8 +2,8 @@
 // the exact bound table version; the shell supplies the scoped client.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { TableGrid, useGridFrame } from './ui-grid.js';
-import { CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, ModuleRegistry, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule, type ColDef, type GridApi, type IDatasource, type RowClickedEvent, type RowSelectedEvent } from 'ag-grid-community';
+import { cellSpan, TableGrid, useGridFrame, useGridSizing } from './ui-grid.js';
+import { CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, ModuleRegistry, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule, type ColDef, type GridApi, type IDatasource, type IHeaderParams, type RowClickedEvent, type RowSelectedEvent } from 'ag-grid-community';
 import { observeTableDom, canonicalDom, type TableRenderObservation } from './dom-observation.js';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
@@ -96,15 +96,16 @@ export interface TableViewProps {
   onClearPreview?: (previewId: string) => void;
 }
 
-const Empty = () => <span className="rho-table-empty">empty</span>;
 const FilterIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7z" /></svg>;
 const ColumnsIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>;
 const PinIcon = () => <svg width={12} height={12} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h.5V3h-9v2H8a1 1 0 0 1 1 1z" /></svg>;
 const DensityIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg>;
+const noteOutline = 'M5 4h14a1 1 0 0 1 1 1v10l-5 5H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM15 15h5M15 15v5';
+const notePlus = 'M11 8.5v5M8.5 11h5';
 const StickyMiniIcon = ({ plus = false }: { plus?: boolean }) => (
   <svg width={12} height={12} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round">
-    <path d="M5 4h14a1 1 0 0 1 1 1v10l-5 5H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM15 15h5M15 15v5" />
-    {plus && <path d="M11 8.5v5M8.5 11h5" />}
+    <path d={noteOutline} />
+    {plus && <path d={notePlus} />}
   </svg>
 );
 const selectionColumnDef = {
@@ -112,6 +113,7 @@ const selectionColumnDef = {
   suppressMovable: true, suppressAutoSize: true, suppressSizeToFit: true,
   headerClass: 'rho-th rho-th-check', cellClass: 'rho-col-check',
 } as const;
+const filterErrorOverlay = '<span class="rho-table-empty">Filter could not be applied. Edit or remove the filter above.</span>';
 const wideThreshold = 24;
 const autoPinThreshold = 10;
 
@@ -181,14 +183,30 @@ function rowMatchesDisposition(
   return false;
 }
 
-interface TableHeaderCellParams {
-  column: {
-    getSort: () => 'asc' | 'desc' | null | undefined;
-    addEventListener: (event: string, listener: () => void) => void;
-    removeEventListener: (event: string, listener: () => void) => void;
-  };
-  enableSorting?: boolean;
-  progressSort: (multiSort?: boolean) => void;
+function noteButton(className: string, label: string, title: string, add: boolean, onClick: (rect: DOMRect) => void) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.stickyPin = 'true';
+  button.className = className;
+  button.title = title;
+  button.setAttribute('aria-label', label);
+  const ns = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(ns, 'svg');
+  for (const [key, value] of Object.entries({
+    width: '12', height: '12', viewBox: '0 0 24 24', 'aria-hidden': 'true', fill: 'none',
+    stroke: 'currentColor', 'stroke-width': '1.85', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+  })) icon.setAttribute(key, value);
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', add ? noteOutline + notePlus : noteOutline);
+  icon.append(path);
+  button.append(icon);
+  button.onmousedown = e => e.stopPropagation();
+  button.onpointerdown = e => e.stopPropagation();
+  button.onclick = e => { e.stopPropagation(); onClick(button.getBoundingClientRect()); };
+  return button;
+}
+
+interface TableHeaderCellParams extends IHeaderParams {
   colName: string;
   overlay?: TableColumnOverlay;
   attachedPlans?: readonly TablePlannedColumn[];
@@ -198,94 +216,65 @@ interface TableHeaderCellParams {
   onTogglePlan?: (plan: TablePlannedColumn, rect: DOMRect) => void;
 }
 
-function TableHeaderCell(params: TableHeaderCellParams) {
-  const {
-    column, enableSorting, progressSort, colName, overlay, attachedPlans = [],
-    canAddNote, onOpenColumnNote, onAddColumnNote, onTogglePlan,
-  } = params;
-  const [sort, setSort] = useState<'asc' | 'desc' | null>(() => column.getSort?.() ?? null);
+class TableHeaderCell {
+  private readonly gui = document.createElement('div');
+  private removeSortListener?: () => void;
+  getGui() { return this.gui; }
 
-  useEffect(() => {
-    const sync = () => setSort(column.getSort?.() ?? null);
+  init(params: TableHeaderCellParams) {
+    const { column, enableSorting, progressSort, colName, overlay, attachedPlans = [],
+      canAddNote, onOpenColumnNote, onAddColumnNote, onTogglePlan } = params;
+    const row = this.gui;
+    row.className = 'rho-th-inner';
+    row.onclick = e => {
+      if (enableSorting && !(e.target as HTMLElement).closest('button')) progressSort(e.shiftKey);
+    };
+    const name = cellSpan('ag-header-cell-text', colName);
+    row.append(name);
+    const arrow = cellSpan('rho-th-sort');
+    arrow.setAttribute('aria-hidden', 'true');
+    const sync = () => {
+      const sort = column.getSort();
+      if (!sort) { arrow.remove(); return; }
+      arrow.textContent = sort === 'asc' ? '↑' : '↓';
+      name.after(arrow);
+    };
     sync();
     column.addEventListener('sortChanged', sync);
-    return () => column.removeEventListener('sortChanged', sync);
-  }, [column]);
+    this.removeSortListener = () => column.removeEventListener('sortChanged', sync);
+    if (overlay?.locusLabel) {
+      row.append(cellSpan('rho-th-locus-chip', '✦ ' + (overlay.shortLocus || overlay.locusLabel),
+        (overlay.agentName ? overlay.agentName + ' · ' : '') + overlay.locusLabel));
+    }
+    if (overlay?.noteCount) {
+      const label = 'Open sticky note on column ' + colName;
+      const button = noteButton('rho-th-sticky-pin' + (overlay.hasAgentNote ? ' agent' : ' human'), label,
+        overlay.notePreview || 'Open sticky note on ' + colName, false, rect => onOpenColumnNote?.(colName, rect));
+      if (overlay.noteCount > 1) button.append(cellSpan('', String(overlay.noteCount)));
+      row.append(button);
+    } else if (canAddNote) {
+      const label = 'Stick a note on column ' + colName;
+      row.append(noteButton('rho-th-sticky-add', label, label, true, rect => onAddColumnNote?.(colName, rect)));
+    }
+    for (const plan of attachedPlans) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'rho-th-plan-chip';
+      button.title = (plan.agentName ? plan.agentName + ' planned column: ' : 'Planned column: ') + plan.headerLabel;
+      button.onclick = e => { e.stopPropagation(); onTogglePlan?.(plan, button.getBoundingClientRect()); };
+      button.append(cellSpan('', '+ ' + plan.columnName));
+      row.append(button);
+    }
+  }
 
-  return (
-    <div
-      className="rho-th-inner"
-      onClick={e => {
-        if (!enableSorting) return;
-        if ((e.target as HTMLElement).closest('button')) return;
-        progressSort(e.shiftKey);
-      }}
-    >
-      <span className="ag-header-cell-text">{colName}</span>
-      {sort && <span className="rho-th-sort" aria-hidden="true">{sort === 'asc' ? '↑' : '↓'}</span>}
-      {overlay?.locusLabel && (
-        <span
-          className="rho-th-locus-chip"
-          title={`${overlay.agentName ? overlay.agentName + ' · ' : ''}${overlay.locusLabel}`}
-        >
-          ✦ {overlay.shortLocus || overlay.locusLabel}
-        </span>
-      )}
-      {(overlay?.noteCount ?? 0) > 0 ? (
-        <button
-          type="button"
-          data-sticky-pin="true"
-          className={'rho-th-sticky-pin' + (overlay?.hasAgentNote ? ' agent' : ' human')}
-          title={overlay?.notePreview || `Open sticky note on ${colName}`}
-          aria-label={`Open sticky note on column ${colName}`}
-          onMouseDown={e => e.stopPropagation()}
-          onPointerDown={e => e.stopPropagation()}
-          onClick={e => {
-            e.stopPropagation();
-            onOpenColumnNote?.(colName, e.currentTarget.getBoundingClientRect());
-          }}
-        >
-          <StickyMiniIcon />
-          {(overlay?.noteCount ?? 0) > 1 && <span>{overlay?.noteCount}</span>}
-        </button>
-      ) : canAddNote ? (
-        <button
-          type="button"
-          data-sticky-pin="true"
-          className="rho-th-sticky-add"
-          title={`Stick a note on column ${colName}`}
-          aria-label={`Stick a note on column ${colName}`}
-          onMouseDown={e => e.stopPropagation()}
-          onPointerDown={e => e.stopPropagation()}
-          onClick={e => {
-            e.stopPropagation();
-            onAddColumnNote?.(colName, e.currentTarget.getBoundingClientRect());
-          }}
-        >
-          <StickyMiniIcon plus />
-        </button>
-      ) : null}
-      {attachedPlans.map(plan => (
-        <button
-          key={plan.previewId}
-          type="button"
-          className="rho-th-plan-chip"
-          title={`${plan.agentName ? plan.agentName + ' planned column: ' : 'Planned column: '}${plan.headerLabel}`}
-          onClick={e => {
-            e.stopPropagation();
-            onTogglePlan?.(plan, e.currentTarget.getBoundingClientRect());
-          }}
-        >
-          <span>+ {plan.columnName}</span>
-        </button>
-      ))}
-    </div>
-  );
+  refresh() { return false; }
+  destroy() { this.removeSortListener?.(); }
 }
 
 // A temporary filter belongs to this client and this exact table view. Never put a
 // person's filter values in browser storage or silently apply them to a new snapshot.
 const clientFilters = new WeakMap<UiClient, Map<string, Filter>>();
+
 function BoundTable({
   view, projectId, client, selectable = true, active, renderObservation, requestFeedback,
   selectionScope, sharedSelection, linkedFigure, headerTarget,
@@ -414,7 +403,9 @@ function BoundTable({
           setFailure(error?.error?.message ?? error?.message ?? 'Rows could not be read.');
           if (filterRef.current) {
             setFilterFailed(true);
-            // Clear infinite skeleton rows instead of leaving the grid stuck in perpetual loading placeholders.
+            // The grid reads the template synchronously when its last row clears,
+            // before React commits the error. A failed read has no known row count.
+            api.current?.setGridOption('overlayNoRowsTemplate', filterErrorOverlay);
             params.successCallback([], 0);
           } else {
             params.failCallback();
@@ -493,69 +484,11 @@ function BoundTable({
     return new Set<string>();
   }, [meta?.columns.length, meta?.entityKey, meta?.columns[0]?.name, plannedColumns.length]);
   const activePinned = pinnedCols ?? defaultPinned;
-  const userResized = useRef(false);
-  const lastFitWidth = useRef(0);
-  const fitColumns = useCallback(() => requestAnimationFrame(() => {
-    if (!root.current?.offsetWidth || !api.current) return;
-    lastFitWidth.current = root.current.offsetWidth;
-    if (!isWide) {
-      api.current.autoSizeAllColumns();
-      const viewport = root.current.querySelector<HTMLElement>('.ag-grid-viewport, .ag-body-viewport');
-      const available = viewport?.clientWidth ?? root.current.clientWidth;
-      const cols = api.current.getAllDisplayedColumns?.() ?? [];
-      if (available > 160 && cols.length) {
-        const cap = Math.max(116, Math.min(rawPrecision ? 240 : 176, Math.floor(available * 0.45)));
-        const adjusted: Array<{ key: string; newWidth: number }> = [];
-        let cursor = 0;
-        for (const col of cols) {
-          const id = col.getColId();
-          const def = col.getColDef();
-          let w = col.getActualWidth();
-          if (id !== '__rho_gutter' && id !== 'ag-Grid-SelectionColumn' && w > cap) {
-            w = cap;
-            adjusted.push({ key: id, newWidth: w });
-          }
-          // Prevent a right-aligned numeric column from straddling the right edge of a narrow pane,
-          // which would push short decimals past the clip boundary and make valid numbers look blank.
-          if (def.type === 'rightAligned' && cursor < available - 76 && cursor + w > available) {
-            const safeW = Math.max(76, available - cursor - 2);
-            if (safeW < w) {
-              w = safeW;
-              const prev = adjusted.find(a => a.key === id);
-              if (prev) prev.newWidth = w;
-              else adjusted.push({ key: id, newWidth: w });
-            }
-          }
-          cursor += w;
-        }
-        if (adjusted.length && typeof api.current.setColumnWidths === 'function') {
-          api.current.setColumnWidths(adjusted);
-        }
-      }
-      const totalWidth = cols.reduce((sum, col) => sum + col.getActualWidth(), 0);
-      if (totalWidth > 0 && totalWidth < available - 2) api.current.sizeColumnsToFit();
-    }
-    requestAnimationFrame(() => { measureScroll(); updateRange(); });
-  }), [isWide, rawPrecision, measureScroll, updateRange]);
-  useEffect(() => { if (active) fitColumns(); }, [active, density, rawPrecision, fitColumns]);
-  // Re-fit auto-sized columns when a Studio split or panel dynamically resizes this pane.
-  useEffect(() => {
-    const el = root.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ro = new ResizeObserver(() => {
-      if (!active || !el.offsetWidth) return;
-      const w = el.offsetWidth;
-      if (Math.abs(w - lastFitWidth.current) <= 12) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (!userResized.current && !isWide) fitColumns();
-        else { lastFitWidth.current = el.offsetWidth; measureScroll(); }
-      }, 45);
-    });
-    ro.observe(el);
-    return () => { clearTimeout(timer); ro.disconnect(); };
-  }, [active, isWide, fitColumns, measureScroll]);
+  const { fitColumns, layoutColumns, userResized } = useGridSizing({
+    root, api, active, isWide, measureScroll, updateRange, maxWidth: rawPrecision ? 240 : 176,
+  });
+  useEffect(fitColumns, [density, rawPrecision, isWide, fitColumns]);
+  useEffect(() => { if (active) layoutColumns(); }, [active, layoutColumns]);
   const [popAnchor, setPopAnchor] = useState<{ kind: 'filter' | 'cols' | 'jump'; top: number; left: number; width: number } | null>(null);
   const computePopPos = useCallback((el: HTMLElement | null, width: number, align: 'left' | 'right') => {
     if (!el || typeof window === 'undefined') return null;
@@ -721,10 +654,11 @@ function BoundTable({
     const all = meta.columns.map(c => c.name);
     setHiddenCols(new Set());
     setPinnedCols(null);
+    userResized.current = false;
     api.current?.setColumnsVisible(all, true);
     api.current?.setColumnsPinned(all, null);
     if (defaultPinned.size) api.current?.setColumnsPinned([...defaultPinned], 'left');
-    requestAnimationFrame(() => { fitColumns(); });
+    fitColumns();
   };
   const jumpToRow = (rowNum: number) => {
     const total = meta?.filtered ?? 0;
@@ -791,47 +725,15 @@ function BoundTable({
         if (matches.length > 0) {
           const lead = matches[0]!;
           const isOpen = !!activeNoteIdsRef.current?.has(lead.annotationId);
-          return (
-            <button
-              type="button"
-              data-sticky-pin="true"
-              className={'rho-row-sticky-pin' + (lead.isAgent ? ' agent' : ' human') + (isOpen ? ' active' : '')}
-              title={lead.preview || lead.label}
-              aria-label={`Open sticky note on ${lead.label}`}
-              onMouseDown={e => e.stopPropagation()}
-              onPointerDown={e => e.stopPropagation()}
-              onClick={e => {
-                e.stopPropagation();
-                onOpenRowNote?.(lead.annotationId, e.currentTarget.getBoundingClientRect());
-              }}
-            >
-              <StickyMiniIcon />
-            </button>
-          );
+          return noteButton('rho-row-sticky-pin' + (lead.isAgent ? ' agent' : ' human') + (isOpen ? ' active' : ''),
+            'Open sticky note on ' + lead.label, lead.preview || lead.label, false, rect => onOpenRowNote?.(lead.annotationId, rect));
         }
         if (!onAddRowNote) return null;
-        return (
-          <button
-            type="button"
-            data-sticky-pin="true"
-            className="rho-row-sticky-add"
-            title="Stick a note on this row"
-            aria-label="Stick a note on this row"
-            onMouseDown={e => e.stopPropagation()}
-            onPointerDown={e => e.stopPropagation()}
-            onClick={e => {
-              e.stopPropagation();
-              const rect = e.currentTarget.getBoundingClientRect();
-              if (ek && ent) {
-                onAddRowNote({ entities: [ent], rowSnapshots: [{ index: Math.max(0, rowIdx), values: p.data! }] }, rect);
-              } else {
-                onAddRowNote({ rowSnapshots: [{ index: Math.max(0, rowIdx), values: p.data! }] }, rect);
-              }
-            }}
-          >
-            <StickyMiniIcon plus />
-          </button>
-        );
+        const label = 'Stick a note on this row';
+        return noteButton('rho-row-sticky-add', label, label, true, rect => {
+          const rowSnapshots = [{ index: Math.max(0, rowIdx), values: p.data! }];
+          onAddRowNote(ek && ent ? { entities: [ent], rowSnapshots } : { rowSnapshots }, rect);
+        });
       },
     }] : [];
 
@@ -864,19 +766,21 @@ function BoundTable({
         ...(isWide ? { initialWidth: estimateColWidth(c, sampleRows.current, density, isKey) } : {}),
         ...(numericLike ? { minWidth: 72, maxWidth: rawPrecision ? 240 : 176 } : { maxWidth: 280 }),
         cellRenderer: (p: { value: unknown; data?: Record<string, unknown> }) => {
-          if (p.data === undefined) return <span className="rho-table-skel" aria-hidden="true" />;
+          if (p.data === undefined) return cellSpan('rho-table-skel');
           const matchedDisp = dispForCol.find(d => rowMatchesDisposition(p.data!, d, meta?.entityKey));
+          const text = String(p.value ?? '');
           const inner = p.value === null || p.value === ''
-            ? <Empty />
-            : typeof p.value === 'number'
-              ? <span className="rho-table-num" title={String(p.value)}>{formatNumericCell(p.value, rawPrecision)}</span>
-              : typeof p.value === 'boolean'
-                ? <span className="rho-table-bool">{String(p.value)}</span>
-                : numericLike
-                  ? <span className="rho-table-num" title={String(p.value ?? '')}>{formatNumericCell(p.value, rawPrecision)}</span>
-                  : <span className="rho-table-text" title={String(p.value ?? '').length > 24 ? String(p.value ?? '') : undefined}>{String(p.value ?? '')}</span>;
+            ? cellSpan('rho-table-empty', 'empty')
+            : typeof p.value === 'boolean'
+              ? cellSpan('rho-table-bool', text)
+              : typeof p.value === 'number' || numericLike
+                ? cellSpan('rho-table-num', formatNumericCell(p.value, rawPrecision), text)
+                : cellSpan('rho-table-text', text, text.length > 24 ? text : undefined);
           if (!matchedDisp) return inner;
-          return <>{inner}<span className="rho-disp-tag" title={matchedDisp.summary ?? `${matchedDisp.agentName ?? 'Agent'} preview`}>{matchedDisp.badgeLabel}</span></>;
+          const group = document.createElement('span');
+          group.style.display = 'contents';
+          group.append(inner, cellSpan('rho-disp-tag', matchedDisp.badgeLabel, matchedDisp.summary ?? `${matchedDisp.agentName ?? 'Agent'} preview`));
+          return group;
         },
       };
     });
@@ -1241,7 +1145,7 @@ function BoundTable({
     {observationFailure && <div role="status" className="rho-table-status">{observationFailure}</div>}
     <div className={'rho-table-stage' + (more ? ' has-more' : '') + (scrolledLeft && activePinned.size > 0 ? ' has-left-scroll' : '')} onContextMenu={handleStageContextMenu}>
       {meta && <TableGrid theme={themes[density]} rowModelType="infinite" datasource={datasource} cacheBlockSize={pageRows} maxBlocksInCache={8} blockLoadDebounceMillis={60} suppressMultiSort maxConcurrentDatasourceRequests={1} columnDefs={columnDefs}
-        overlayNoRowsTemplate={filterFailed ? '<span class="rho-table-empty">Filter could not be applied. Edit or remove the filter above.</span>' : filter ? '<span class="rho-table-empty">No matching rows.</span>' : '<span class="rho-table-empty">No rows.</span>'}
+        overlayNoRowsTemplate={filterFailed ? filterErrorOverlay : filter ? '<span class="rho-table-empty">No matching rows.</span>' : '<span class="rho-table-empty">No rows.</span>'}
         // Columns take their contents' width, headers included, so a number is never cut to
         // an ellipsis that hides its exponent; wide tables virtualize horizontally and pre-size from a sample.
         defaultColDef={defaultColDef} suppressColumnVirtualisation={!isWide}
@@ -1274,7 +1178,7 @@ function BoundTable({
         onColumnResized={e => { if (e.source === 'uiColumnResized') userResized.current = true; measureScroll(); schedule.current(); }}
         onRowClicked={onRowClicked}
         onRowSelected={onSelection}
-        onGridReady={e => { api.current = e.api; }} />}
+        gridRef={api} />}
       {onAddRowNote && pickedCount > 0 && (
         <div className="rho-table-sel-float" role="toolbar" aria-label="Selected rows actions">
           <span>{pickedCount} {pickedCount === 1 ? 'row' : 'rows'} selected</span>
