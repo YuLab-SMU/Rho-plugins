@@ -679,3 +679,53 @@ test('simultaneous Console retries on first load start a single command', async 
   await ended(runner, a.commandId);
   assert.equal(await fs.readFile(path.join(root, 'hits.txt'), 'utf8'), 'x');
 });
+
+test('a remote terminal runs its launcher on a real PTY, keeps remote provenance, and avoids local shell-mark injection', { skip: posixOnly }, async t => {
+  const root = await project();
+  const mockBin = path.join(root, 'mock-hoploom');
+  await fs.writeFile(mockBin, `#!/bin/sh
+echo "mock-hoploom:$1:$2:tty=$(test -t 0 && echo yes || echo no)"
+stty size
+while IFS= read -r line; do
+  if [ "$line" = "bye" ]; then
+    echo "closing:$2"
+    exit 0
+  fi
+  echo "remote-echo:$line"
+done
+`, { mode: 0o755 });
+  const host = new TerminalHost(root, { shell: '/bin/sh' });
+  t.after(async () => { await host.shutdown(); await fs.rm(root, { recursive: true, force: true }); });
+  const { terminal } = await host.open({
+    cols: 92,
+    rows: 28,
+    by: 'browser:local',
+    remote: {
+      via: 'hoploom',
+      host: '115-volcano',
+      label: '115-volcano',
+      placeId: 'volcano',
+      folder: '/root',
+      program: mockBin,
+      args: ['connect', '115-volcano'],
+    },
+  });
+  assert.deepEqual(terminal.remote, {
+    via: 'hoploom',
+    host: '115-volcano',
+    label: '115-volcano',
+    placeId: 'volcano',
+    folder: '/root',
+  });
+  assert.equal(terminal.cwd, '/root');
+  assert.equal(terminal.recording, false);
+  const seen = { at: 0, text: '' };
+  await until(host, terminal.terminalId, /mock-hoploom:connect:115-volcano:tty=yes\r\n28 92\r\n/, seen);
+  host.write(terminal.terminalId, 'uname -a\n');
+  await until(host, terminal.terminalId, /remote-echo:uname -a\r\n/, seen);
+  host.write(terminal.terminalId, 'bye\n');
+  const last = await until(host, terminal.terminalId, /never printed/, seen);
+  assert.equal(last.terminal.exit.code, 0);
+  assert.equal(last.terminal.remote.host, '115-volcano');
+  assert.equal(last.terminal.recording, false);
+});

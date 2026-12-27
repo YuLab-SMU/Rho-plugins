@@ -34,6 +34,19 @@ export const terminalLimits = { maxTerminals: 8, scrollbackBytes: 1024 * 1024, m
   screenScrollback: 2000, screenLines: 60, maxScreenLines: 500, quietMs: 400, ...commandLimits };
 export type TerminalLimits = typeof terminalLimits;
 
+export interface TerminalRemoteInfo {
+  via: 'hoploom' | 'serverctl' | 'ssh';
+  host: string;
+  label: string;
+  placeId?: string;
+  folder?: string;
+}
+
+export interface TerminalRemoteLaunch extends TerminalRemoteInfo {
+  program: string;
+  args: string[];
+}
+
 export interface TerminalRecord {
   terminalId: string; by: string; shell: string; cwd: string; cols: number; rows: number;
   startedAt: string; endedAt: string | null; exit: { code: number | null; signal: string | null } | null;
@@ -43,6 +56,8 @@ export interface TerminalRecord {
   typedBy?: { by: string; at: string } | null;
   // Whether its shell marks its commands, so Rho records them; known once its first prompt shows.
   recording?: boolean;
+  // Remote host provenance when this PTY runs an interactive remote connection (Hoploom or SSH).
+  remote?: TerminalRemoteInfo | null;
   // On Windows, the console host draws the screen (ConPTY): a page's terminal emulator is told so
   // (xterm's windowsPty), since that host repaints the screen itself when the size changes.
   windowsPty?: { backend: 'conpty'; buildNumber: number } | null;
@@ -247,7 +262,7 @@ export class TerminalHost {
 
   list() { return { terminals: [...this.live.values()].map(l => ({ ...l.record })) }; }
 
-  async open(input: { cols: number; rows: number; cwd?: string; by: string }) {
+  async open(input: { cols: number; rows: number; cwd?: string; by: string; remote?: TerminalRemoteLaunch }) {
     requireThat(whole(input.cols, 2, this.limits.maxCols) && whole(input.rows, 1, this.limits.maxRows), 'invalid', `Size the terminal between 2 × 1 and ${this.limits.maxCols} × ${this.limits.maxRows}.`);
     // An ended terminal makes room; a live one is never closed for another.
     while (this.live.size >= this.limits.maxTerminals) {
@@ -257,17 +272,27 @@ export class TerminalHost {
     }
     const cwd = input.cwd ?? '', folder = cwd ? await confined(this.root, cwd) : await fs.realpath(this.root);
     requireThat((await fs.stat(folder)).isDirectory(), 'invalid', 'Open a terminal in a folder of this project.');
-    const shell = this.shell(), name = windows ? path.basename(shell).toLowerCase().replace(/\.exe$/, '') : path.basename(shell);
-    const login = ['zsh', 'bash', 'fish', 'sh', 'ksh', 'dash', 'ash', 'mksh'].includes(name);
+    const remoteLaunch = input.remote;
+    const remote: TerminalRemoteInfo | null = remoteLaunch ? {
+      via: remoteLaunch.via,
+      host: remoteLaunch.host,
+      label: remoteLaunch.label,
+      ...(remoteLaunch.placeId ? { placeId: remoteLaunch.placeId } : {}),
+      ...(remoteLaunch.folder ? { folder: remoteLaunch.folder } : {}),
+    } : null;
+    const shell = remoteLaunch ? remoteLaunch.program : this.shell();
+    const name = windows ? path.basename(shell).toLowerCase().replace(/\.exe$/, '') : path.basename(shell);
+    const login = !remoteLaunch && ['zsh', 'bash', 'fish', 'sh', 'ksh', 'dash', 'ash', 'mksh'].includes(name);
     const windowsPty = windows ? { backend: 'conpty' as const, buildNumber: Number(os.release().split('.')[2]) || 0 } : null;
-    const record: TerminalRecord = { terminalId: 't-' + randomBytes(8).toString('hex'), by: input.by, shell, cwd, cols: input.cols, rows: input.rows, startedAt: now(), endedAt: null, exit: null, bytes: 0, kept: 0, problem: null, recording: false, windowsPty };
-    // A shell that marks its commands starts with Rho's startup files around the person's own.
+    const record: TerminalRecord = { terminalId: 't-' + randomBytes(8).toString('hex'), by: input.by, shell, cwd: remote?.folder ?? cwd, cols: input.cols, rows: input.rows, startedAt: now(), endedAt: null, exit: null, bytes: 0, kept: 0, problem: null, recording: false, remote, windowsPty };
+    // A local shell that marks its commands starts with Rho's startup files around the person's own.
+    // Remote PTYs run hoploom/ssh directly without local rc injection.
     await this.log.load();
-    const kind = markedShell(shell), nonce = randomBytes(12).toString('hex'), base: NodeJS.ProcessEnv = { ...process.env, ...this.options.env };
+    const kind = remoteLaunch ? null : markedShell(shell), nonce = randomBytes(12).toString('hex'), base: NodeJS.ProcessEnv = { ...process.env, ...this.options.env };
     for (const [key, value] of Object.entries(base)) if (value === undefined) delete base[key];
     const marks = kind ? await shellMarks(kind, await this.folder(), nonce, base, this.root, shell).catch(() => null) : null;
     const env: NodeJS.ProcessEnv = { ...base, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'Rho', ...marks?.env };
-    const args = marks ? marks.args : login ? ['-l'] : [];
+    const args = remoteLaunch ? [...remoteLaunch.args] : marks ? marks.args : login ? ['-l'] : [];
     let child: ChildProcess, said: Said | undefined, started: Promise<void> | undefined, heard: Promise<void> | undefined, closeFile: string | undefined;
     try {
       if (windows) ({ child, said, started, heard, closeFile } = await this.windowsPty(shell, args, input, folder, env));
@@ -305,7 +330,9 @@ export class TerminalHost {
       // A command running when its shell ended: `exit` ends with the shell; any other was not seen to end.
       const last = live.tracking.running?.command;
       if (last) void this.log.end(live.tracking, /^\s*(exit|logout)\b/.test(last.command) ? code : null, 'Its terminal ended while it ran.', live.screen);
-      record.problem = problem ?? (code === 127 && !record.bytes ? (live.errors.trim() || 'The shell could not be started.') : code !== null && code > 1 && !record.bytes && live.errors.trim() ? live.errors.trim().split('\n').at(-1)! : null);
+      record.problem = problem ?? (code === 127 && !record.bytes
+        ? (live.errors.trim() || (record.remote ? `Could not start ${record.remote.via === 'ssh' ? 'ssh' : 'hoploom'} to connect to ${record.remote.label}.` : 'The shell could not be started.'))
+        : code !== null && code > 1 && !record.bytes && live.errors.trim() ? live.errors.trim().split('\n').at(-1)! : null);
       wake(); this.changed();
     };
     child.on('error', error => ended(null, null, !/ENOENT/.test(error.message) ? error.message : windows ? 'A terminal on Windows needs its console host, conhost.exe, and it was not found.' : 'A terminal needs python3 on this machine to open a pseudo-terminal, and it was not found.'));

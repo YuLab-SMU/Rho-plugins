@@ -25,10 +25,17 @@ export const operationContracts = {
     outputSchema: obj({ command: recordSchema }),
     requires: [] as string[], effect: 'native' as const,
   },
-  // A shell on a pseudo-terminal, in the project folder, which the person and an Agent may both
-  // use. Reading its raw output and sizing it are the page's that draws it.
+  // A shell on a pseudo-terminal, in the project folder or on a remote host, which the person and
+  // an Agent may both use. Reading its raw output and sizing it are the page's that draws it.
   'console.terminal.open': {
-    inputSchema: obj({ ...terminalSize, cwd: { type: 'string', maxLength: 1024 } }, ['cols', 'rows']),
+    inputSchema: obj({
+      ...terminalSize,
+      cwd: { type: 'string', maxLength: 1024 },
+      placeId: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
+      host: { type: 'string', minLength: 1, maxLength: 200 },
+      via: { enum: ['hoploom', 'serverctl', 'ssh'] },
+      label: { type: 'string', minLength: 1, maxLength: 80 },
+    }, ['cols', 'rows']),
     outputSchema: obj({ terminal: terminalSchema }),
     requires: [] as string[], effect: 'native' as const,
   },

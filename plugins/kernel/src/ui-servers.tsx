@@ -314,9 +314,14 @@ export function PlaceChip({ client, projectId, language, session, places, onChan
   </span>;
 }
 
+export type TerminalLaunchTarget =
+  | { kind: 'local' }
+  | { kind: 'place'; placeId: string; label: string; host: string; via: 'hoploom' | 'serverctl' | 'ssh'; folder?: string }
+  | { kind: 'host'; host: string; label?: string; via: 'hoploom' | 'serverctl' | 'ssh' };
+
 // The page that shows it may give it the application's Markdown for a skill's text.
 export function ServersPane({ shell, ...props }: Parameters<typeof ServersBody>[0] & { shell?: KernelShell }) { return withShell(shell, <ServersBody {...props} />); }
-function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (placeId: string) => void; client: UiClient; snapshot: UiSnapshot; onPath?: (path: string) => void }) {
+function ServersBody({ client, snapshot, onPath, onBrowse, onOpenTerminal }: { onBrowse?: (placeId: string) => void; onOpenTerminal?: (target: TerminalLaunchTarget) => void; client: UiClient; snapshot: UiSnapshot; onPath?: (path: string) => void }) {
   const projectId = snapshot.project.id;
   const { places, problem, setPlaces } = usePlaces(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
   const { read } = useKernel(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
@@ -567,6 +572,11 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
             </span>
           )}
           <div className="sv-head-actions">
+            {onOpenTerminal && (
+              <button type="button" className="sv-action-btn" title={uiText("Open local terminal")} onClick={() => onOpenTerminal({ kind: 'local' })}>
+                <Icon name="terminal" size={12} /><span>{uiText("Terminal")}</span>
+              </button>
+            )}
             {!localIsDefaultAll && (
               <button type="button" className="sv-action-btn" onClick={() => setDefaultAll('local')}>
                 <Icon name="check" size={12} /><span>{uiText("Set as default")}</span>
@@ -638,6 +648,16 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
                   {!isDefaultAll && (
                     <button type="button" className="sv-action-btn" onClick={() => setDefaultAll(place.placeId)}>
                       <Icon name="check" size={12} /><span>{uiText("Set as default")}</span>
+                    </button>
+                  )}
+                  {onOpenTerminal && (
+                    <button
+                      type="button"
+                      className="secondary sv-browse sv-terminal-btn"
+                      title={uiText("Open terminal on {0}", place.label)}
+                      onClick={() => onOpenTerminal({ kind: 'place', placeId: place.placeId, label: place.label, host: place.destination, via: place.via, folder: place.folder })}
+                    >
+                      <Icon name="terminal" size={13} /><span>{uiText("Terminal")}</span>
                     </button>
                   )}
                   <button type="button" className="secondary sv-browse" aria-pressed={onBrowse ? undefined : browsing?.placeId === place.placeId}
@@ -737,13 +757,25 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
               <span className="sv-available-meta">
                 {[host.system, ...host.tags, host.skills.length > 0 ? uiText("{0} skills", host.skills.length) : ''].filter(Boolean).join(' · ') || uiText("Saved host")}
               </span>
-              <button
-                type="button"
-                className="sv-action-btn"
-                onClick={() => setForm({ presetServer: host.server })}
-              >
-                <Icon name="plus" size={12} /><span>{uiText("Add to project")}</span>
-              </button>
+              <div className="sv-available-actions">
+                {onOpenTerminal && (
+                  <button
+                    type="button"
+                    className="sv-action-btn"
+                    title={uiText("Open terminal on {0}", host.server)}
+                    onClick={() => onOpenTerminal({ kind: 'host', host: host.server, label: host.server, via: legacyCli(servers) ? 'serverctl' : 'hoploom' })}
+                  >
+                    <Icon name="terminal" size={12} /><span>{uiText("Terminal")}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="sv-action-btn"
+                  onClick={() => setForm({ presetServer: host.server })}
+                >
+                  <Icon name="plus" size={12} /><span>{uiText("Add to project")}</span>
+                </button>
+              </div>
             </li>
           ))}
         </ul>

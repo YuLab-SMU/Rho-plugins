@@ -14,7 +14,7 @@ import type { commandStates } from './contract.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 export type CommandState = typeof commandStates[number];
-export { TerminalHost, terminalLimits, commandLimits, readTerminalCommandsCold, type CommandScreen, type TerminalCommand, type TerminalCommandState, type TerminalLimits, type TerminalRecord } from './terminal.js';
+export { TerminalHost, terminalLimits, commandLimits, readTerminalCommandsCold, type CommandScreen, type TerminalCommand, type TerminalCommandState, type TerminalLimits, type TerminalRecord, type TerminalRemoteInfo, type TerminalRemoteLaunch } from './terminal.js';
 export interface ConsoleRunReceipt {
   by: string;
   changeId: string;

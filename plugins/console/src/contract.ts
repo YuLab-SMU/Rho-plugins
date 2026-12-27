@@ -24,6 +24,13 @@ export const recordSchema = obj({
 // `typedBy` is the latest input from anyone other than whoever opened it.
 export const terminalId = { type: 'string', pattern: '^t-[a-f0-9]{16}$' };
 export const terminalSize = { cols: { type: 'integer', minimum: 2, maximum: 500 }, rows: { type: 'integer', minimum: 1, maximum: 300 } };
+export const terminalRemoteSchema = obj({
+  via: { enum: ['hoploom', 'serverctl', 'ssh'] },
+  host: text,
+  label: text,
+  placeId: { type: 'string', minLength: 1, maxLength: 64 },
+  folder: { type: 'string', maxLength: 1024 },
+}, ['via', 'host', 'label']);
 export const terminalSchema = obj({
   terminalId, by: text, shell: text, cwd: { type: 'string' }, ...terminalSize,
   startedAt: time, endedAt: { anyOf: [time, { type: 'null' }] },
@@ -32,6 +39,7 @@ export const terminalSchema = obj({
   problem: { anyOf: [{ type: 'string' }, { type: 'null' }] },
   typedBy: { anyOf: [obj({ by: text, at: time }), { type: 'null' }] },
   recording: { type: 'boolean' },
+  remote: { anyOf: [terminalRemoteSchema, { type: 'null' }] },
 }, ['terminalId', 'by', 'shell', 'cwd', 'cols', 'rows', 'startedAt', 'endedAt', 'exit', 'bytes', 'kept', 'problem']);
 
 // A command run in a terminal, as its shell marked it: who typed it (the first first), the folder

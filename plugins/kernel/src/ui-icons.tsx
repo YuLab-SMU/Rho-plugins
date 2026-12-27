@@ -1,5 +1,5 @@
 // The icons these views draw, in the same 24-pixel stroke style as the application's.
-export type IconName = 'back' | 'book' | 'braces' | 'chart' | 'chat' | 'check' | 'chevron' | 'clock' | 'code' | 'download' | 'file' | 'folder' | 'grid' | 'link' | 'list' | 'monitor' | 'offline' | 'pencil' | 'plus' | 'refresh' | 'run' | 'search' | 'server' | 'signal' | 'stop' | 'table' | 'updown';
+export type IconName = 'back' | 'book' | 'braces' | 'chart' | 'chat' | 'check' | 'chevron' | 'clock' | 'code' | 'download' | 'file' | 'folder' | 'grid' | 'link' | 'list' | 'monitor' | 'offline' | 'pencil' | 'plus' | 'refresh' | 'run' | 'search' | 'server' | 'signal' | 'stop' | 'table' | 'terminal' | 'updown';
 export function Icon({ name, size = 20, stroke = 1.6 }: { name: IconName; size?: number; stroke?: number }) {
   const paths: Record<IconName, string> = {
     download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
@@ -28,6 +28,7 @@ export function Icon({ name, size = 20, stroke = 1.6 }: { name: IconName; size?:
     signal: 'M3 9.3a12.75 12.75 0 0 1 18 0M6.3 12.9a7.95 7.95 0 0 1 11.4 0M9.6 16.5a3.3 3.3 0 0 1 4.8 0M12 19.75h.01',
     stop: 'M7 7h10v10H7z',
     table: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 10h18M9 10v10',
+    terminal: 'M4.5 5.5h15a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM7.5 9.5 10 12l-2.5 2.5M12 14.5h4.5',
     updown: 'm8 9.5 4-4 4 4M8 14.5l4 4 4-4',
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinejoin="round" strokeLinecap="round"><path d={paths[name]} /></svg>;

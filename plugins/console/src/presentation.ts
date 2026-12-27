@@ -26,7 +26,7 @@ export const operationPresentation = {
   'console.events': { order: 25, displayName: 'Read who ran what', description: "Lists the commands run here, newest first: who ran each, when, in which folder and how it ended.", readOnly: true, runsCode: false },
   'console.output': { order: 30, displayName: 'Read output', description: "Reads what a command printed, page by page.", readOnly: true, runsCode: false },
   'console.stop': { order: 40, displayName: 'Stop a command', description: "Asks a running command and the processes it started to stop.", readOnly: false, runsCode: false },
-  'console.terminal.open': { order: 50, displayName: 'Open a terminal', description: "Starts a shell on a terminal in the project folder. You and the Agent can both read and type in it.", readOnly: false, runsCode: true },
+  'console.terminal.open': { order: 50, displayName: 'Open a terminal', description: "Starts a shell on a terminal in the project folder or on a remote server. You and the Agent can both read and type in it.", readOnly: false, runsCode: true },
   'console.terminal.list': { order: 52, displayName: 'List terminals', description: "Lists the open terminals, with who opened each and who last typed there.", readOnly: true, runsCode: false },
   'console.terminal.screen': { order: 53, displayName: 'Read a terminal\'s screen', description: "Reads what a terminal shows now as text, after waiting for a command's output to settle.", readOnly: true, runsCode: false },
   'console.terminal.commands': { order: 55, displayName: 'List terminal commands', description: "Lists the commands run in the terminals, newest first: who typed each, where, how it ended and what it printed.", readOnly: true, runsCode: false },

@@ -1723,7 +1723,7 @@ export const zhCN = {
   "{0} online · {1} offline": "{0} 个在线 · {1} 个离线",
   "environment": "个环境",
   "environments": "个环境",
-  "{0} unreachable {1}": "{0} 个不可达环境",
+  "{0} unreachable {1}": "{0} 个不可达{1}",
   "Retry offline": "重试离线环境",
   "Remove unavailable": "清理失效环境",
   "Remove all {0} unreachable environments? Default targets pointing to them will fall back to This machine.": "移除全部 {0} 个不可达环境？指向它们的默认环境将切回本机。",
@@ -1750,6 +1750,10 @@ export const zhCN = {
   "Confirm remove": "确认移除",
   "Confirm remove ({0})": "确认清理（{0}）",
   "Removing…": "正在移除…",
+  "Terminal": "终端",
+  "Open local terminal": "打开本机终端",
+  "Open terminal on {0}": "在 {0} 上打开终端",
+  "Starts a shell on a terminal in the project folder or on a remote server. You and the Agent can both read and type in it.": "在项目文件夹或远程服务器上启动终端。你和 Agent 都可以查看和输入。",
 };
 
 export const extensionLabels = {

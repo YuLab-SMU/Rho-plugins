@@ -683,6 +683,7 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .sv-available-row > svg { flex: none; color: var(--color-meta); }
 .sv-available-row strong { font: 600 12px var(--font-mono); color: var(--color-ink); }
 .sv-available-meta { flex: 1; min-width: 0; color: var(--color-meta); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-available-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 .sv-chip-opt-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
 .sv-chip-opt-copy strong { font-size: 12.5px; font-weight: 560; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sv-chip-opt-copy small { font-size: 10.5px; color: var(--color-meta); font-weight: 400; }
