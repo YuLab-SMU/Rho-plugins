@@ -1,4 +1,4 @@
-import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
+import { presentationText, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Optional browser entry for rho.table. Rows are read in bounded pages from
 // the exact bound table version; the shell supplies the scoped client.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -96,6 +96,7 @@ export interface TableViewProps {
   onOpenRowNote?: (annotationId: string, anchorRect?: DOMRect) => void;
   activeNoteIds?: ReadonlySet<string>;
   onClearPreview?: (previewId: string) => void;
+  onOpenText?: () => void;
 }
 
 const FilterIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7z" /></svg>;
@@ -295,7 +296,7 @@ function BoundTable({
   view, projectId, client, selectable = true, active, renderObservation, requestFeedback,
   selectionScope, sharedSelection, linkedFigure, headerTarget,
   columnOverlays = [], plannedColumns = [], rowDispositions = [], rowNoteMarks = [],
-  locusSummary, focusTarget, onTableData, onAddColumnNote, onAddRowNote, onOpenColumnNote, onOpenRowNote, activeNoteIds, onClearPreview,
+  locusSummary, focusTarget, onTableData, onAddColumnNote, onAddRowNote, onOpenColumnNote, onOpenRowNote, activeNoteIds, onClearPreview, onOpenText,
 }: TableViewProps) {
   ensureTableStyles();
   const resource = view.bindings.data as { id: string; version: string } | undefined;
@@ -377,7 +378,7 @@ function BoundTable({
       if (Array.isArray(page.rows)) page.rows.forEach((r: Record<string, unknown>, idx: number) => loadedRowsMap.current.set(idx, r));
       onTableDataRef.current?.({ columns: (page.columns ?? []).map((c: Column) => c.name), entityKey: page.entityKey ?? null, total: page.total ?? 0, rows: Array.isArray(page.rows) ? page.rows : [] });
       setMeta(page); setFailure('');
-    }, error => { if (!disposed) setFailure(error?.message ?? uiText("Rows could not be read.")); });
+    }, error => { if (!disposed) setFailure(error?.error?.message ?? error?.message ?? "Rows could not be read."); });
     return () => { disposed = true; };
   }, [client, projectId, resource?.id, resource?.version, attempt, selectable, view.id, selectionScope?.id]);
   // Another view of this version changed the shared selection: show it on the loaded rows
@@ -415,7 +416,7 @@ function BoundTable({
           params.successCallback(page.rows, page.filtered);
           schedule.current();
         }, error => {
-          setFailure(error?.error?.message ?? error?.message ?? uiText("Rows could not be read."));
+          setFailure(error?.error?.message ?? error?.message ?? "Rows could not be read.");
           if (filterRef.current) {
             setFilterFailed(true);
             // The grid reads the template synchronously when its last row clears,
@@ -821,7 +822,7 @@ function BoundTable({
           if (error?.error?.kind || error?.kind || retry >= 2) throw error;
         }
       }
-    }).catch(() => { selection.current = null; setFailure(uiText("The shared selection could not be confirmed. Your picked rows are kept here.")); });
+    }).catch(() => { selection.current = null; setFailure("The shared selection could not be confirmed. Your picked rows are kept here."); });
   }, [client, projectId, resource?.id, resource?.version, meta?.entityKey, meta?.namespace, view.id, selectable, selectionScope?.id]);
 
   if (!resource) return <p className="rho-table-none" data-rho-view-state="empty">{uiText("This view has no table.")}</p>;
@@ -900,7 +901,9 @@ function BoundTable({
       : viewRange && viewRange.from > 1
         ? <>{uiText("Rows")} <strong>{viewRange.from.toLocaleString()}–{viewRange.to.toLocaleString()}</strong> {uiText("of")} {meta.total.toLocaleString()} · {colLabel}</>
         : <><strong>{meta.total.toLocaleString()}</strong> {meta.total === 1 ? uiText("row") : uiText("rows")} · {colLabel}</>)
-    : uiText("Reading rows…");
+    : failure
+      ? uiText("Table unreadable")
+      : uiText("Reading rows…");
   const metaControls = <div className="rho-table-meta" data-toolbar-lead="">
     {/* A table without a row key says so where its rows are counted, not as a standing sentence. */}
     {canJumpRows ? <div ref={jumpWrap} className="rho-table-jump-wrap">
@@ -922,7 +925,7 @@ function BoundTable({
       : <span className="rho-table-count" title={meta && !meta.entityKey && selectable ? uiText("This table has no row key, so its rows cannot be selected.") : undefined}>{countBody}</span>}
     {selected > 0 && <span className="rho-table-sel">{selected} {uiText("selected")}</span>}
     {!meta?.entityKey && pickedIndices.size > 0 && <span className="rho-table-sel">{pickedIndices.size} {pickedIndices.size === 1 ? uiText("row") : uiText("rows")} {uiText("picked")}</span>}
-    {selected > 0 && requestFeedback && <button className="rho-table-btn" onClick={() => { void selectionQueue.current.then(() => { if (selectionConfirmed.current) requestFeedback(); else setFailure(uiText("Confirm the selected rows before asking the Agent.")); }); }}>{uiText("Ask Agent")}</button>}
+    {selected > 0 && requestFeedback && <button className="rho-table-btn" onClick={() => { void selectionQueue.current.then(() => { if (selectionConfirmed.current) requestFeedback(); else setFailure("Confirm the selected rows before asking the Agent."); }); }}>{uiText("Ask Agent")}</button>}
     {linkedFigure && linkedMatchCount > 0 && <span className={'rho-table-link-pill' + (linkedFigure.isAgent ? ' agent' : '')} title={uiText("Matched from {0}", linkedFigure.label)}>
       <span>{linkedMatchCount} {uiText("from")} {linkedFigure.label}</span>
       {linkedFigure.onClear && <button type="button" className="rho-table-chip-clear" aria-label={uiText("Clear figure selection")} onClick={linkedFigure.onClear}>×</button>}
@@ -1119,10 +1122,11 @@ function BoundTable({
       {actionControls}
     </div>}
     {failure && <div role="alert" className="rho-table-alert">
-      <span>{failure}</span>
+      <span>{presentationText(failure)}</span>
       {filter && <button type="button" className="rho-table-btn" onClick={() => openFilter()}>{uiText("Edit filter")}</button>}
       {filter && <button type="button" className="rho-table-btn primary" onClick={() => applyFilter(null)}>{uiText("Remove filter")}</button>}
-      {!filter && <button type="button" className="rho-table-btn" onClick={() => { setAttempt(n => n + 1); api.current?.purgeInfiniteCache(); }}>{uiText("Try again")}</button>}
+      {!filter && onOpenText && <button type="button" className="rho-table-btn" onClick={onOpenText}>{uiText("Open as text")}</button>}
+      {!filter && <button type="button" className="rho-table-btn" onClick={() => { setFailure(''); setAttempt(n => n + 1); api.current?.purgeInfiniteCache(); }}>{uiText("Try again")}</button>}
     </div>}
     {observationFailure && <div role="status" className="rho-table-status">{observationFailure}</div>}
     <div className={'rho-table-stage' + (more ? ' has-more' : '') + (scrolledLeft && activePinned.size > 0 ? ' has-left-scroll' : '')} onContextMenu={handleStageContextMenu}>

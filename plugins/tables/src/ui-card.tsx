@@ -1,4 +1,4 @@
-import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
+import { presentationText, uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Tables' bodies inside the application's item frame: a reference, a card, a
 // summary and a recorded comparison. The full form is the grid. Each form reads
 // bounded pages of published versions and names what it leaves out; none starts
@@ -92,7 +92,7 @@ function usePages(client: UiClient, projectId: string, requests: Request[] | nul
     let live = true;
     Promise.all(requests.map(r => client.call('data.page', { projectId, ...r }) as Promise<Page>)).then(
       pages => { if (live) setState({ key, pages }); },
-      error => { if (live) setState({ key, failure: error?.message ?? uiText("Rows could not be read.") }); });
+      error => { if (live) setState({ key, failure: error?.error?.message ?? error?.message ?? "Rows could not be read." }); });
     return () => { live = false; };
   }, [client, key, attempt]);
   const current = state.key === key ? state : null;
@@ -125,7 +125,7 @@ function Shows({ show, params, onParams }: { show: string; params: Record<string
 }
 function Reading({ failure, retry, inline }: { failure: string; retry: () => void; inline?: boolean }) {
   if (inline) return <span>{failure ? uiText("Unreadable") : uiText("Reading…")}</span>;
-  return <div className="rho-tc">{failure ? <><p className="rho-tc-note" role="alert">{failure}</p><div><button className="rho-tc-link" onClick={retry}>{uiText("Try again")}</button></div></> : <p className="rho-tc-note">{uiText("Reading rows…")}</p>}</div>;
+  return <div className="rho-tc">{failure ? <><p className="rho-tc-note" role="alert">{presentationText(failure)}</p><div><button className="rho-tc-link" onClick={retry}>{uiText("Try again")}</button></div></> : <p className="rho-tc-note">{uiText("Reading rows…")}</p>}</div>;
 }
 
 // The rows of one subset, after the table's key is known.

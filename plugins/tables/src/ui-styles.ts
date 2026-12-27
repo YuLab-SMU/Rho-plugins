@@ -597,6 +597,7 @@ const styles = `/* Rho table view: crisp data density, aligned toolbar controls,
 
 .rho-table-alert {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 12px;

@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation, viewPresentation } from './presentation.js';
 import { operationContracts } from './operations.js';
-import { parse } from 'csv-parse/sync';
-import { atomicJson, canonical, confined, digest, publicResource, requireThat, stateDirectory, validateDeclarationEnvelope as validateEnvelope, type Declaration, type Resource, type ResourceRef, type ResourceStore } from '@rho-workspace/plugin-contracts';
+import { parse, type Options as CsvOptions } from 'csv-parse/sync';
+import { atomicJson, canonical, confined, digest, Fault, publicResource, requireThat, stateDirectory, validateDeclarationEnvelope as validateEnvelope, type Declaration, type Resource, type ResourceRef, type ResourceStore } from '@rho-workspace/plugin-contracts';
 import type { TableFormat } from './contract.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
@@ -23,10 +23,40 @@ export function csvColumnNames(header: string[]): string[] {
     taken.add(named); return named;
   });
 }
+function csvParseFault(error: unknown): Fault | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code !== 'string') return null;
+  switch (code) {
+    case 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH':
+    case 'CSV_RECORD_INCONSISTENT_COLUMNS':
+      return new Fault('invalid', 'Rows have different numbers of fields. Open Text to inspect the separators and quotes.', { code });
+    case 'CSV_QUOTE_NOT_CLOSED':
+    case 'CSV_INVALID_CLOSING_QUOTE':
+    case 'INVALID_OPENING_QUOTE':
+    case 'CSV_NON_TRIMABLE_CHAR_AFTER_CLOSING_QUOTE':
+      return new Fault('invalid', 'The table has inconsistent quoting. Open Text to inspect the original lines.', { code });
+    case 'CSV_MAX_RECORD_SIZE':
+      return new Fault('limit', 'A row exceeds the table record byte limit. Open Text to inspect the file.', { code, limit: 'maxRecordBytes', maximum: 1024 * 1024 });
+    default:
+      return code.startsWith('CSV_')
+        ? new Fault('invalid', 'The table could not be parsed as delimited text. Open Text to inspect the original lines.', { code })
+        : null;
+  }
+}
+
+function parseDelimited(data: Buffer, options: CsvOptions<string[]>): string[][] {
+  try { return parse(data, options); }
+  catch (error) {
+    const fault = csvParseFault(error);
+    if (fault) throw fault;
+    throw error;
+  }
+}
+
 // The same record boundaries as data.page, including quoted newlines. A cold
 // profile consumes one record at a time without retaining the parsed table.
 export function visitDelimitedRecords(data: Buffer, delimiter: string, visit: (row: string[]) => void) {
-  parse(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024,
+  parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024,
     on_record: (row: string[]) => { visit(row); return null; } });
 }
 
@@ -35,7 +65,7 @@ export function visitDelimitedRecords(data: Buffer, delimiter: string, visit: (r
 export function lexicalCsvDeclaration(data: Buffer, relative: string, maximum = 8 * 1024 * 1024): Declaration {
   requireThat(data.length <= maximum, 'limit', 'Table preview exceeds the snapshot byte limit.', { maximum });
   const encoding = /\.(tsv|tab)$/i.test(relative) ? 'tsv' : 'csv';
-  const records: string[][] = parse(data, { bom: true, delimiter: encoding === 'tsv' ? '\t' : ',', skip_empty_lines: true, max_record_size: 1024 * 1024, to: 1 });
+  const records = parseDelimited(data, { bom: true, delimiter: encoding === 'tsv' ? '\t' : ',', skip_empty_lines: true, max_record_size: 1024 * 1024, to: 1 });
   requireThat(records[0]?.length, 'invalid', 'The file has no header row.');
   requireThat(records[0].length <= 256, 'invalid', 'Table preview supports up to 256 columns. This header has ' + records[0].length + '.');
   const declaration: Declaration = { path: relative, kind: 'table', format: { encoding, columns: csvColumnNames(records[0] ?? []).map(name => ({ name, type: 'string', nullValues: [] })), key: null } };
@@ -130,7 +160,9 @@ export class Tables {
     let rows: Record<string, any>[];
     let inputs: ResourceRef[] = [];
     if (f.encoding === 'json-rows') {
-      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data));
+      let parsed: any;
+      try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)); }
+      catch { throw new Fault('invalid', 'Invalid declared JSON rows.'); }
       requireThat(Array.isArray(parsed.rows) && (!parsed.inputs || Array.isArray(parsed.inputs) && parsed.inputs.length <= 2), 'invalid', 'Invalid declared JSON rows.');
       inputs = parsed.inputs ?? [];
       for (const input of inputs) await this.files.resolve(input);
@@ -147,7 +179,7 @@ export class Tables {
         }
       }
     } else {
-      const records: string[][] = parse(data, { bom: true, delimiter: f.encoding === 'tsv' ? '\t' : ',', skip_empty_lines: true, max_record_size: 1024 * 1024 });
+      const records = parseDelimited(data, { bom: true, delimiter: f.encoding === 'tsv' ? '\t' : ',', skip_empty_lines: true, max_record_size: 1024 * 1024 });
       const header = records.shift() ?? [];
       const namedHeader = csvColumnNames(header);
       requireThat(namedHeader.length === colCount && namedHeader.every((name, idx) => name === cols[idx]!.name), 'condition', 'Table headers do not match the declared columns.');

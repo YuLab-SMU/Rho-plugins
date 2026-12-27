@@ -5,6 +5,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { Files } from '@rho-workspace/plugin-files';
 import { Documents } from '@rho-workspace/plugin-documents';
+import { Fault } from '@rho-workspace/plugin-contracts';
 import { Tables, declarationValidator, lexicalCsvDeclaration } from '@rho-workspace/plugin-tables';
 import { Charts } from '@rho-workspace/plugin-charts';
 
@@ -14,6 +15,49 @@ test('a table preview explains which header prevents reading the data', () => {
   assert.throws(() => lexicalCsvDeclaration(Buffer.from('\n'), 'empty.tsv'), /no header row/);
   const header = Array.from({ length: 300 }, (_, i) => 'field' + i).join('\t');
   assert.throws(() => lexicalCsvDeclaration(Buffer.from(header), 'wide.tsv'), /256 columns.*300/);
+});
+
+test('malformed CSV rows, broken quotes, and invalid json-rows report typed Fault errors', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'rho-csv-faults-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const files = new Files(root, 'test', {}, [declarationValidator]);
+  const tables = new Tables(files, { maxPageRows: 50 });
+
+  // R write.table style: header has 2 names, data row has 3 fields
+  const ragged = Buffer.from('WT_1,KO_1\nGene1,10,20\n');
+  const raggedDecl = lexicalCsvDeclaration(ragged, 'raw_counts.csv');
+  const raggedRes = await files.captureBytes(ragged, raggedDecl, { kind: 'disk', path: 'raw_counts.csv' });
+  await assert.rejects(
+    tables.page(ref(raggedRes), 0, 10),
+    err => err instanceof Fault
+      && err.kind === 'invalid'
+      && err.details.code === 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH'
+      && /different numbers of fields/i.test(err.message),
+  );
+
+  // Unclosed quote in a later row
+  const unclosed = Buffer.from('gene,note\nCd74,"unterminated\n');
+  const unclosedDecl = lexicalCsvDeclaration(unclosed, 'broken.csv');
+  const unclosedRes = await files.captureBytes(unclosed, unclosedDecl, { kind: 'disk', path: 'broken.csv' });
+  await assert.rejects(
+    tables.page(ref(unclosedRes), 0, 10),
+    err => err instanceof Fault
+      && err.kind === 'invalid'
+      && err.details.code === 'CSV_QUOTE_NOT_CLOSED'
+      && /inconsistent quoting/i.test(err.message),
+  );
+
+  // Invalid declared json-rows payload
+  await fs.writeFile(path.join(root, 'bad.json'), '{not-json');
+  const badJson = await files.register('bad.json', { operationId: 'bad-json' }, 'available', {}, {
+    path: 'bad.json',
+    kind: 'table',
+    format: { encoding: 'json-rows', columns: [{ name: 'a', type: 'string', nullValues: [] }], key: null },
+  });
+  await assert.rejects(
+    tables.page(ref(badJson), 0, 10),
+    err => err instanceof Fault && err.kind === 'invalid' && /Invalid declared JSON rows/.test(err.message),
+  );
 });
 
 test('lexical CSV supports contains, numeric lt/gt with number value, numeric sort, and explicit keyColumn plotting', async () => {
