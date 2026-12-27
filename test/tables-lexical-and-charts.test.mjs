@@ -33,6 +33,15 @@ test('R row-name count matrices, tab-delimited .csv, and legacy row-name capture
   assert.deepEqual(page.columns.map(c => c.name), ['row', 'KO1', 'KO2', 'WT1', 'WT2']);
   assert.equal(page.rows[0].row, 'ENSMUSG00000000001');
   assert.equal(page.rows[0].KO1, '5424.67');
+  assert.deepEqual(page.parseNote, {
+    kind: 'rowname-header',
+    headerFields: 4,
+    rowFields: 5,
+    addedColumn: 'row',
+    trimmedLeadingTab: true,
+    rawFirstHeader: '\tKO1',
+    delimiter: ',',
+  });
 
   // Legacy already-captured observation (stored with old 1-line 4-column declaration) also reads cleanly
   const legacyDecl = {
@@ -80,6 +89,9 @@ test('truly ragged CSV rows, broken quotes, and invalid json-rows report typed F
     err => err instanceof Fault
       && err.kind === 'invalid'
       && err.details.code === 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH'
+      && err.details.line === 2
+      && err.details.expectedFields === 2
+      && err.details.actualFields === 3
       && /different numbers of fields/i.test(err.message),
   );
 
@@ -92,6 +104,7 @@ test('truly ragged CSV rows, broken quotes, and invalid json-rows report typed F
     err => err instanceof Fault
       && err.kind === 'invalid'
       && err.details.code === 'CSV_QUOTE_NOT_CLOSED'
+      && err.details.line === 2
       && /inconsistent quoting/i.test(err.message),
   );
 

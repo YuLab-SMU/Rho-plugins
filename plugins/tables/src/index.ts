@@ -9,6 +9,15 @@ const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, '
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
 export type { TableFormat } from './contract.js';
+export interface TableParseNote {
+  kind: 'rowname-header' | 'tab-in-csv';
+  headerFields: number;
+  rowFields: number;
+  addedColumn?: string;
+  trimmedLeadingTab?: boolean;
+  rawFirstHeader?: string;
+  delimiter: ',' | '\t';
+}
 export const tableLimits = { maxRows: 100000, maxPageRows: 1000, maxCachedTables: 4, maxCachedCells: 2_000_000 };
 // A column a CSV leaves unnamed is named: R's write.csv() and pandas' to_csv() write row names
 // or the index under an empty header, which is "row"; another unnamed column is "column N". A name
@@ -24,22 +33,28 @@ export function csvColumnNames(header: string[]): string[] {
   });
 }
 function csvParseFault(error: unknown): Fault | null {
-  const code = (error as { code?: unknown } | null)?.code;
+  const err = error as { code?: unknown; lines?: unknown; column?: unknown } | null;
+  const code = err?.code;
   if (typeof code !== 'string') return null;
+  const loc: Record<string, unknown> = {
+    code,
+    ...(typeof err?.lines === 'number' && Number.isFinite(err.lines) ? { line: err.lines } : {}),
+    ...(typeof err?.column === 'number' && Number.isFinite(err.column) ? { column: err.column } : {}),
+  };
   switch (code) {
     case 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH':
     case 'CSV_RECORD_INCONSISTENT_COLUMNS':
-      return new Fault('invalid', 'Rows have different numbers of fields. Open Text to inspect the separators and quotes.', { code });
+      return new Fault('invalid', 'Rows have different numbers of fields. Open Text to inspect the separators and quotes.', loc);
     case 'CSV_QUOTE_NOT_CLOSED':
     case 'CSV_INVALID_CLOSING_QUOTE':
     case 'INVALID_OPENING_QUOTE':
     case 'CSV_NON_TRIMABLE_CHAR_AFTER_CLOSING_QUOTE':
-      return new Fault('invalid', 'The table has inconsistent quoting. Open Text to inspect the original lines.', { code });
+      return new Fault('invalid', 'The table has inconsistent quoting. Open Text to inspect the original lines.', loc);
     case 'CSV_MAX_RECORD_SIZE':
-      return new Fault('limit', 'A row exceeds the table record byte limit. Open Text to inspect the file.', { code, limit: 'maxRecordBytes', maximum: 1024 * 1024 });
+      return new Fault('limit', 'A row exceeds the table record byte limit. Open Text to inspect the file.', { ...loc, limit: 'maxRecordBytes', maximum: 1024 * 1024 });
     default:
       return code.startsWith('CSV_')
-        ? new Fault('invalid', 'The table could not be parsed as delimited text. Open Text to inspect the original lines.', { code })
+        ? new Fault('invalid', 'The table could not be parsed as delimited text. Open Text to inspect the original lines.', loc)
         : null;
   }
 }
@@ -149,6 +164,7 @@ interface CachedTable {
   namespace: string | null;
   inputs: ResourceRef[];
   cells: number;
+  parseNote?: TableParseNote;
   view: { key: string; rows: Record<string, any>[] } | null;
 }
 
@@ -221,6 +237,7 @@ export class Tables {
     let nullSets = activeCols.map(c => c.nullValues.length ? new Set(c.nullValues) : null);
     let rows: Record<string, any>[];
     let inputs: ResourceRef[] = [];
+    let parseNote: TableParseNote | undefined;
     if (f.encoding === 'json-rows') {
       let parsed: any;
       try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)); }
@@ -248,8 +265,17 @@ export class Tables {
         && records[0]!.length === header.length + 1
         && records.every(row => row.length === header.length + 1);
       const expectedRowWidth = hasRownameHeader ? header.length + 1 : header.length;
-      if (!hasRownameHeader && records.some(row => row.length !== expectedRowWidth)) {
-        throw new Fault('invalid', 'Rows have different numbers of fields. Open Text to inspect the separators and quotes.', { code: 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH' });
+      if (!hasRownameHeader) {
+        const badIdx = records.findIndex(row => row.length !== expectedRowWidth);
+        if (badIdx >= 0) {
+          throw new Fault('invalid', 'Rows have different numbers of fields. Open Text to inspect the separators and quotes.', {
+            code: 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH',
+            row: badIdx + 1,
+            line: badIdx + 2,
+            expectedFields: expectedRowWidth,
+            actualFields: records[badIdx]!.length,
+          });
+        }
       }
       const rawNamedHeader = csvColumnNames(header);
       const namedHeader = hasRownameHeader ? csvColumnNames(withLeadingRowname(header, delimiter)) : rawNamedHeader;
@@ -265,6 +291,19 @@ export class Tables {
         nullSets = activeCols.map(() => null);
       } else {
         requireThat(matches(namedHeader), 'condition', 'Table headers do not match the declared columns.');
+      }
+      const originalPath = String((r.provenance as { originalPath?: string } | undefined)?.originalPath ?? r.path ?? '');
+      const tabInCsv = f.encoding === 'tsv' && /\.csv$/i.test(originalPath);
+      const trimmedLeadingTab = hasRownameHeader && delimiter === ',' && /^\t+\S/.test(header[0] ?? '');
+      if (hasRownameHeader || tabInCsv) {
+        parseNote = {
+          kind: hasRownameHeader ? 'rowname-header' : 'tab-in-csv',
+          headerFields: header.length,
+          rowFields: expectedRowWidth,
+          ...(hasRownameHeader && namedHeader[0] ? { addedColumn: namedHeader[0] } : {}),
+          ...(trimmedLeadingTab ? { trimmedLeadingTab: true, rawFirstHeader: header[0] } : {}),
+          delimiter,
+        };
       }
       requireThat(records.length <= this.limits.maxRows, 'limit', 'Table exceeds the row reader budget.', { limit: 'maxRows' });
       rows = new Array(records.length);
@@ -297,7 +336,7 @@ export class Tables {
         seen.add(id);
       }
     }
-    const entry: CachedTable = { resource: r, rows, columns: activeCols, entityKey: f.key?.column ?? null, namespace: f.key?.namespace ?? null, inputs, cells: rows.length * colCount, view: null };
+    const entry: CachedTable = { resource: r, rows, columns: activeCols, entityKey: f.key?.column ?? null, namespace: f.key?.namespace ?? null, inputs, cells: rows.length * colCount, ...(parseNote ? { parseNote } : {}), view: null };
     this.cache.set(cacheKey, entry, this.limits.maxCachedTables, this.limits.maxCachedCells);
     return entry;
   }
@@ -383,7 +422,7 @@ export class Tables {
         table.view = { key: viewKey, rows };
       }
     }
-    return { resource: publicResource(table.resource), columns: table.columns, total: table.rows.length, filtered: rows.length, offset: pageOffset, nextOffset: Math.min(rows.length, pageOffset + pageLimit), more: pageOffset + pageLimit < rows.length, rows: rows.slice(pageOffset, pageOffset + pageLimit), entityKey: table.entityKey, namespace: table.namespace };
+    return { resource: publicResource(table.resource), columns: table.columns, total: table.rows.length, filtered: rows.length, offset: pageOffset, nextOffset: Math.min(rows.length, pageOffset + pageLimit), more: pageOffset + pageLimit < rows.length, rows: rows.slice(pageOffset, pageOffset + pageLimit), entityKey: table.entityKey, namespace: table.namespace, ...(table.parseNote ? { parseNote: table.parseNote } : {}) };
   }
   async compare(left: ResourceRef, right: ResourceRef, options: { leftKey: string; rightKey: string; leftNamespace: string; rightNamespace: string; mapping: 'equal-string'; leftField?: string; rightField?: string; fields?: Array<{ leftField: string; rightField: string }>; join: 'left' | 'inner' | 'full' }) {
     const a = await this.loadTable(left), b = await this.loadTable(right);

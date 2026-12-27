@@ -228,6 +228,20 @@ const legacyContracts = {
             "string",
             "null"
           ]
+        },
+        "parseNote": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["rowname-header", "tab-in-csv"] },
+            "headerFields": { "type": "integer", "minimum": 1 },
+            "rowFields": { "type": "integer", "minimum": 1 },
+            "addedColumn": { "type": "string", "minLength": 1 },
+            "trimmedLeadingTab": { "type": "boolean" },
+            "rawFirstHeader": { "type": "string" },
+            "delimiter": { "enum": [",", "\t"] }
+          },
+          "required": ["kind", "headerFields", "rowFields", "delimiter"]
         }
       },
       "required": [

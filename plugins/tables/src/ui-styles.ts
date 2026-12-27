@@ -607,6 +607,49 @@ const styles = `/* Rho table view: crisp data density, aligned toolbar controls,
   font-size: 12.5px;
 }
 
+.rho-table-unavailable {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 20px 24px;
+  max-width: 520px;
+  color: var(--color-ink, #1f2328);
+  font-size: 13px;
+}
+.rho-table-unavailable-msg {
+  margin: 0;
+  color: var(--color-meta, #68736f);
+  line-height: 1.55;
+}
+.rho-table-unavailable-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.rho-table-unavailable-details {
+  font-size: 12px;
+  color: var(--color-meta, #68736f);
+}
+.rho-table-unavailable-details summary {
+  cursor: pointer;
+  user-select: none;
+}
+.rho-table-unavailable-details dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--color-well, #f3f5f5);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+.rho-table-unavailable-details dt { opacity: 0.75; }
+.rho-table-unavailable-details dd { margin: 0; word-break: break-all; }
+
 .rho-table-status {
   display: flex;
   align-items: center;

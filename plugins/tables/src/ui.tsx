@@ -64,6 +64,27 @@ export interface TableRowNoteMark {
   count?: number;
 }
 
+export interface TableParseNoteInfo {
+  kind: 'rowname-header' | 'tab-in-csv';
+  headerFields: number;
+  rowFields: number;
+  addedColumn?: string;
+  trimmedLeadingTab?: boolean;
+  rawFirstHeader?: string;
+  delimiter: ',' | '\t';
+}
+
+export interface TableLoadErrorInfo {
+  kind?: string;
+  code?: string;
+  line?: number;
+  row?: number;
+  expectedFields?: number;
+  actualFields?: number;
+  path?: string;
+  message: string;
+}
+
 export interface UiClient { call(method: string, input: any): Promise<any> }
 export interface TableViewProps {
   view: { id: string; props: Record<string, unknown>; bindings: Record<string, unknown> };
@@ -89,7 +110,7 @@ export interface TableViewProps {
   rowNoteMarks?: readonly TableRowNoteMark[];
   locusSummary?: string | null;
   focusTarget?: { column?: string; rowIndex?: number; rowIndices?: number[]; seq: number } | null;
-  onTableData?: (info: { columns: string[]; entityKey: string | null; total: number; rows: Record<string, unknown>[] }) => void;
+  onTableData?: (info: { columns: string[]; entityKey: string | null; total: number; rows: Record<string, unknown>[]; parseNote?: TableParseNoteInfo | null }) => void;
   onAddColumnNote?: (column: string, anchorRect?: DOMRect) => void;
   onAddRowNote?: (picked: { entities?: string[]; rowSnapshots: Array<{ index: number; values: Record<string, unknown> }> }, anchorRect?: DOMRect) => void;
   onOpenColumnNote?: (column: string, anchorRect?: DOMRect) => void;
@@ -97,7 +118,7 @@ export interface TableViewProps {
   activeNoteIds?: ReadonlySet<string>;
   onClearPreview?: (previewId: string) => void;
   onOpenText?: () => void;
-  onLoadError?: (error: { kind?: string; code?: string; message: string } | null) => void;
+  onLoadError?: (error: TableLoadErrorInfo | null) => void;
 }
 
 const FilterIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7z" /></svg>;
@@ -316,6 +337,7 @@ function BoundTable({
   const [density, setDensity] = useState<Density>(readDensity);
   const [rawPrecision, setRawPrecision] = useState(false);
   const [failure, setFailure] = useState('');
+  const [failureInfo, setFailureInfo] = useState<TableLoadErrorInfo | null>(null);
   const [filterFailed, setFilterFailed] = useState(false);
   const [selected, setSelected] = useState(0);
   const [openPlan, setOpenPlan] = useState<{ plan: TablePlannedColumn; left: number; top: number } | null>(null);
@@ -377,17 +399,25 @@ function BoundTable({
       sampleRows.current = Array.isArray(page.rows) ? page.rows.slice(0, 30) : [];
       loadedRowsMap.current.clear();
       if (Array.isArray(page.rows)) page.rows.forEach((r: Record<string, unknown>, idx: number) => loadedRowsMap.current.set(idx, r));
-      onTableDataRef.current?.({ columns: (page.columns ?? []).map((c: Column) => c.name), entityKey: page.entityKey ?? null, total: page.total ?? 0, rows: Array.isArray(page.rows) ? page.rows : [] });
-      setMeta(page); setFailure(''); onLoadError?.(null);
+      onTableDataRef.current?.({ columns: (page.columns ?? []).map((c: Column) => c.name), entityKey: page.entityKey ?? null, total: page.total ?? 0, rows: Array.isArray(page.rows) ? page.rows : [], parseNote: page.parseNote ?? null });
+      setMeta(page); setFailure(''); setFailureInfo(null); onLoadError?.(null);
     }, error => {
       if (disposed) return;
+      const details = error?.error?.details ?? error?.details ?? {};
       const message = error?.error?.message ?? error?.message ?? "Rows could not be read.";
-      setFailure(message);
-      onLoadError?.({
+      const info: TableLoadErrorInfo = {
         kind: typeof (error?.error?.kind ?? error?.kind) === 'string' ? (error?.error?.kind ?? error?.kind) : undefined,
-        code: typeof error?.error?.details?.code === 'string' ? error.error.details.code : undefined,
+        code: typeof details.code === 'string' ? details.code : undefined,
+        line: typeof details.line === 'number' ? details.line : undefined,
+        row: typeof details.row === 'number' ? details.row : undefined,
+        expectedFields: typeof details.expectedFields === 'number' ? details.expectedFields : undefined,
+        actualFields: typeof details.actualFields === 'number' ? details.actualFields : undefined,
+        path: typeof details.path === 'string' ? details.path : undefined,
         message,
-      });
+      };
+      setFailure(message);
+      setFailureInfo(info);
+      onLoadError?.(info);
     });
     return () => { disposed = true; };
   }, [client, projectId, resource?.id, resource?.version, attempt, selectable, view.id, selectionScope?.id]);
@@ -1131,15 +1161,30 @@ function BoundTable({
       {metaControls}
       {actionControls}
     </div>}
-    {failure && <div role="alert" className="rho-table-alert">
+    {failure && meta && <div role="alert" className="rho-table-alert">
       <span>{presentationText(failure)}</span>
       {filter && <button type="button" className="rho-table-btn" onClick={() => openFilter()}>{uiText("Edit filter")}</button>}
       {filter && <button type="button" className="rho-table-btn primary" onClick={() => applyFilter(null)}>{uiText("Remove filter")}</button>}
       {!filter && onOpenText && <button type="button" className="rho-table-btn" onClick={onOpenText}>{uiText("Open as text")}</button>}
-      {!filter && <button type="button" className="rho-table-btn" onClick={() => { setFailure(''); setAttempt(n => n + 1); api.current?.purgeInfiniteCache(); }}>{uiText("Try again")}</button>}
+      {!filter && <button type="button" className="rho-table-btn" onClick={() => { setFailure(''); setFailureInfo(null); setAttempt(n => n + 1); api.current?.purgeInfiniteCache(); }}>{uiText("Try again")}</button>}
     </div>}
     {observationFailure && <div role="status" className="rho-table-status">{observationFailure}</div>}
     <div className={'rho-table-stage' + (more ? ' has-more' : '') + (scrolledLeft && activePinned.size > 0 ? ' has-left-scroll' : '')} onContextMenu={handleStageContextMenu}>
+      {!meta && failure && <div className="rho-table-unavailable" role="status">
+        <p className="rho-table-unavailable-msg">{presentationText(failure)}</p>
+        <div className="rho-table-unavailable-actions">
+          {onOpenText && <button type="button" className="rho-table-btn" onClick={onOpenText}>{uiText("Open as text")}</button>}
+          <button type="button" className="rho-table-btn" onClick={() => { setFailure(''); setFailureInfo(null); setAttempt(n => n + 1); api.current?.purgeInfiniteCache(); }}>{uiText("Try again")}</button>
+        </div>
+        <details className="rho-table-unavailable-details">
+          <summary>{uiText("Details")}</summary>
+          <dl>
+            {failureInfo?.path && <><dt>{uiText("Path")}</dt><dd>{failureInfo.path}</dd></>}
+            {failureInfo?.kind && <><dt>{uiText("Status")}</dt><dd>{failureInfo.kind}{failureInfo.code ? ' · ' + failureInfo.code : ''}</dd></>}
+            {resource && <><dt>{uiText("Version")}</dt><dd>{resource.version.slice(0, 12)}</dd></>}
+          </dl>
+        </details>
+      </div>}
       {meta && <TableGrid theme={themes[density]} rowModelType="infinite" datasource={datasource} cacheBlockSize={pageRows} maxBlocksInCache={8} blockLoadDebounceMillis={60} suppressMultiSort maxConcurrentDatasourceRequests={1} columnDefs={columnDefs}
         overlayNoRowsTemplate={filterFailed ? filterErrorOverlay() : '<span class="rho-table-empty">' + (filter ? uiText("No matching rows.") : uiText("No rows.")) + '</span>'}
         // Columns take their contents' width, headers included, so a number is never cut to

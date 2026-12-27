@@ -1693,6 +1693,9 @@ export const zhCN = {
   "Ordered filters require a numeric column and value.": "大小比较筛选需要数字列和数值。",
   "Filter value does not match the column type.": "筛选值与列类型不匹配。",
   "Sort column is unavailable.": "排序列不可用。",
+  "Details": "详情",
+  "Path": "路径",
+  "Status": "状态",
 };
 
 export const extensionLabels = {
