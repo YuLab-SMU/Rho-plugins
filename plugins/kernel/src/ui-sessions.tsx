@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { endedHow, languageName, languages, latestCheckpoints, latestSessions, useAuthors, useKernel, type Cell, type NotebookNames, type Session } from './ui-notebook.js';
 import { showNotebook, useShownNotebook } from './ui-notebook-target.js';
 import { notebookName } from './ui-notebook-pick.js';
-import { slurmSummary, PlaceChip, usePlaces } from './ui-servers.js';
+import { slurmSummary, PlaceChip, usePlaces, HostRecoveryBar, formatHeartbeatAge } from './ui-servers.js';
 import { formatMiB, parseMetricCount, SessionResources, SlurmRemaining, type ResourceSample } from './ui-session-resources.js';
 import { bytesText } from './ui-variables.js';
 import { Icon } from './ui-icons.js';
@@ -41,6 +41,7 @@ export function SessionsPane({ client, snapshot, onCell, onFork, onOpenSession, 
   const latest = useMemo(() => new Map(books.map(book => [book, latestSessions(read, book)])), [read, books]);
   const checkpoints = useMemo(() => new Map(books.map(book => [book, latestCheckpoints(read, book, places?.use, true)])), [read, books, places]);
   const [asking, setAsking] = useState(''), [askProblem, setAskProblem] = useState('');
+  const [startFailures, setStartFailures] = useState<Record<string, { placeId: string; label: string; message: string }>>({});
   const [samples, setSamples] = useState<Record<string, ResourceSample>>({});
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState(Date.now());
@@ -159,15 +160,25 @@ export function SessionsPane({ client, snapshot, onCell, onFork, onOpenSession, 
     } catch (error) { setAskProblem(failure(error)); }
     finally { setAsking(''); }
   }
-  async function start(language: Language, book: string | null, restore?: boolean) {
+  async function start(language: Language, book: string | null, restore?: boolean, placeOverride?: string) {
+    const key = `${book ?? ''}:${language}`;
     const tag = (restore === false ? 'clean:' : restore === true ? 'restore:' : 'start:') + language + ':' + (book ?? '');
+    const targetId = placeOverride ?? places?.use[language] ?? 'local';
+    const targetLabel = targetId === 'local' ? uiText("This machine") : places?.places.find(p => p.placeId === targetId)?.label ?? targetId;
     setAsking(tag); setAskProblem('');
+    setStartFailures(prev => { if (!(key in prev)) return prev; const next = { ...prev }; delete next[key]; return next; });
     try {
-      const { session } = await call(client, 'kernel.start', { projectId, language, ...(book ? { notebook: book } : {}), ...(restore !== undefined ? { restore } : {}) });
+      const { session } = await call(client, 'kernel.start', { projectId, language, ...(book ? { notebook: book } : {}), ...(placeOverride ? { place: placeOverride } : {}), ...(restore !== undefined ? { restore } : {}) });
       openSession(session);
       void again();
     }
-    catch (error) { setAskProblem(failure(error)); }
+    catch (error) {
+      const msg = failure(error);
+      setAskProblem(msg);
+      if (targetId !== 'local') {
+        setStartFailures(prev => ({ ...prev, [key]: { placeId: targetId, label: targetLabel, message: msg } }));
+      }
+    }
     finally { setAsking(''); }
   }
   async function discardCheckpoint(language: Language, book: string | null) {
@@ -275,7 +286,36 @@ export function SessionsPane({ client, snapshot, onCell, onFork, onOpenSession, 
           {!active && !ckpt && startButton(language, book, uiText("Start"))}
         </span>
       </header>
-      {!active && session?.ending === 'not-started' && session.problem && <p className="nb-login-block" role="alert">{session.problem}</p>}
+      {!active && session?.ending === 'not-started' && session.problem && !places && <p className="nb-login-block" role="alert">{session.problem}</p>}
+      {!active && places && (() => {
+        const key = `${book ?? ''}:${language}`;
+        const failed = startFailures[key]
+          ?? (session?.ending === 'not-started' && session.place
+            ? { placeId: session.place.placeId, label: session.place.label, message: session.problem || uiText("The session could not start on {0}.", session.place.label) }
+            : session?.ending === 'disconnected' && session.place
+              ? { placeId: session.place.placeId, label: session.place.label, message: uiText("The connection to {0} was lost.", session.place.label) }
+              : null);
+        if (!failed) {
+          return session?.ending === 'not-started' && session.problem
+            ? <p className="nb-login-block" role="alert">{session.problem}</p>
+            : null;
+        }
+        return (
+          <HostRecoveryBar
+            client={client}
+            projectId={projectId}
+            places={places}
+            onPlaces={setPlaces}
+            failedPlaceId={failed.placeId}
+            failedLabel={failed.label}
+            errorMessage={failed.message}
+            language={language}
+            retrying={!!asking}
+            onRetry={() => void start(language, book, undefined, failed.placeId)}
+            onAfterSwitch={nextPlaceId => void start(language, book, undefined, nextPlaceId)}
+          />
+        );
+      })()}
       {blocked && <p className="nb-login-block" role="status">{uiText("Login host · New cells blocked.")} {target?.slurm ? canSave ? uiText("Stop to save eligible values, or restart clean on Slurm.") : uiText("Restart on Slurm to run code on a compute node.") : uiText("Choose a partition in Servers → Edit, then restart.")}</p>}
       {active && running && (
         <div className="nb-proc-running-card">
@@ -314,6 +354,9 @@ export function SessionsPane({ client, snapshot, onCell, onFork, onOpenSession, 
           </>}
           {active.program && <div><dt>{uiText("Program")}</dt><dd><code>{active.program}</code>{environmentOf(active) && <small> · {environmentOf(active)}</small>}</dd></div>}
           <div><dt>{uiText("Process")}</dt><dd>{active.pid ? <code>{active.pid}</code> : uiText("not reported yet")} <small>· {active.cells} {active.cells === 1 ? uiText("cell") : uiText("cells")}{waiting ? uiText(", {0} waiting", waiting) : ''} · {active.variables.length + active.variablesOmitted} {active.variables.length + active.variablesOmitted === 1 ? uiText("value") : uiText("values")}{held ? ` (${bytesText(held)})` : ''}</small></dd></div>
+          <div><dt>{uiText("Last heartbeat")}</dt><dd title={(active.lastHeartbeatAt ?? sample?.at ?? active.variablesAt ?? active.startedAt) ? when(active.lastHeartbeatAt ?? sample?.at ?? active.variablesAt ?? active.startedAt).full : undefined}>
+            {formatHeartbeatAge(active.lastHeartbeatAt ?? sample?.at ?? active.variablesAt ?? active.startedAt, now)}
+          </dd></div>
           <div><dt>{uiText("Started")}</dt><dd title={when(active.startedAt).full}>{(() => {
             const startedMs = Date.parse(active.startedAt);
             const elapsed = Math.max(now, Date.now()) - startedMs;

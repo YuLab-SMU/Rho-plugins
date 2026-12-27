@@ -57,7 +57,7 @@ const slurm = obj({
 // setup: shell lines run in the folder before a session starts there (module load, conda activate).
 // via Hoploom: destination is the server's name there. A place named without via is reached
 // through Hoploom when Hoploom manages a server of that name, and with ssh otherwise.
-export const placeSchema = obj({ placeId, label: text, via: { enum: [...vias] }, destination, folder, setup: { type: 'string', maxLength: 4096 }, by: text, at: time, check: maybe(placeCheckSchema), slurm }, ['placeId', 'label', 'via', 'destination', 'folder', 'setup', 'by', 'at', 'check']);
+export const placeSchema = obj({ placeId, label: text, via: { enum: [...vias] }, destination, folder, setup: { type: 'string', maxLength: 4096 }, by: text, at: time, check: maybe(placeCheckSchema), lastHeartbeatAt: maybe(time), slurm }, ['placeId', 'label', 'via', 'destination', 'folder', 'setup', 'by', 'at', 'check']);
 export const placeInput = obj({ placeId, label: { type: 'string', maxLength: 80 }, via: { enum: [...vias] }, destination, folder, setup: { type: 'string', maxLength: 4096 }, slurm: maybe(slurm) }, ['placeId', 'destination', 'folder']);
 // A file copied from a place into the project, with the size, time and digest it had there.
 export const copySchema = obj({ placeId, path: text, to: text, bytes: { type: 'integer', minimum: 0 }, modifiedAt: maybe(time), sha256: { type: 'string', pattern: '^[a-f0-9]{64}$' }, copiedAt: time, by: text });
@@ -133,6 +133,7 @@ export const sessionSchema = obj({
   // The checkpoint saved from this session, and the checkpoint this session restored on start.
   checkpointId: maybe(checkpointId),
   restoredFrom: maybe(restoredFromSchema),
+  lastHeartbeatAt: maybe(time),
 }, ['sessionId', 'language', 'state', 'version', 'pid', 'startedAt', 'startedBy', 'endedAt', 'ending', 'stop', 'problem', 'variables', 'variablesOmitted', 'variablesAt', 'cells']);
 // A described plot names what it drew: its describer, layers, marks and how many are bound to rows.
 export const figureSummarySchema = obj({ describer: text, kind: { type: 'string' }, title: { type: 'string' }, layers: { type: 'integer', minimum: 0 }, marks: { type: 'integer', minimum: 0 }, bound: { type: 'integer', minimum: 0 }, geoms: { type: 'array', items: { type: 'string' } } }, ['describer', 'layers', 'marks', 'bound', 'geoms']);

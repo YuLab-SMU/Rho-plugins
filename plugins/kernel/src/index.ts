@@ -5,7 +5,7 @@ import { run, queue } from './run-queue.js';
 import { feedAnswers, wireSupervisorStreams, connectSupervisor, recoveredSession, blockReplay, clearCurrent, retiredCompletion, acceptAttachment, reattachSupervised, wireRemoteShimChild, connectRemoteAttach, reattachRemoteLive, reattachRemoteFromLease } from './session-attachment.js';
 import { ensure } from './session-launch.js';
 import { take, hold, marked, printed, resume, signal, remoteRunner, pump, cancelDispatch, append, answer, finish, end } from './runner-output.js';
-import { placeState, savePlaces, placeOf, resources, places, setPlace, check, disconnectFiles, browse, connectFiles, list, serverDocument, copy, servers, serverSkill } from './remote-places.js';
+import { placeState, savePlaces, placeOf, resources, places, setPlace, check, disconnectFiles, browse, connectFiles, list, serverDocument, copy, servers, serverSkill, touchPlaceHeartbeat } from './remote-places.js';
 import { parseSkillFile, digest, type ProjectRecords, requireThat, confined, stateDirectory, readJson, now, atomicBytes } from '@rho-workspace/plugin-contracts';
 import { readFileSync, constants as fsConstants } from 'node:fs';
 import { notebookPattern, completionTypes } from './contract.js';
@@ -62,6 +62,7 @@ export class KernelHost {
     const host = this;
     return {
       get acceptAttachment() { return host.acceptAttachment.bind(host); },
+      get afterSave() { return host.afterSave.bind(host); },
       get answer() { return host.answer.bind(host); },
       get append() { return host.append.bind(host); },
       get armSlurmSave() { return host.armSlurmSave.bind(host); },
@@ -73,6 +74,7 @@ export class KernelHost {
       get changed() { return host.changed.bind(host); },
       get checkpointOf() { return host.checkpointOf.bind(host); },
       get checkpoints() { return host.checkpoints; },
+      set checkpoints(value: CheckpointRecord[]) { host.checkpoints = value; },
       get clearCurrent() { return host.clearCurrent.bind(host); },
       get closingFiles() { return host.closingFiles; },
       get commitAnswer() { return host.commitAnswer.bind(host); },
@@ -134,6 +136,7 @@ export class KernelHost {
       get stopSupervisor() { return host.stopSupervisor.bind(host); },
       get supervisorSeqs() { return host.supervisorSeqs; },
       get take() { return host.take.bind(host); },
+      get touchPlaceHeartbeat() { return host.touchPlaceHeartbeat.bind(host); },
       get transport() { return host.transport.bind(host); },
       get unresolved() { return host.unresolved; },
       get upsertReceipt() { return host.upsertReceipt.bind(host); },
@@ -1258,6 +1261,7 @@ export class KernelHost {
   }
   private placeState = placeState.bind(this.operations);
   private savePlaces = savePlaces.bind(this.operations);
+  private touchPlaceHeartbeat = touchPlaceHeartbeat.bind(this.operations);
   private placeOf = placeOf.bind(this.operations);
   // Observe the original live connection only. Never load a cold session or follow a changed place.
   private resourceReads = new Map<string, ReturnType<typeof sampleResources>>();

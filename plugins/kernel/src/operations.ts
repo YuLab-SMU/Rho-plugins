@@ -81,9 +81,10 @@ export const operationContracts = {
     requires: [] as string[], effect: 'read' as const,
   },
   // Names a place (or renames, moves or changes its setup), removes one, or chooses where each
-  // language's next session starts.
+  // language's next session starts. Passing force: true alongside remove detaches any live
+  // sessions and drops orphaned checkpoints bound to an unreachable environment.
   'kernel.place.set': {
-    inputSchema: { ...obj({ place: placeInput, remove: placeId, use: obj({ r: placeRef, python: placeRef }, []) }, []), minProperties: 1 },
+    inputSchema: { ...obj({ place: placeInput, remove: placeId, force: { type: 'boolean' }, use: obj({ r: placeRef, python: placeRef }, []) }, []), minProperties: 1 },
     outputSchema: placesSchema,
     requires: [] as string[], effect: 'metadata' as const,
   },

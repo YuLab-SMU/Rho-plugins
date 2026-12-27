@@ -5,6 +5,7 @@ import type { KernelHostPorts } from './index.js';
 import { requireThat, now, confined, digest, atomicBytes } from '@rho-workspace/plugin-contracts';
 import type { Places, Language } from './kernel-types.js';
 import { sampleResources } from './session-resources.js';
+import { sessionSummarySnapshot } from './kernel-history.js';
 import { slot, within } from './runner-io.js';
 import { slurmTiming } from './slurm-time.js';
 import { type Place, checkCommand, type PlaceCheck, readCheck, listCommand, readList, copyCommand, readCopy, type Copy } from './places.js';
@@ -17,12 +18,29 @@ export function placeState(this: KernelHostPorts) {
   return this.placesRead ??= this.folder().then(async folder => {
     const state = await (this.options.metadata ?? fileMetadata).readJson<Partial<Places>>(path.join(folder, 'places.json'), {});
     // Places named before Hoploom was known are reached with ssh.
-    return { places: (state.places ?? []).map(p => ({ ...p, via: p.via ?? 'ssh' })), use: { r: state.use?.r ?? 'local', python: state.use?.python ?? 'local' }, copies: state.copies ?? [] };
+    return {
+      places: (state.places ?? []).map(p => ({
+        ...p,
+        via: p.via ?? 'ssh',
+        lastHeartbeatAt: p.lastHeartbeatAt ?? (p.check?.ok ? p.check.at : null),
+      })),
+      use: { r: state.use?.r ?? 'local', python: state.use?.python ?? 'local' },
+      copies: state.copies ?? [],
+    };
   });
 }
 export function savePlaces(this: KernelHostPorts, state: Places) {
   this.placesWriting = this.placesWriting.catch(() => {}).then(async () => (this.options.metadata ?? fileMetadata).atomicJson(path.join(await this.folder(), 'places.json'), state));
   return this.placesWriting.then(() => this.options.onChange?.());
+}
+export function touchPlaceHeartbeat(this: KernelHostPorts, placeId: string, at = now(), immediate = false) {
+  void this.placeState().then(state => {
+    const current = state.places.find(p => p.placeId === placeId);
+    if (!current) return;
+    if (!immediate && current.lastHeartbeatAt && Date.parse(at) - Date.parse(current.lastHeartbeatAt) < 15_000) return;
+    current.lastHeartbeatAt = at;
+    return this.savePlaces(state);
+  }).catch(() => {});
 }
 export async function placeOf(this: KernelHostPorts, placeId: string) {
   const place = (await this.placeState()).places.find(p => p.placeId === placeId);
@@ -41,6 +59,8 @@ export async function resources(this: KernelHostPorts, sessionId: string) {
     .then(sample => {
       requireThat(this.live.get(slot(live.record.language, live.record.notebook)) === live && live.record.pid === pid && !live.remoteShim?.detached && !live.stopping,
         'condition', 'The session changed during the resource check.');
+      live.record.lastHeartbeatAt = sample.at;
+      if (live.place) this.touchPlaceHeartbeat(live.place.placeId, sample.at);
       const timing = live.record.slurmTime, slurm = live.record.place?.slurm;
       if (timing && slurm && sample.slurm === 'job' && sample.jobState === 'RUNNING' &&
           sample.jobId === live.record.jobId && timing.status !== 'saving' && !this.closingFiles) {
@@ -65,7 +85,7 @@ export async function places(this: KernelHostPorts) { return structuredClone(awa
 // A server Hoploom manages is reached through it unless ssh is named: Hoploom holds its
 // login and settings, which ssh alone does not have. A place on such a server stays with
 // Hoploom when it is changed on the same server, even while Hoploom cannot be asked.
-export async function setPlace(this: KernelHostPorts, input: { place?: { placeId: string; label?: string; via?: Place['via']; destination: string; folder: string; setup?: string; slurm?: Place['slurm'] | null }; remove?: string; use?: Partial<Record<Language, string>> }, by: string) {
+export async function setPlace(this: KernelHostPorts, input: { place?: { placeId: string; label?: string; via?: Place['via']; destination: string; folder: string; setup?: string; slurm?: Place['slurm'] | null }; remove?: string; force?: boolean; use?: Partial<Record<Language, string>> }, by: string) {
   await this.load();
   const was = input.place && input.place.via !== 'ssh' ? (await this.placeState()).places.find(x => x.placeId === input.place!.placeId) : undefined;
   const kept = was && was.via !== 'ssh' && was.destination.toLowerCase() === input.place!.destination.toLowerCase() ? was.destination : null;
@@ -91,7 +111,19 @@ export async function setPlace(this: KernelHostPorts, input: { place?: { placeId
         requireThat(known?.slurm || ![...this.live.values()].some(l => l.place?.placeId === p.placeId &&
           (l.record.state !== 'idle' || l.queue.length)), 'conflict', 'Wait for the direct session to finish its current cells before enabling Slurm.');
       }
-      const next: Place = { ...(slurm ? { slurm } : {}), placeId: p.placeId, label: p.label?.trim() || p.placeId, via, destination, folder: p.folder, setup, by, at: now(), check: same ? known.check : null };
+      const next: Place = {
+        ...(slurm ? { slurm } : {}),
+        placeId: p.placeId,
+        label: p.label?.trim() || p.placeId,
+        via,
+        destination,
+        folder: p.folder,
+        setup,
+        by,
+        at: now(),
+        check: same ? known.check : null,
+        lastHeartbeatAt: same ? (known.lastHeartbeatAt ?? (known.check?.ok ? known.check.at : null)) : null,
+      };
       if (known && (known.destination !== destination || known.folder !== p.folder || known.via !== via)) {
         // The local files stay, but they no longer describe this source.
         state.copies = state.copies.filter(c => c.placeId !== p.placeId);
@@ -100,8 +132,57 @@ export async function setPlace(this: KernelHostPorts, input: { place?: { placeId
       state.places = known ? state.places.map(x => x === known ? next : x) : [...state.places, next];
     }
     if (input.remove) {
-      requireThat(!this.checkpoints.some(c => c.place?.placeId === input.remove), 'conflict', 'Discard the saved checkpoints at this place before removing it.');
-      requireThat(![...this.live.values()].some(l => l.place?.placeId === input.remove), 'conflict', 'A live session runs there. Stop it before removing the place.');
+      const boundCheckpoints = this.checkpoints.filter(c => c.place?.placeId === input.remove);
+      const boundLive = [...this.live.entries()].filter(([, l]) => l.place?.placeId === input.remove);
+      if (!input.force) {
+        requireThat(boundCheckpoints.length === 0, 'conflict', 'Discard the saved checkpoints at this place before removing it.');
+        requireThat(boundLive.length === 0, 'conflict', 'A live session runs there. Stop it before removing the place.');
+      } else if (boundCheckpoints.length > 0 || boundLive.length > 0) {
+        const stoppedAt = now();
+        for (const [key, live] of boundLive) {
+          live.stopping = true;
+          clearTimeout(live.timer);
+          clearTimeout(live.release);
+          clearTimeout(live.slurmTimer);
+          this.stopSupervisor(live);
+          this.endRunnerInput(live);
+          void this.signal(live, 'SIGTERM');
+          if (live.child) {
+            for (const stream of live.child.stdio) stream?.removeAllListeners('data');
+            live.child.removeAllListeners('close');
+          }
+          if (live.remoteShim) void fs.rm(live.remoteShim.leaseFile, { force: true }).catch(() => {});
+          Object.assign(live.record, {
+            state: 'ended',
+            endedAt: stoppedAt,
+            ending: 'stopped',
+            stop: { by, at: stoppedAt },
+            problem: live.record.problem ?? 'Environment removed.',
+          });
+          if (live.current) {
+            Object.assign(live.current, { state: 'unknown', endedAt: stoppedAt, problem: 'Environment removed while this cell ran.' });
+            this.upsertReceipt(live.current);
+            this.finish(live.current);
+          }
+          for (const cell of live.queue) {
+            Object.assign(cell, { state: 'not-run', endedAt: stoppedAt, problem: 'Environment removed before this cell ran.' });
+            this.upsertReceipt(cell);
+            this.finish(cell);
+          }
+          live.queue.length = 0;
+          live.current = null;
+          const snap = sessionSummarySnapshot(live.record);
+          for (const r of this.receipts) if (r.session && r.sessionId === live.record.sessionId) r.session = snap;
+          live.resolveReady();
+          live.settle();
+          this.live.delete(key);
+        }
+        if (boundCheckpoints.length > 0) {
+          this.checkpoints = this.checkpoints.filter(c => c.place?.placeId !== input.remove);
+        }
+        await this.save();
+        this.afterSave();
+      }
       this.disconnectFiles(input.remove);
       state.places = state.places.filter(p => p.placeId !== input.remove);
       state.copies = state.copies.filter(c => c.placeId !== input.remove);
@@ -123,7 +204,11 @@ export async function check(this: KernelHostPorts, placeId: string, by: string) 
   const run = await this.transport(place).run(place, checkCommand(place), { timeoutMs: this.limits.remoteCheckTimeoutMs, maxBytes: 65536 });
   const check: PlaceCheck = { at: now(), by, ms: Date.now() - started, ...readCheck(run) };
   const state = await this.placeState(), current = state.places.find(p => p.placeId === placeId);
-  if (current && current.via === place.via && current.destination === place.destination && current.folder === place.folder && current.setup === place.setup) { current.check = check; await this.savePlaces(state); }
+  if (current && current.via === place.via && current.destination === place.destination && current.folder === place.folder && current.setup === place.setup) {
+    current.check = check;
+    if (check.ok) current.lastHeartbeatAt = check.at;
+    await this.savePlaces(state);
+  }
   return { placeId, check };
 }
 
@@ -174,10 +259,15 @@ export async function list(this: KernelHostPorts, placeId: string, sub = '') {
   const link = this.browse(place);
   if (link) {
     const listing = await link.list(sub);
-    return { placeId, path: sub, readAt: now(), ...listing };
+    const readAt = now();
+    this.touchPlaceHeartbeat(placeId, readAt);
+    return { placeId, path: sub, readAt, ...listing };
   }
   const run = await this.transport(place).run(place, listCommand(place, sub), { timeoutMs: this.limits.remoteListTimeoutMs, maxBytes: this.limits.remoteListBytes });
-  return { placeId, path: sub, readAt: now(), ...readList(run, this.limits.remoteEntries) };
+  const parsed = readList(run, this.limits.remoteEntries);
+  const readAt = now();
+  this.touchPlaceHeartbeat(placeId, readAt);
+  return { placeId, path: sub, readAt, ...parsed };
 }
 
 // A direct document is scoped to the exact location selected in Files. It never
@@ -226,8 +316,11 @@ export async function copy(this: KernelHostPorts, placeId: string, file: string,
     requireThat(await localDigest() === present, 'conflict', `${to} changed locally during the copy. Refresh Files.`, { path: to });
     await fs.mkdir(path.dirname(await confined(this.root, to, true)), { recursive: true });
     await atomicBytes(await confined(this.root, to, true), data);
-    const copy: Copy = { placeId, path: file, to, bytes: data.length, modifiedAt, sha256: digest(data), copiedAt: now(), by };
+    const copiedAt = now();
+    const copy: Copy = { placeId, path: file, to, bytes: data.length, modifiedAt, sha256: digest(data), copiedAt, by };
     state.copies = [...state.copies.filter(c => c.to !== to), copy].slice(-this.limits.maxCopies);
+    const targetPlace = state.places.find(p => p.placeId === placeId);
+    if (targetPlace) targetPlace.lastHeartbeatAt = copiedAt;
     await this.savePlaces(state);
     return { copy };
   });

@@ -62,6 +62,7 @@ export interface SessionRecord {
   // The checkpoint saved from this session, and the checkpoint this session restored on start.
   checkpointId?: string | null;
   restoredFrom?: RestoredFrom | null;
+  lastHeartbeatAt?: string | null;
 }
 export interface SessionPlace { slurm?: Place['slurm']; placeId: string; label: string; destination: string; folder: string }
 export type { Copy, Place, PlaceCheck, RemoteEntry } from './places.js';

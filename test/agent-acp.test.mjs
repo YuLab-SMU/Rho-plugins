@@ -308,7 +308,20 @@ test('installed ACP Agents are found on PATH by their own command, starting noth
     await fs.mkdir(path.join(home, 'profiles', 'acp'), { recursive: true }); await fs.writeFile(path.join(home, 'profiles', 'acp', 'package.json'), '{}');
     assert.deepEqual(installedAcpAgents({ PATH: bin, DSH_HOME: home }).map(a => a.id), ['dsh', 'kimi']);
     assert.equal(knownAcpAgent({ file: path.join(bin, program('kimi')), args: ['acp'] })?.name, 'Kimi Code');
+    assert.equal(knownAcpAgent({ file: path.join(bin, program('agy')), args: ['acp'] })?.name, 'Antigravity');
     assert.equal(knownAcpAgent({ file: path.join(bin, program('kimi')), args: [] }), null);
+    // User-local bin directories under HOME are found when GUI PATH omits them.
+    const fakeHome = path.join(root, 'user-home');
+    const localBin = path.join(fakeHome, '.local', 'bin');
+    const opencodeBin = path.join(fakeHome, '.opencode', 'bin');
+    await fs.mkdir(localBin, { recursive: true });
+    await fs.mkdir(opencodeBin, { recursive: true });
+    await fs.writeFile(path.join(localBin, program('hermes')), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await fs.writeFile(path.join(opencodeBin, program('opencode')), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const homeEnv = process.platform === 'win32'
+      ? { PATH: path.join(root, 'empty-path'), USERPROFILE: fakeHome, DSH_HOME: path.join(root, 'no-dsh') }
+      : { PATH: path.join(root, 'empty-path'), HOME: fakeHome, DSH_HOME: path.join(root, 'no-dsh') };
+    assert.deepEqual(installedAcpAgents(homeEnv).map(a => a.id), ['hermes', 'opencode']);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 test('an Agent that exits before it answers is reported with the last line it printed', async () => {

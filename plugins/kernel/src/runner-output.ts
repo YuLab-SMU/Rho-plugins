@@ -12,6 +12,9 @@ import { lineageLimits } from './kernel-limits.js';
 import { sessionSummarySnapshot } from './kernel-history.js';
 
 export function take(this: KernelHostPorts, live: Live, msg: unknown) {
+  const seenAt = now();
+  live.record.lastHeartbeatAt = seenAt;
+  if (live.place) this.touchPlaceHeartbeat(live.place.placeId, seenAt);
   const kind = (msg as any)?.kind;
   if (['inspected', 'completed', 'checkpointed', 'restored'].includes(kind)) {
     const looking = live.looking;
@@ -183,6 +186,7 @@ export async function answer(this: KernelHostPorts, live: Live, msg: any, frame?
       typeof msg.jobId === 'string' && /^\d{1,12}$/.test(msg.jobId) && typeof msg.host === 'string' &&
       typeof msg.loginHost === 'string' && msg.loginHost && msg.host && msg.host.split('.')[0] !== msg.loginHost) {
     record.jobId = msg.jobId; record.host = msg.host; record.loginHost = msg.loginHost;
+    record.lastHeartbeatAt = now();
     record.slurmTime = { ...slurmTiming(Date.now(), record.place.slurm.minutes, this.limits.slurmCheckpointLeadMs, msg.elapsed, msg.timeLimit), status: 'scheduled' };
     this.changed();
     return;
@@ -204,6 +208,7 @@ export async function answer(this: KernelHostPorts, live: Live, msg: any, frame?
       variables: msg.variables?.items ?? [],
       variablesOmitted: msg.variables?.omitted ?? 0,
       variablesAt: now(),
+      lastHeartbeatAt: now(),
       host: typeof msg.host === 'string' ? msg.host.slice(0, 256) : null,
     });
     if (live.place) {

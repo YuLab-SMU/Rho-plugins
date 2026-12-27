@@ -4,7 +4,7 @@ import { statements, unfinished } from './statements.js';
 import { cellRelations, type CellRelations, type LineageCell } from './lineage.js';
 import { CellScriptFlow } from './ui-flow.js';
 import { Icon } from './ui-icons.js';
-import { PlaceChip, PlacePopover, usePlaces, whereOf } from './ui-servers.js';
+import { PlaceChip, PlacePopover, usePlaces, whereOf, HostRecoveryBar } from './ui-servers.js';
 import { firstNotebook, showNotebook, takeCell, takePlot, useAskedCell, useAskedPlot, useShownNotebook } from './ui-notebook-target.js';
 import { PlotIssue, PlotSessions } from './ui-plot-install.js';
 import { notebookName, NotebookPick } from './ui-notebook-pick.js';
@@ -1099,7 +1099,31 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
     : [];
   const existing = elsewhereOnSlurm[0];
   const failedStart = currentSession?.ending === 'not-started' && currentSession.problem;
-  const jobNotice = !scope && failedStart && (form === 'console' || !cells.length || !rows.some(row => 'session' in row && row.session === currentSession && row.edge === 'end'))
+  const activeTargetId = places?.use[shownLanguage] ?? 'local';
+  const remoteFailure = !scope && places && (!currentSession || currentSession.state === 'ended')
+    ? (currentSession?.ending === 'not-started' && currentSession.place
+      ? { placeId: currentSession.place.placeId, label: currentSession.place.label, message: currentSession.problem || uiText("Could not start session on {0}.", currentSession.place.label) }
+      : currentSession?.ending === 'disconnected' && currentSession.place
+        ? { placeId: currentSession.place.placeId, label: currentSession.place.label, message: uiText("The connection to {0} was lost.", currentSession.place.label) }
+        : runProblem && activeTargetId !== 'local'
+          ? { placeId: activeTargetId, label: places.places.find(p => p.placeId === activeTargetId)?.label ?? activeTargetId, message: runProblem }
+          : null)
+    : null;
+  const jobNotice = remoteFailure
+    ? <HostRecoveryBar
+        client={client}
+        projectId={projectId}
+        places={places!}
+        onPlaces={setPlaces}
+        failedPlaceId={remoteFailure.placeId}
+        failedLabel={remoteFailure.label}
+        errorMessage={remoteFailure.message}
+        language={shownLanguage}
+        retrying={busy}
+        onRetry={draft.trim() ? () => void run(draft, shownLanguage) : undefined}
+        onAfterSwitch={() => { setRunProblem(''); if (draft.trim()) void run(draft, shownLanguage); }}
+      />
+    : !scope && failedStart && (form === 'console' || !cells.length || !rows.some(row => 'session' in row && row.session === currentSession && row.edge === 'end'))
     ? <p className="inline-error" role="alert">{failedStart}</p>
     : existing && <div className="nb-job-notice">
     <span>{uiText("Run starts a new Slurm job.")}</span>

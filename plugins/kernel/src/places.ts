@@ -13,7 +13,7 @@ export { destinationPattern, folderPattern, placeIdPattern, serverPattern } from
 // Windows ssh opens a connection for each request. Login banners are not answers. For Slurm places
 // the login host relays the session and the compute node runs the environment setup.
 export interface SlurmRequest { partition: string; cpus: number; memoryMiB: number; minutes: number }
-export interface Place { slurm?: SlurmRequest; placeId: string; label: string; via: 'ssh' | 'hoploom' | 'serverctl'; destination: string; folder: string; setup: string; by: string; at: string; check: PlaceCheck | null }
+export interface Place { slurm?: SlurmRequest; placeId: string; label: string; via: 'ssh' | 'hoploom' | 'serverctl'; destination: string; folder: string; setup: string; by: string; at: string; check: PlaceCheck | null; lastHeartbeatAt?: string | null }
 // What one connection observed: the system, the machine's name, the folder as the server
 // resolved it (null when it is not there), R and Python with the packages a session needs.
 export interface PlaceCheck {

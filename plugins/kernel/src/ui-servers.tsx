@@ -32,6 +32,165 @@ function FileName({ name }: { name: string }) {
 const size = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 const day = (iso: string) => { const d = new Date(iso); return d.toDateString() === new Date().toDateString() ? at(iso) : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }); };
 
+export type EnvironmentStatus = 'online' | 'offline' | 'unchecked';
+
+export function placeHeartbeatAt(place: Place, liveSessions?: readonly Session[]): string | null {
+  const candidates: string[] = [];
+  if (place.lastHeartbeatAt) candidates.push(place.lastHeartbeatAt);
+  if (place.check?.ok && place.check.at) candidates.push(place.check.at);
+  for (const s of liveSessions ?? []) {
+    if (s.state === 'ended' || s.place?.placeId !== place.placeId) continue;
+    const stamp = s.lastHeartbeatAt ?? s.variablesAt ?? s.startedAt;
+    if (stamp) candidates.push(stamp);
+  }
+  let best: string | null = null;
+  let bestMs = -Infinity;
+  for (const iso of candidates) {
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && ms > bestMs) { bestMs = ms; best = iso; }
+  }
+  return best;
+}
+
+export function placeStatus(place: Place, liveSessions?: readonly Session[], hoploomMissing = false): EnvironmentStatus {
+  if (liveSessions?.some(s => s.state !== 'ended' && s.place?.placeId === place.placeId)) return 'online';
+  if (hoploomMissing || (place.check && !place.check.ok)) return 'offline';
+  if (place.check?.ok || place.lastHeartbeatAt) return 'online';
+  return 'unchecked';
+}
+
+export function formatHeartbeatAge(iso: string | null | undefined, nowMs = Date.now()): string {
+  if (!iso) return uiText("No heartbeat yet");
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return uiText("No heartbeat yet");
+  const diff = Math.max(0, nowMs - ms);
+  if (diff < 45_000) return uiText("just now");
+  if (diff < 3_600_000) return uiText("{0}m ago", Math.floor(diff / 60_000));
+  if (diff < 86_400_000) return uiText("{0}h ago", Math.floor(diff / 3_600_000));
+  return day(iso);
+}
+
+// Inline recovery banner shown whenever a host connection fails (Servers, Sessions, or Notebook),
+// letting the person immediately re-select another host or fall back to this machine and retry.
+export function HostRecoveryBar({
+  client,
+  projectId,
+  places,
+  onPlaces,
+  failedPlaceId,
+  failedLabel,
+  errorMessage,
+  language,
+  onRetry,
+  onAfterSwitch,
+  onEditHost,
+  onRemoveHost,
+  retrying = false,
+}: {
+  client: UiClient;
+  projectId: string;
+  places: Places;
+  onPlaces: (next: Places) => void;
+  failedPlaceId: string;
+  failedLabel: string;
+  errorMessage?: string | null;
+  language?: Language;
+  onRetry?: () => void;
+  onAfterSwitch?: (nextPlaceId: string) => void;
+  onEditHost?: () => void;
+  onRemoveHost?: () => void;
+  retrying?: boolean;
+}) {
+  const alternatives = useMemo(() => {
+    const list: Array<{ id: string; label: string; status: EnvironmentStatus }> = [];
+    if (failedPlaceId !== 'local') list.push({ id: 'local', label: uiText("This machine"), status: 'online' });
+    for (const p of places.places) {
+      if (p.placeId === failedPlaceId) continue;
+      list.push({ id: p.placeId, label: p.label, status: placeStatus(p) });
+    }
+    return list;
+  }, [places, failedPlaceId]);
+  const preferredDefault = alternatives.find(a => a.status === 'online')?.id ?? alternatives[0]?.id ?? 'local';
+  const [picked, setPicked] = useState(preferredDefault);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState('');
+  useEffect(() => {
+    if (!alternatives.some(a => a.id === picked)) setPicked(preferredDefault);
+  }, [alternatives, picked, preferredDefault]);
+
+  async function applySwitch(targetId: string) {
+    setSwitching(true);
+    setSwitchError('');
+    try {
+      const use = language ? { [language]: targetId } : { r: targetId, python: targetId };
+      const next = await call(client, 'kernel.place.set', { projectId, use });
+      onPlaces(next);
+      onAfterSwitch?.(targetId);
+    } catch (error) {
+      setSwitchError(failure(error));
+    } finally {
+      setSwitching(false);
+    }
+  }
+
+  return (
+    <div className="sv-recovery" role="alert">
+      <div className="sv-recovery-head">
+        <Icon name="offline" size={14} />
+        <div className="sv-recovery-copy">
+          <strong>{uiText("Connection to {0} failed", failedLabel)}</strong>
+          {errorMessage && <span>{errorMessage}</span>}
+        </div>
+      </div>
+      <div className="sv-recovery-actions">
+        {alternatives.length > 0 && (
+          <div className="sv-recovery-pick">
+            <select
+              aria-label={uiText("Choose fallback host")}
+              value={picked}
+              disabled={switching}
+              onChange={e => setPicked(e.target.value)}
+            >
+              {alternatives.map(alt => (
+                <option key={alt.id} value={alt.id}>
+                  {alt.label}{alt.status === 'offline' ? ` (${uiText("Offline")})` : ''}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="primary sv-recovery-btn"
+              disabled={switching}
+              onClick={() => void applySwitch(picked)}
+            >
+              {switching ? uiText("Switching…") : onAfterSwitch ? uiText("Switch & retry") : uiText("Switch host")}
+            </button>
+          </div>
+        )}
+        {failedPlaceId !== 'local' && picked !== 'local' && (
+          <button type="button" className="secondary sv-recovery-btn" disabled={switching} onClick={() => void applySwitch('local')}>
+            <Icon name="monitor" size={12} />
+            <span>{uiText("Use This machine")}</span>
+          </button>
+        )}
+        {onRetry && (
+          <button type="button" className="secondary sv-recovery-btn" disabled={retrying || switching} onClick={onRetry}>
+            <Icon name="refresh" size={12} />
+            <span>{retrying ? uiText("Checking…") : uiText("Retry")}</span>
+          </button>
+        )}
+        {onEditHost && (
+          <button type="button" className="text-button sv-recovery-link" onClick={onEditHost}>{uiText("Edit host")}</button>
+        )}
+        {onRemoveHost && (
+          <button type="button" className="text-button sv-recovery-link danger" onClick={onRemoveHost}>{uiText("Remove environment")}</button>
+        )}
+      </div>
+      {switchError && <p className="inline-error">{switchError}</p>}
+    </div>
+  );
+}
+
 // The project's places, read again whenever the sessions change.
 export function usePlaces(client: UiClient, projectId: string, cursor: number) {
   const [places, setPlaces] = useState<Places | null>(null);
@@ -101,6 +260,8 @@ export function PlaceChip({ client, projectId, language, session, places, onChan
   const live = session && session.state !== 'ended' ? session : undefined, chosen = places.use[language];
   const label = (id: string) => id === 'local' ? uiText("This machine") : places.places.find(p => p.placeId === id)?.label ?? id;
   const target = places.places.find(p => p.placeId === (live ? live.place?.placeId : chosen));
+  const targetStatus: EnvironmentStatus = target ? placeStatus(target, live ? [live] : []) : 'online';
+  const dotClass = targetStatus === 'online' ? 'passed' : targetStatus === 'offline' ? 'problem' : 'idle';
   const route = live?.place?.slurm ? live.host ?? 'Slurm' : target?.slurm ? (live ? uiText("Blocked") : 'Slurm') : '';
   const shown = (live ? (live.place ? live.place.label : uiText("This machine")) : label(chosen)) + (route ? ' · ' + route : '');
   const title = (uiText("Where") + " ") + languageName[language] + ' runs';
@@ -115,14 +276,30 @@ export function PlaceChip({ client, projectId, language, session, places, onChan
       if (Popover) setOpen(true);
     });
   };
-  const trigger = <><Icon name={(live ? live.place : chosen !== 'local') ? 'server' : 'monitor'} size={11} stroke={2} /><span>{shown}</span><Icon name="updown" size={10} stroke={2.2} /></>;
+  const trigger = <><span className={'sv-status-dot ' + dotClass} aria-hidden="true" /><Icon name={(live ? live.place : chosen !== 'local') ? 'server' : 'monitor'} size={11} stroke={2} /><span>{shown}</span><Icon name="updown" size={10} stroke={2.2} /></>;
   const options = <>
-    {['local', ...places.places.map(p => p.placeId)].map(id => <button key={id} type="button" aria-pressed={chosen === id} onClick={event => {
-      if (Popover) close(true);
-      else event.currentTarget.closest('details')?.removeAttribute('open');
-      choose(id);
-    }}>
-      <Icon name={id === 'local' ? 'monitor' : 'server'} size={14} /><span>{label(id)}</span>{chosen === id && <Icon name="check" size={13} />}</button>)}
+    {['local', ...places.places.map(p => p.placeId)].map(id => {
+      const p = id === 'local' ? null : places.places.find(x => x.placeId === id) ?? null;
+      const st: EnvironmentStatus = p ? placeStatus(p, live ? [live] : []) : 'online';
+      const hb = p ? placeHeartbeatAt(p, live ? [live] : []) : null;
+      const meta = !p
+        ? uiText("Online · Local")
+        : st === 'online'
+          ? uiText("Online · {0}", formatHeartbeatAge(hb))
+          : st === 'offline'
+            ? (hb ? uiText("Offline · {0}", formatHeartbeatAge(hb)) : uiText("Offline"))
+            : uiText("Not checked");
+      return <button key={id} type="button" aria-pressed={chosen === id} onClick={event => {
+        if (Popover) close(true);
+        else event.currentTarget.closest('details')?.removeAttribute('open');
+        choose(id);
+      }}>
+        <span className={'sv-status-dot ' + (st === 'online' ? 'passed' : st === 'offline' ? 'problem' : 'idle')} aria-hidden="true" />
+        <Icon name={id === 'local' ? 'monitor' : 'server'} size={14} />
+        <span className="sv-chip-opt-copy"><strong>{label(id)}</strong><small>{meta}</small></span>
+        {chosen === id && <Icon name="check" size={13} />}
+      </button>;
+    })}
     {target?.slurm && <p>{uiText("New sessions ·")} {slurmSummary(target.slurm)}</p>}
     {live && (live.place?.placeId ?? 'local') !== chosen && <p>{uiText("The live")} {languageName[language]} {uiText("session stays")} {live.place ? (uiText("on") + " ") + live.place.label : uiText("on this machine")} {uiText("until it is stopped. The next one starts on")} {label(chosen)}.</p>}
     {problem && <p className="inline-error">{problem}</p>}
@@ -146,12 +323,17 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
   // The newest session of each language of each notebook.
   const latest = useMemo(() => [...new Set((read?.sessions ?? []).map(s => s.notebook ?? null))].flatMap(book => Object.values(latestSessions(read, book))), [read]);
   const who = useAuthors(snapshot);
-  const [form, setForm] = useState<Place | 'new' | null>(null);
+  const [form, setForm] = useState<Place | 'new' | { presetServer: string } | null>(null);
   const [checking, setChecking] = useState<string[]>([]);
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [browsing, setBrowsing] = useState<{ placeId: string; path: string; focus?: string } | null>(null);
   const [reading, setReading] = useState<{ server: string; name: string } | null>(null);
   const [collapsedPlaces, setCollapsedPlaces] = useState<Record<string, boolean>>({});
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [confirmRemoveStale, setConfirmRemoveStale] = useState(false);
+  const [removing, setRemoving] = useState<string[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => { const timer = setInterval(() => setNowMs(Date.now()), 30_000); return () => clearInterval(timer); }, []);
   const { servers, again: readServers } = useServers(client, projectId);
   const request = useAsked();
   useEffect(() => { if (!onBrowse && request) setBrowsing({ placeId: request.placeId, path: request.path.replace(/\/?[^/]*$/, ''), focus: request.path.split('/').at(-1) }); }, [request?.at, !!onBrowse]);
@@ -160,6 +342,7 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
 
   const name = (by: string) => { const n = who(by).name; return n === 'You' ? 'you' : n.replace(/^An /, 'an '); };
   const sessionsOn = (placeId: string) => latest.filter((s): s is Session => !!s && (s.place?.placeId ?? 'local') === placeId);
+  const checkpointsOn = (placeId: string) => (read?.checkpoints ?? []).filter(c => (c.place?.placeId ?? 'local') === placeId);
   const allLive = latest.filter((s): s is Session => !!s && s.state !== 'ended');
   const runningLive = allLive.filter(s => s.state === 'busy' || s.state === 'starting');
   const slurmPlaces = places.places.filter(p => !!p.slurm);
@@ -171,26 +354,92 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
     void call(client, 'kernel.place.set', { projectId, use: { [language]: placeId } })
       .then(setPlaces, error => setProblems(p => ({ ...p, defaults: failure(error) })));
   };
+  const setDefaultAll = (placeId: string) => {
+    setProblems(p => ({ ...p, defaults: '' }));
+    void call(client, 'kernel.place.set', { projectId, use: { r: placeId, python: placeId } })
+      .then(setPlaces, error => setProblems(p => ({ ...p, defaults: failure(error) })));
+  };
   async function check(place: Place) {
-    setChecking(c => [...c, place.placeId]); setProblems(p => ({ ...p, [place.placeId]: '' }));
-    try { const { check } = await call(client, 'kernel.place.check', { projectId, placeId: place.placeId }, AbortSignal.timeout(65000)); setPlaces(now => now && { ...now, places: now.places.map(p => p.placeId === place.placeId && p.at === place.at ? { ...p, check } : p) }); }
+    setChecking(c => c.includes(place.placeId) ? c : [...c, place.placeId]);
+    setProblems(p => ({ ...p, [place.placeId]: '' }));
+    try {
+      const { check: result } = await call(client, 'kernel.place.check', { projectId, placeId: place.placeId }, AbortSignal.timeout(65000));
+      setPlaces(current => current && {
+        ...current,
+        places: current.places.map(p => p.placeId === place.placeId && p.at === place.at
+          ? { ...p, check: result, lastHeartbeatAt: result.ok ? result.at : (p.lastHeartbeatAt ?? null) }
+          : p),
+      });
+    }
     catch (error) { setProblems(p => ({ ...p, [place.placeId]: failure(error) })); }
     finally { setChecking(c => c.filter(x => x !== place.placeId)); }
   }
-  async function remove(place: Place) {
-    if (!window.confirm(uiText("Remove {0}? Sessions will no longer start there; files copied from it stay in the project.", place.label))) return;
-    try { setPlaces(await call(client, 'kernel.place.set', { projectId, remove: place.placeId })); if (browsing?.placeId === place.placeId) setBrowsing(null); }
-    catch (error) { setProblems(p => ({ ...p, [place.placeId]: failure(error) })); }
+  async function checkMany(list: Place[]) {
+    await Promise.all(list.map(p => check(p)));
+  }
+  async function remove(place: Place, preferForce = false) {
+    const placeLive = sessionsOn(place.placeId).filter(s => s.state !== 'ended');
+    const placeCkpts = checkpointsOn(place.placeId);
+    const needsForce = preferForce || placeLive.length > 0 || placeCkpts.length > 0;
+    setRemoving(r => r.includes(place.placeId) ? r : [...r, place.placeId]);
+    setProblems(p => ({ ...p, [place.placeId]: '' }));
+    try {
+      setPlaces(await call(client, 'kernel.place.set', { projectId, remove: place.placeId, ...(needsForce ? { force: true } : {}) }));
+      setConfirmRemoveId(cur => cur === place.placeId ? null : cur);
+      if (browsing?.placeId === place.placeId) setBrowsing(null);
+    } catch (error) {
+      const kind = (error as { error?: { kind?: string } } | null)?.error?.kind;
+      if (!needsForce && kind === 'conflict') {
+        try {
+          setPlaces(await call(client, 'kernel.place.set', { projectId, remove: place.placeId, force: true }));
+          setConfirmRemoveId(cur => cur === place.placeId ? null : cur);
+          if (browsing?.placeId === place.placeId) setBrowsing(null);
+          return;
+        } catch (forceError) {
+          setProblems(p => ({ ...p, [place.placeId]: failure(forceError) }));
+          return;
+        }
+      }
+      setProblems(p => ({ ...p, [place.placeId]: failure(error) }));
+    } finally {
+      setRemoving(r => r.filter(x => x !== place.placeId));
+    }
   }
   const registry = servers?.tool;
   const manager = legacyCli(servers) ? 'serverctl' : 'Hoploom';
+  const isMissingHoploom = (place: Place) => place.via !== 'ssh' && !!servers?.tool.ok && !servers.servers.some(s => s.server === place.destination);
+  const stalePlaces = places.places.filter(p => placeStatus(p, sessionsOn(p.placeId), isMissingHoploom(p)) === 'offline');
+  const onlineRemoteCount = places.places.filter(p => placeStatus(p, sessionsOn(p.placeId), isMissingHoploom(p)) === 'online').length;
+  const unregisteredHosts = (servers?.tool.ok ? servers.servers : []).filter(
+    s => !places.places.some(p => p.via !== 'ssh' && p.destination.toLowerCase() === s.server.toLowerCase()),
+  );
+  async function removeUnavailable() {
+    if (!stalePlaces.length) return;
+    const ids = stalePlaces.map(p => p.placeId);
+    setRemoving(r => [...new Set([...r, ...ids])]);
+    let latestPlaces = places;
+    try {
+      for (const p of stalePlaces) {
+        try {
+          latestPlaces = await call(client, 'kernel.place.set', { projectId, remove: p.placeId, force: true });
+          if (browsing?.placeId === p.placeId) setBrowsing(null);
+        } catch (error) {
+          setProblems(prev => ({ ...prev, [p.placeId]: failure(error) }));
+        }
+      }
+      setPlaces(latestPlaces);
+      setConfirmRemoveStale(false);
+    } finally {
+      setRemoving(r => r.filter(x => !ids.includes(x)));
+    }
+  }
   const showHero = places.places.length > 0 || allLive.length > 0;
-  const heroMemValue = heldBytes > 0 ? bytesText(heldBytes) : slurmMemMiB > 0 ? formatMiB(slurmMemMiB) : `${places.places.length} ${places.places.length === 1 ? uiText("host") : uiText("hosts")}`;
+  const heroMemValue = heldBytes > 0 ? bytesText(heldBytes) : slurmMemMiB > 0 ? formatMiB(slurmMemMiB) : uiText("{0} environments", places.places.length + 1);
   const heroMemSub = heldBytes > 0
     ? uiText("held across {0} live {1}", allLive.length, allLive.length === 1 ? uiText("kernel") : uiText("kernels"))
     : slurmMemMiB > 0
       ? uiText("Slurm RAM quota · {0}", slurmPlaces.map(p => p.slurm!.partition).join(', '))
-      : uiText("direct SSH / Hoploom connection");
+      : uiText("{0} online · {1} offline", onlineRemoteCount + 1, stalePlaces.length);
   const heroCpuValue = slurmCpus > 0 ? `${slurmCpus} ${slurmCpus === 1 ? 'CPU' : 'CPUs'}` : uiText("{0} live", allLive.length);
   const heroCpuSub = slurmCpus > 0
     ? uiText("Slurm preset · {0} min limit", slurmPlaces[0]!.slurm!.minutes)
@@ -199,10 +448,17 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
       : uiText("new sessions launch on demand");
   const heroMemPct = heldBytes > 0 ? Math.min(100, Math.max(10, Math.log2(heldBytes / 1024 + 1) * 5)) : slurmMemMiB > 0 ? 18 : 0;
   const heroCpuPct = runningLive.length > 0 ? Math.min(100, runningLive.length * 32) : slurmCpus > 0 ? 14 : 0;
+  const localUsedBy = languages.filter(l => places.use[l] === 'local');
+  const localIsDefaultAll = localUsedBy.length === languages.length;
+  const localLive = sessionsOn('local').filter(s => s.state !== 'ended');
+  const localHeartbeat = localLive
+    .map(s => s.lastHeartbeatAt ?? s.variablesAt ?? s.startedAt)
+    .sort()
+    .at(-1) ?? null;
 
   return <div className="nb-pane sv-pane" aria-labelledby={id}>
     <header className="sv-topbar">
-      <h2 id={id} className="sv-visually-hidden">{uiText("New sessions")}</h2>
+      <h2 id={id} className="sv-visually-hidden">{uiText("Execution environments")}</h2>
       <div className="sv-routing" aria-label={uiText("Default targets for new sessions")}>
         {languages.map(l => (
           <label key={l} className="sv-route-pill">
@@ -216,6 +472,18 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
         ))}
       </div>
       <div className="sv-topbar-right">
+        {places.places.length > 0 && (
+          <button
+            type="button"
+            className="sv-action-btn"
+            disabled={checking.length > 0}
+            title={uiText("Check online status and heartbeat for all registered environments")}
+            onClick={() => void checkMany(places.places)}
+          >
+            <Icon name="signal" size={12} />
+            <span>{checking.length > 0 ? uiText("Checking…") : uiText("Check all")}</span>
+          </button>
+        )}
         <div className="sv-registry-chip" title={registry?.program}>
           <span className="sv-registry-name">{manager}{registry?.version && ' ' + registry.version}</span>
           <span className="sv-registry-count">{!servers ? uiText("Reading…") : registry?.ok ? `${servers.servers.length} ${servers.servers.length === 1 ? uiText("host") : uiText("hosts")}` : uiText("Unavailable")}</span>
@@ -237,39 +505,103 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
           <span className="nb-meter-track hero" aria-hidden="true"><span className="nb-meter-fill cpu" style={{ width: `${heroCpuPct}%` }} /></span>
         </div>
         <div className="nb-hero-count">
-          <strong>{places.places.length}</strong>
-          <span>{places.places.length === 1 ? uiText("remote") : uiText("remotes")} · {allLive.length} {uiText("live")}</span>
+          <strong>{places.places.length + 1}</strong>
+          <span>{onlineRemoteCount + 1} {uiText("online")} · {allLive.length} {uiText("live")}</span>
         </div>
       </section>
     )}
 
+    {stalePlaces.length > 0 && (
+      <div className="sv-stale-banner" role="status">
+        <Icon name="offline" size={14} />
+        <span>{uiText("{0} unreachable {1}", stalePlaces.length, stalePlaces.length === 1 ? uiText("environment") : uiText("environments"))}</span>
+        <div className="sv-stale-actions">
+          <button type="button" className="secondary sv-recovery-btn" disabled={checking.length > 0 || removing.length > 0} onClick={() => void checkMany(stalePlaces)}>
+            <Icon name="refresh" size={12} /><span>{uiText("Retry offline")}</span>
+          </button>
+          {confirmRemoveStale ? (
+            <>
+              <button type="button" className="text-button sv-recovery-link danger" disabled={removing.length > 0} onClick={() => void removeUnavailable()}>
+                {removing.length > 0 ? uiText("Removing…") : uiText("Confirm remove ({0})", stalePlaces.length)}
+              </button>
+              <button type="button" className="text-button sv-recovery-link" disabled={removing.length > 0} onClick={() => setConfirmRemoveStale(false)}>
+                {uiText("Cancel")}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="text-button sv-recovery-link danger" disabled={removing.length > 0} onClick={() => setConfirmRemoveStale(true)}>
+              {uiText("Remove unavailable")}
+            </button>
+          )}
+        </div>
+      </div>
+    )}
+
     {allLive.length > 0 && <p className="sv-lede">{uiText("Changing default targets only affects newly started sessions.")}</p>}
 
-    {sessionsOn('local').some(s => s.state !== 'ended') && <div className="sv-place sv-local">
-      <div className="sv-place-head">
-        <span className="sv-status-dot passed" aria-hidden="true" />
-        <Icon name="monitor" size={15} />
-        <strong>{uiText("This machine")}</strong>
-        <span className="sv-via">{uiText("Local")}</span>
-      </div>
-      <Sessions sessions={sessionsOn('local')} />
-    </div>}
+    {(form === 'new' || (form && typeof form === 'object' && 'presetServer' in form)) && (
+      <PlaceForm
+        client={client}
+        projectId={projectId}
+        places={places.places}
+        servers={servers}
+        initialServer={typeof form === 'object' && 'presetServer' in form ? form.presetServer : undefined}
+        onDone={(next, added) => { setForm(null); if (next) setPlaces(next); if (added) void check(added); }}
+      />
+    )}
 
-    {form === 'new' && <PlaceForm client={client} projectId={projectId} places={places.places} servers={servers} onDone={(next, added) => { setForm(null); if (next) setPlaces(next); if (added) void check(added); }} />}
+    <ul className="sv-places" aria-label={uiText("Registered environments")}>
+      <li className="sv-place sv-local" data-place-id="local" data-env-status="online">
+        <div className="sv-place-head">
+          <span className="sv-status-dot passed" aria-hidden="true" />
+          <Icon name="monitor" size={15} />
+          <strong>{uiText("This machine")}</strong>
+          <span className="sv-state-pill online">{uiText("Online")}</span>
+          <span className="sv-heartbeat" title={localHeartbeat ? new Date(localHeartbeat).toLocaleString() : uiText("Local runtime ready")}>
+            <Icon name="clock" size={11} />
+            <span>{localHeartbeat ? uiText("Heartbeat {0}", formatHeartbeatAge(localHeartbeat, nowMs)) : uiText("Local runtime")}</span>
+          </span>
+          {localUsedBy.length > 0 && (
+            <span className="sv-default-tag">
+              {localIsDefaultAll ? uiText("Default") : uiText("Default · {0}", localUsedBy.map(l => languageName[l]).join(' & '))}
+            </span>
+          )}
+          <div className="sv-head-actions">
+            {!localIsDefaultAll && (
+              <button type="button" className="sv-action-btn" onClick={() => setDefaultAll('local')}>
+                <Icon name="check" size={12} /><span>{uiText("Set as default")}</span>
+              </button>
+            )}
+          </div>
+        </div>
+        {localLive.length > 0 && (
+          <div className="sv-place-body">
+            <Sessions sessions={localLive} />
+          </div>
+        )}
+      </li>
 
-    <ul className="sv-places">
       {places.places.map(place => {
         const busy = checking.includes(place.placeId), lost = sessionsOn(place.placeId).filter(s => s.ending === 'disconnected');
         const placeLive = sessionsOn(place.placeId).filter(s => s.state !== 'ended');
+        const placeCkpts = checkpointsOn(place.placeId);
         const managed = place.via !== 'ssh' ? servers?.servers.find(s => s.server === place.destination) : undefined;
-        const isEditing = form !== 'new' && form?.placeId === place.placeId;
+        const missingFromHoploom = isMissingHoploom(place);
+        const isEditing = !!(form && typeof form === 'object' && 'placeId' in form && form.placeId === place.placeId);
         const isCollapsed = !isEditing && !!collapsedPlaces[place.placeId];
+        const envStatus = placeStatus(place, placeLive, missingFromHoploom);
+        const lastHb = placeHeartbeatAt(place, placeLive);
         const missing = place.check?.ok
           ? [place.check.r && place.check.jsonlite === false && 'jsonlite', place.check.python && place.check.matplotlib === false && 'matplotlib'].filter((x): x is string => Boolean(x))
           : [];
-        const statusTone = busy ? 'checking' : !place.check ? 'idle' : !place.check.ok ? 'problem' : (missing.length > 0 || !place.check.r || !place.check.python) ? 'warn' : 'passed';
+        const statusTone = busy ? 'checking' : envStatus === 'offline' ? 'problem' : envStatus === 'unchecked' ? 'idle' : (missing.length > 0 || !place.check?.r || !place.check?.python) && place.check ? 'warn' : 'passed';
         const usedBy = languages.filter(l => places.use[l] === place.placeId);
-        return <li key={place.placeId} className={'sv-place' + (browsing?.placeId === place.placeId ? ' open' : '') + (isCollapsed ? ' collapsed' : '')}>
+        const isDefaultAll = usedBy.length === languages.length;
+        const offlineReason = problems[place.placeId]
+          || (place.check && !place.check.ok ? place.check.problem : null)
+          || (missingFromHoploom ? uiText("Hoploom cannot find {0}. Refresh saved hosts or edit.", place.destination) : null)
+          || (lost[0] ? uiText("The {0} session lost its connection at {1}.", languageName[lost[0].language], at(lost[0].endedAt!)) : null);
+        return <li key={place.placeId} data-place-id={place.placeId} data-env-status={envStatus} className={'sv-place' + (browsing?.placeId === place.placeId ? ' open' : '') + (isCollapsed ? ' collapsed' : '') + (envStatus === 'offline' ? ' is-offline' : '')}>
           {isEditing
             ? <PlaceForm client={client} projectId={projectId} places={places.places} servers={servers} editing={place} onDone={(next, changed) => { setForm(null); if (next) setPlaces(next); if (changed) void check(changed); }} />
             : <>
@@ -287,11 +619,27 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
                 <Icon name="server" size={15} />
                 <strong title={place.label}>{place.label}</strong>
                 <span className="sv-via">{place.via === 'ssh' ? 'SSH' : manager}</span>
+                <span className={'sv-state-pill ' + (busy ? 'checking' : envStatus)}>
+                  {busy ? uiText("Checking…") : envStatus === 'online' ? uiText("Online") : envStatus === 'offline' ? uiText("Offline") : uiText("Not checked")}
+                </span>
+                <span className="sv-heartbeat" title={lastHb ? uiText("Last heartbeat · {0}", new Date(lastHb).toLocaleString()) : uiText("No successful connection recorded yet")}>
+                  <Icon name="clock" size={11} />
+                  <span>{lastHb ? uiText("Heartbeat {0}", formatHeartbeatAge(lastHb, nowMs)) : uiText("No heartbeat yet")}</span>
+                </span>
                 <code className="sv-dest-chip" title={place.check?.host ? `${place.destination} · ${place.check.hasSlurm ? 'login ' : ''}${place.check.host}` : place.destination}>
                   {place.destination}{place.check?.host ? ` · ${place.check.host}` : ''}
                 </code>
-                {usedBy.length > 0 && <span className="sv-default-tag">{usedBy.map(l => languageName[l]).join(' & ')}</span>}
+                {usedBy.length > 0 && (
+                  <span className="sv-default-tag">
+                    {isDefaultAll ? uiText("Default") : uiText("Default · {0}", usedBy.map(l => languageName[l]).join(' & '))}
+                  </span>
+                )}
                 <div className="sv-head-actions">
+                  {!isDefaultAll && (
+                    <button type="button" className="sv-action-btn" onClick={() => setDefaultAll(place.placeId)}>
+                      <Icon name="check" size={12} /><span>{uiText("Set as default")}</span>
+                    </button>
+                  )}
                   <button type="button" className="secondary sv-browse" aria-pressed={onBrowse ? undefined : browsing?.placeId === place.placeId}
                     onClick={() => onBrowse ? onBrowse(place.placeId) : setBrowsing(browsing?.placeId === place.placeId ? null : { placeId: place.placeId, path: '' })}>
                     <Icon name="folder" size={13} />{onBrowse ? uiText("Open in Files") : uiText("Files")}
@@ -300,7 +648,18 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
                     <Icon name="signal" size={13} /><span>{busy ? uiText("Checking…") : uiText("Check")}</span>
                   </button>
                   <button type="button" className="text-button sv-edit" title={uiText("Last set by {0} · {1}", name(place.by), day(place.at))} onClick={() => setForm(place)}>{uiText("Edit")}</button>
-                  <button type="button" className="text-button sv-remove" disabled={placeLive.length > 0} title={placeLive.length > 0 ? uiText("A live session runs there") : uiText("Remove {0}", place.label)} onClick={() => void remove(place)}>{uiText("Remove")}</button>
+                  {confirmRemoveId === place.placeId ? (
+                    <>
+                      <button type="button" className="text-button sv-remove" disabled={removing.includes(place.placeId)} title={placeLive.length > 0 || placeCkpts.length > 0 ? uiText("Force remove {0} (detaches live sessions and discards bound checkpoints)", place.label) : uiText("Remove {0}", place.label)} onClick={() => void remove(place)}>
+                        {removing.includes(place.placeId) ? uiText("Removing…") : uiText("Confirm remove")}
+                      </button>
+                      <button type="button" className="text-button sv-edit" disabled={removing.includes(place.placeId)} onClick={() => setConfirmRemoveId(null)}>
+                        {uiText("Cancel")}
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" className="text-button sv-remove" disabled={removing.includes(place.placeId)} title={placeLive.length > 0 || placeCkpts.length > 0 ? uiText("Force remove {0} (detaches live sessions and discards bound checkpoints)", place.label) : uiText("Remove {0}", place.label)} onClick={() => setConfirmRemoveId(place.placeId)}>{uiText("Remove")}</button>
+                  )}
                 </div>
               </div>
 
@@ -334,8 +693,21 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
 
                 <Sessions sessions={placeLive} />
 
-                {lost.map(s => <p key={s.sessionId} className="sv-lost"><Icon name="offline" size={13} />{uiText("The")} {languageName[s.language]} {uiText("session lost its connection at")} {at(s.endedAt!)}{uiText(". Its process there")}{s.pid ? ` (${s.pid})` : ''} {uiText("was not seen to end, and the cell it was running may have gone on.")}</p>)}
-                {problems[place.placeId] && <p className="inline-error" role="alert">{problems[place.placeId]}</p>}
+                {(envStatus === 'offline' || lost.length > 0 || !!problems[place.placeId]) && (
+                  <HostRecoveryBar
+                    client={client}
+                    projectId={projectId}
+                    places={places}
+                    onPlaces={setPlaces}
+                    failedPlaceId={place.placeId}
+                    failedLabel={place.label}
+                    errorMessage={offlineReason}
+                    retrying={busy}
+                    onRetry={() => void check(place)}
+                    onEditHost={() => setForm(place)}
+                    onRemoveHost={() => void remove(place, true)}
+                  />
+                )}
 
                 {(place.via !== 'ssh' && servers && (!managed || managed.skills.length > 0) || place.setup) && (
                   <div className="sv-meta-bar">
@@ -350,7 +722,34 @@ function ServersBody({ client, snapshot, onPath, onBrowse }: { onBrowse?: (place
         </li>;
       })}
     </ul>
-    {!places.places.length && form !== 'new' && <p className="nb-empty-line">{uiText("Add a server to browse its files and run R or Python in a remote folder.")}</p>}
+
+    {unregisteredHosts.length > 0 && !form && (
+      <section className="sv-available-section" aria-label={uiText("Saved hosts available to register")}>
+        <header className="sv-available-head">
+          <h3>{uiText("Saved hosts in {0}", manager)}</h3>
+          <small>{uiText("Add a host to register it as an execution environment in this project.")}</small>
+        </header>
+        <ul className="sv-available-list">
+          {unregisteredHosts.map(host => (
+            <li key={host.server} className="sv-available-row">
+              <Icon name="server" size={13} />
+              <strong>{host.server}</strong>
+              <span className="sv-available-meta">
+                {[host.system, ...host.tags, host.skills.length > 0 ? uiText("{0} skills", host.skills.length) : ''].filter(Boolean).join(' · ') || uiText("Saved host")}
+              </span>
+              <button
+                type="button"
+                className="sv-action-btn"
+                onClick={() => setForm({ presetServer: host.server })}
+              >
+                <Icon name="plus" size={12} /><span>{uiText("Add to project")}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )}
+    {!places.places.length && !form && <p className="nb-empty-line">{uiText("Add a server to browse its files and run R or Python in a remote folder.")}</p>}
     {reading && <SkillReader key={reading.server + '/' + reading.name} client={client} projectId={projectId} server={reading.server} name={reading.name} onClose={() => { setReading(null); void readServers(); }} />}
     {browsing && places.places.some(p => p.placeId === browsing.placeId) && <ServerFiles key={browsing.placeId} client={client} projectId={projectId} place={places.places.find(p => p.placeId === browsing.placeId)!} start={browsing.path} focus={browsing.focus}
       copies={places.copies.filter(c => c.placeId === browsing.placeId)} onCopied={copy => setPlaces(now => now && { ...now, copies: [...now.copies.filter(c => c.to !== copy.to), copy] })} onPath={onPath} />}
@@ -440,9 +839,9 @@ function Sessions({ sessions }: { sessions: Session[] }) {
 }
 
 // A place is named by the person here, or by the Agent through the same operation.
-function PlaceForm({ client, projectId, places, servers, editing, onDone }: { client: UiClient; projectId: string; places: Place[]; servers: Servers | null; editing?: Place; onDone: (places: Places | null, changed?: Place) => void }) {
-  const [label, setLabel] = useState(editing?.label ?? '');
-  const [destination, setDestination] = useState(editing?.destination ?? '');
+function PlaceForm({ client, projectId, places, servers, editing, initialServer, onDone }: { client: UiClient; projectId: string; places: Place[]; servers: Servers | null; editing?: Place; initialServer?: string; onDone: (places: Places | null, changed?: Place) => void }) {
+  const [label, setLabel] = useState(editing?.label ?? initialServer ?? '');
+  const [destination, setDestination] = useState(editing?.destination ?? initialServer ?? '');
   const [ssh, setSsh] = useState(editing?.via === 'ssh');
   const [filter, setFilter] = useState('');
   const [folder, setFolder] = useState(editing?.folder ?? '~/');

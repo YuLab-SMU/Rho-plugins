@@ -173,7 +173,7 @@ export async function readKernelPlacesCold(projectRoot: string, metadata = fileM
   const folder = path.join(projectRoot, '.rho/plugins/kernel');
   const state = await metadata.readJson<Partial<Places>>(path.join(folder, 'places.json'), {});
   return {
-    places: (state.places ?? []).map(p => ({ ...p, via: p.via ?? 'ssh' })),
+    places: (state.places ?? []).map(p => ({ ...p, via: p.via ?? 'ssh', lastHeartbeatAt: p.lastHeartbeatAt ?? (p.check?.ok ? p.check.at : null) })),
     use: { r: state.use?.r ?? 'local', python: state.use?.python ?? 'local' },
     copies: state.copies ?? [],
   };

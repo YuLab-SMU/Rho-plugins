@@ -37,6 +37,28 @@ export function locate(program: string, env: NodeJS.ProcessEnv): string | null {
   const runnable = (file: string) => { try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; } };
   return candidates.find(runnable) ?? null;
 }
+// Common user-local CLI bin directories often omitted from GUI-launched macOS/Linux PATH.
+// Used only for absolute-path discovery in installedAcpAgents (never for bare-name spawn checks).
+const userBinRelatives = [
+  '.local/bin',
+  '.npm-global/bin',
+  '.opencode/bin',
+  '.kimi-code/bin',
+  '.antigravity/bin',
+  '.gemini/bin',
+  '.bun/bin',
+  '.cargo/bin',
+];
+function locateInstalled(program: string, env: NodeJS.ProcessEnv): string | null {
+  const onPath = locate(program, env);
+  if (onPath) return onPath;
+  const windows = process.platform === 'win32';
+  const variable = (name: string) => windows ? Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1] : env[name];
+  const home = windows ? variable('USERPROFILE') : variable('HOME');
+  if (!home) return null;
+  const extraPath = userBinRelatives.map(rel => path.join(home, ...rel.split('/'))).join(path.delimiter);
+  return locate(program, { ...env, PATH: extraPath });
+}
 /** Why the adapter could not start the person's client, or null when its executable is
  * there. The adapters report a missing client only as a closed connection. */
 export function missingClient(agent: AcpAgent, env: NodeJS.ProcessEnv): string | null {
@@ -54,6 +76,7 @@ export interface KnownAcpAgent { id: string; name: string; program: string; args
 export const knownAcpAgents: KnownAcpAgent[] = [
   // DeepSeek Harness serves ACP from its `acp` profile, installed apart from the launcher.
   { id: 'dsh', name: 'DeepSeek Harness', program: 'dsh', args: ['acp'] },
+  { id: 'antigravity', name: 'Antigravity', program: 'agy', args: ['acp'] },
   { id: 'hermes', name: 'Hermes Agent', program: 'hermes', args: ['acp'] },
   { id: 'kimi', name: 'Kimi Code', program: 'kimi', args: ['acp'] },
   { id: 'opencode', name: 'OpenCode', program: 'opencode', args: ['acp'] },
@@ -71,8 +94,8 @@ const harnessProfile = (env: NodeJS.ProcessEnv) => fs.existsSync(path.join(env.D
  * ACP Agent is known only once it is started. */
 export function installedAcpAgents(env: NodeJS.ProcessEnv = process.env) {
   return knownAcpAgents.flatMap(agent => {
-    const file = locate(agent.program, env);
-    return file && (agent.id !== 'dsh' || harnessProfile(env)) ? [{ id: agent.id, name: agent.name, command: { file, args: agent.args } }] : [];
+    const file = locateInstalled(agent.program, env);
+    return file && (agent.id !== 'dsh' || harnessProfile(env)) ? [{ id: agent.id, name: agent.name, command: { file: path.resolve(file), args: agent.args } }] : [];
   });
 }
 /** The known Agent a command starts, when it starts one with its ACP arguments. */
