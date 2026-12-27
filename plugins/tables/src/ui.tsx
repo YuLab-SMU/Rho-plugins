@@ -65,13 +65,20 @@ export interface TableRowNoteMark {
 }
 
 export interface TableParseNoteInfo {
-  kind: 'rowname-header' | 'tab-in-csv';
+  kind: 'rowname-header' | 'tab-in-csv' | 'lenient';
   headerFields: number;
   rowFields: number;
   addedColumn?: string;
   trimmedLeadingTab?: boolean;
   rawFirstHeader?: string;
   delimiter: ',' | '\t';
+  relaxedQuotes?: boolean;
+  quoteIssueRows?: number;
+  quoteIssueLines?: number[];
+  raggedRows?: number;
+  raggedLines?: number[];
+  minRowFields?: number;
+  maxRowFields?: number;
 }
 
 export interface TableLoadErrorInfo {

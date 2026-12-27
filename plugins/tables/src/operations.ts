@@ -233,13 +233,20 @@ const legacyContracts = {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "kind": { "enum": ["rowname-header", "tab-in-csv"] },
+            "kind": { "enum": ["rowname-header", "tab-in-csv", "lenient"] },
             "headerFields": { "type": "integer", "minimum": 1 },
             "rowFields": { "type": "integer", "minimum": 1 },
             "addedColumn": { "type": "string", "minLength": 1 },
             "trimmedLeadingTab": { "type": "boolean" },
             "rawFirstHeader": { "type": "string" },
-            "delimiter": { "enum": [",", "\t"] }
+            "delimiter": { "enum": [",", "\t"] },
+            "relaxedQuotes": { "type": "boolean" },
+            "quoteIssueRows": { "type": "integer", "minimum": 1 },
+            "quoteIssueLines": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 5 },
+            "raggedRows": { "type": "integer", "minimum": 1 },
+            "raggedLines": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 5 },
+            "minRowFields": { "type": "integer", "minimum": 0 },
+            "maxRowFields": { "type": "integer", "minimum": 1 }
           },
           "required": ["kind", "headerFields", "rowFields", "delimiter"]
         }

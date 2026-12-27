@@ -10,13 +10,20 @@ const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, '
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
 export type { TableFormat } from './contract.js';
 export interface TableParseNote {
-  kind: 'rowname-header' | 'tab-in-csv';
+  kind: 'rowname-header' | 'tab-in-csv' | 'lenient';
   headerFields: number;
   rowFields: number;
   addedColumn?: string;
   trimmedLeadingTab?: boolean;
   rawFirstHeader?: string;
   delimiter: ',' | '\t';
+  relaxedQuotes?: boolean;
+  quoteIssueRows?: number;
+  quoteIssueLines?: number[];
+  raggedRows?: number;
+  raggedLines?: number[];
+  minRowFields?: number;
+  maxRowFields?: number;
 }
 export const tableLimits = { maxRows: 100000, maxPageRows: 1000, maxCachedTables: 4, maxCachedCells: 2_000_000 };
 // A column a CSV leaves unnamed is named: R's write.csv() and pandas' to_csv() write row names
@@ -59,6 +66,13 @@ function csvParseFault(error: unknown): Fault | null {
   }
 }
 
+const quoteErrorCodes = new Set([
+  'CSV_QUOTE_NOT_CLOSED',
+  'CSV_INVALID_CLOSING_QUOTE',
+  'INVALID_OPENING_QUOTE',
+  'CSV_NON_TRIMABLE_CHAR_AFTER_CLOSING_QUOTE',
+]);
+
 function parseDelimited(data: Buffer, options: CsvOptions<string[]>): string[][] {
   try { return parse(data, options); }
   catch (error) {
@@ -66,6 +80,50 @@ function parseDelimited(data: Buffer, options: CsvOptions<string[]>): string[][]
     if (fault) throw fault;
     throw error;
   }
+}
+
+// Tolerant parser used ONLY for observed lexical CSV/TSV previews when strict
+// RFC-4180 quoting fails (e.g. stray inch marks like 5" UTR or an unclosed
+// quote on one row). Clean lines keep standard quoted parsing; offending lines
+// are recorded with their exact 1-based line numbers for pull-based inspection.
+function parseLenientQuotes(data: Buffer, delimiter: ',' | '\t', firstFault: Fault): {
+  records: string[][];
+  quoteIssueRows: number;
+  quoteIssueLines: number[];
+} {
+  const firstLine = typeof firstFault.details.line === 'number' ? firstFault.details.line : undefined;
+  try {
+    const records = parseDelimited(data, {
+      bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024,
+      relax_column_count: true, relax_quotes: true,
+    });
+    return { records, quoteIssueRows: 1, quoteIssueLines: firstLine ? [firstLine] : [] };
+  } catch (err) {
+    if (!(err instanceof Fault) || !quoteErrorCodes.has(String(err.details.code ?? ''))) throw err;
+  }
+  // Line-by-line fallback preserves valid quoted fields on clean lines while
+  // isolating only unclosed-quote lines to literal delimiter splitting.
+  let text = data.toString('utf8');
+  if (text.startsWith('\uFEFF')) text = text.slice(1);
+  const rawLines = text.split(/\r\n|\n|\r/);
+  const records: string[][] = [];
+  const quoteIssueLines: number[] = [];
+  let quoteIssueRows = 0;
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]!;
+    if (!line.length) continue;
+    requireThat(Buffer.byteLength(line, 'utf8') <= 1024 * 1024, 'limit', 'A row exceeds the table record byte limit. Open Text to inspect the file.', { code: 'CSV_MAX_RECORD_SIZE', limit: 'maxRecordBytes', maximum: 1024 * 1024, line: i + 1 });
+    try {
+      const parsed = parse(line, { delimiter, relax_quotes: true, relax_column_count: true }) as string[][];
+      if (parsed[0]) records.push(parsed[0]);
+    } catch {
+      quoteIssueRows++;
+      if (quoteIssueLines.length < 5) quoteIssueLines.push(i + 1);
+      const literal = parse(line, { delimiter, quote: false, relax_column_count: true }) as string[][];
+      if (literal[0]) records.push(literal[0]);
+    }
+  }
+  return { records, quoteIssueRows, quoteIssueLines };
 }
 
 // R's write.table(..., sep = ",") and similar matrix exports omit the header
@@ -122,7 +180,14 @@ export function lexicalCsvDeclaration(data: Buffer, relative: string, maximum = 
   requireThat(data.length <= maximum, 'limit', 'Table preview exceeds the snapshot byte limit.', { maximum });
   let encoding: 'csv' | 'tsv' = /\.(tsv|tab)$/i.test(relative) ? 'tsv' : 'csv';
   let delimiter = encoding === 'tsv' ? '\t' : ',';
-  let first = parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024, to: 1 });
+  let first: string[][];
+  try {
+    first = parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024, to: 1 });
+  } catch (err) {
+    if (err instanceof Fault && quoteErrorCodes.has(String(err.details.code ?? ''))) {
+      first = parseLenientQuotes(data, delimiter as ',' | '\t', err).records.slice(0, 1);
+    } else throw err;
+  }
   let second: string[] | undefined;
   try {
     second = parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024, relax_column_count: true, to: 2 })[1];
@@ -258,16 +323,46 @@ export class Tables {
         }
       }
     } else {
-      const delimiter = f.encoding === 'tsv' ? '\t' : ',';
-      const records = parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024, relax_column_count: true });
+      const delimiter: ',' | '\t' = f.encoding === 'tsv' ? '\t' : ',';
+      const isObservedLexical = r.provenance?.source === 'captured-observation'
+        && f.key === null
+        && activeCols.every(c => c.type === 'string' && c.nullValues.length === 0);
+      let records: string[][];
+      let relaxedQuotes = false;
+      let quoteIssueRows = 0;
+      let quoteIssueLines: number[] = [];
+      try {
+        records = parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024, relax_column_count: true });
+      } catch (err) {
+        if (isObservedLexical && err instanceof Fault && quoteErrorCodes.has(String(err.details.code ?? ''))) {
+          const lenient = parseLenientQuotes(data, delimiter, err);
+          records = lenient.records;
+          relaxedQuotes = true;
+          quoteIssueRows = lenient.quoteIssueRows;
+          quoteIssueLines = lenient.quoteIssueLines;
+        } else throw err;
+      }
       const header = records.shift() ?? [];
       const hasRownameHeader = records.length > 0 && header.length > 0
         && records[0]!.length === header.length + 1
         && records.every(row => row.length === header.length + 1);
       const expectedRowWidth = hasRownameHeader ? header.length + 1 : header.length;
+      let raggedRows = 0;
+      const raggedLines: number[] = [];
+      let minRowFields = expectedRowWidth;
+      let maxRowFields = expectedRowWidth;
       if (!hasRownameHeader) {
-        const badIdx = records.findIndex(row => row.length !== expectedRowWidth);
-        if (badIdx >= 0) {
+        for (let i = 0; i < records.length; i++) {
+          const len = records[i]!.length;
+          if (len < minRowFields) minRowFields = len;
+          if (len > maxRowFields) maxRowFields = len;
+          if (len !== expectedRowWidth) {
+            raggedRows++;
+            if (raggedLines.length < 5) raggedLines.push(i + 2);
+          }
+        }
+        if (raggedRows > 0 && !isObservedLexical) {
+          const badIdx = raggedLines[0]! - 2;
           throw new Fault('invalid', 'Rows have different numbers of fields. Open Text to inspect the separators and quotes.', {
             code: 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH',
             row: badIdx + 1,
@@ -280,22 +375,38 @@ export class Tables {
       const rawNamedHeader = csvColumnNames(header);
       const namedHeader = hasRownameHeader ? csvColumnNames(withLeadingRowname(header, delimiter)) : rawNamedHeader;
       const matches = (names: string[]) => names.length === colCount && names.every((name, idx) => name === activeCols[idx]!.name);
-      const isObservedLexical = r.provenance?.source === 'captured-observation'
-        && f.key === null
-        && activeCols.every(c => c.type === 'string' && c.nullValues.length === 0);
-      if (hasRownameHeader && !matches(namedHeader) && isObservedLexical && matches(rawNamedHeader) && namedHeader.length <= 256) {
-        // Already-captured lexical observations saved before row-name alignment
-        // declared N header names above N+1 data fields; align the same bytes.
-        activeCols = namedHeader.map(name => ({ name, type: 'string' as const, nullValues: [] }));
-        colCount = activeCols.length;
-        nullSets = activeCols.map(() => null);
+      if (isObservedLexical) {
+        const widest = Math.max(namedHeader.length, maxRowFields);
+        requireThat(widest <= 256, 'limit', 'Table preview supports up to 256 columns. This file has ' + widest + ' fields on a row.', { limit: 'maxColumns', maximum: 256 });
+        if (widest > namedHeader.length || (hasRownameHeader && !matches(namedHeader) && matches(rawNamedHeader)) || (relaxedQuotes && !matches(namedHeader))) {
+          const paddedHeader = widest > header.length
+            ? [...(hasRownameHeader ? withLeadingRowname(header, delimiter) : header), ...Array.from({ length: widest - namedHeader.length }, () => '')]
+            : (hasRownameHeader ? withLeadingRowname(header, delimiter) : header);
+          const expandedNames = csvColumnNames(paddedHeader);
+          activeCols = expandedNames.map(name => ({ name, type: 'string' as const, nullValues: [] }));
+          colCount = activeCols.length;
+          nullSets = activeCols.map(() => null);
+        } else {
+          requireThat(matches(namedHeader), 'condition', 'Table headers do not match the declared columns.');
+        }
       } else {
         requireThat(matches(namedHeader), 'condition', 'Table headers do not match the declared columns.');
       }
       const originalPath = String((r.provenance as { originalPath?: string } | undefined)?.originalPath ?? r.path ?? '');
       const tabInCsv = f.encoding === 'tsv' && /\.csv$/i.test(originalPath);
       const trimmedLeadingTab = hasRownameHeader && delimiter === ',' && /^\t+\S/.test(header[0] ?? '');
-      if (hasRownameHeader || tabInCsv) {
+      if (relaxedQuotes || raggedRows > 0) {
+        parseNote = {
+          kind: 'lenient',
+          headerFields: header.length,
+          rowFields: colCount,
+          ...(hasRownameHeader && namedHeader[0] ? { addedColumn: namedHeader[0] } : {}),
+          ...(trimmedLeadingTab ? { trimmedLeadingTab: true, rawFirstHeader: header[0] } : {}),
+          delimiter,
+          ...(relaxedQuotes ? { relaxedQuotes: true, quoteIssueRows, ...(quoteIssueLines.length ? { quoteIssueLines } : {}) } : {}),
+          ...(raggedRows > 0 ? { raggedRows, raggedLines, minRowFields, maxRowFields } : {}),
+        };
+      } else if (hasRownameHeader || tabInCsv) {
         parseNote = {
           kind: hasRownameHeader ? 'rowname-header' : 'tab-in-csv',
           headerFields: header.length,
@@ -309,10 +420,10 @@ export class Tables {
       rows = new Array(records.length);
       for (let i = 0; i < records.length; i++) {
         const values = records[i]!;
-        requireThat(values.length === colCount, 'condition', 'Rows violate the declared table schema.');
+        if (!isObservedLexical) requireThat(values.length === colCount, 'condition', 'Rows violate the declared table schema.');
         const row: Record<string, any> = {};
         for (let j = 0; j < colCount; j++) {
-          const c = activeCols[j]!, value = values[j]!, nulls = nullSets[j];
+          const c = activeCols[j]!, value = values[j] ?? '', nulls = nullSets[j];
           if (nulls?.has(value)) { row[c.name] = null; continue; }
           if (c.type === 'number') {
             const num = value.trim() === '' ? NaN : Number(value);

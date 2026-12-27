@@ -74,41 +74,87 @@ test('R row-name count matrices, tab-delimited .csv, and legacy row-name capture
   assert.deepEqual(tabPage.rows, [{ gene: 'Cd74', KO1: '10', WT1: '200' }]);
 });
 
-test('truly ragged CSV rows, broken quotes, and invalid json-rows report typed Fault errors', async t => {
+test('dirty observed CSVs render leniently with anomaly parseNote while registered typed tables stay strict', async t => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'rho-csv-faults-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const files = new Files(root, 'test', {}, [declarationValidator]);
   const tables = new Tables(files, { maxPageRows: 50 });
 
-  // Truly inconsistent rows: row 1 has 3 fields, row 2 has 2 fields (not a uniform R row-name matrix)
+  // 1. Observed lexical CSV with ragged rows renders as a table (short rows blank, extra fields kept) + parseNote
   const ragged = Buffer.from('WT_1,KO_1\nGene1,10,20\nGene2,30\n');
   const raggedDecl = lexicalCsvDeclaration(ragged, 'ragged.csv');
   const raggedRes = await files.captureBytes(ragged, raggedDecl, { kind: 'disk', path: 'ragged.csv' });
+  const raggedPage = await tables.page(ref(raggedRes), 0, 10);
+  assert.deepEqual(raggedPage.columns.map(c => c.name), ['WT_1', 'KO_1', 'column 3']);
+  assert.deepEqual(raggedPage.rows, [
+    { WT_1: 'Gene1', KO_1: '10', 'column 3': '20' },
+    { WT_1: 'Gene2', KO_1: '30', 'column 3': '' },
+  ]);
+  assert.equal(raggedPage.parseNote?.kind, 'lenient');
+  assert.equal(raggedPage.parseNote?.raggedRows, 1);
+  assert.deepEqual(raggedPage.parseNote?.raggedLines, [2]);
+
+  // 2. Observed lexical CSV with an unclosed quote preserves clean quoted rows and renders offending row + parseNote
+  const unclosed = Buffer.from('gene,note\nA,"hello, world"\nCd74,"unterminated\nH2-Eb1,ok\n');
+  const unclosedDecl = lexicalCsvDeclaration(unclosed, 'broken.csv');
+  const unclosedRes = await files.captureBytes(unclosed, unclosedDecl, { kind: 'disk', path: 'broken.csv' });
+  const unclosedPage = await tables.page(ref(unclosedRes), 0, 10);
+  assert.deepEqual(unclosedPage.rows, [
+    { gene: 'A', note: 'hello, world' },
+    { gene: 'Cd74', note: '"unterminated' },
+    { gene: 'H2-Eb1', note: 'ok' },
+  ]);
+  assert.equal(unclosedPage.parseNote?.kind, 'lenient');
+  assert.equal(unclosedPage.parseNote?.relaxedQuotes, true);
+  assert.equal(unclosedPage.parseNote?.quoteIssueRows, 1);
+  assert.deepEqual(unclosedPage.parseNote?.quoteIssueLines, [3]);
+
+  // 3. Registered typed tables remain strictly validated (never silently relaxed)
+  await fs.writeFile(path.join(root, 'strict-ragged.csv'), ragged);
+  const strictRagged = await files.register('strict-ragged.csv', { operationId: 'strict-ragged' }, 'available', {}, {
+    path: 'strict-ragged.csv',
+    kind: 'table',
+    format: {
+      encoding: 'csv',
+      columns: [
+        { name: 'WT_1', type: 'string', nullValues: [] },
+        { name: 'KO_1', type: 'string', nullValues: [] },
+      ],
+      key: null,
+    },
+  });
   await assert.rejects(
-    tables.page(ref(raggedRes), 0, 10),
+    tables.page(ref(strictRagged), 0, 10),
     err => err instanceof Fault
       && err.kind === 'invalid'
       && err.details.code === 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH'
       && err.details.line === 2
       && err.details.expectedFields === 2
-      && err.details.actualFields === 3
-      && /different numbers of fields/i.test(err.message),
+      && err.details.actualFields === 3,
   );
 
-  // Unclosed quote in a later row
-  const unclosed = Buffer.from('gene,note\nCd74,"unterminated\n');
-  const unclosedDecl = lexicalCsvDeclaration(unclosed, 'broken.csv');
-  const unclosedRes = await files.captureBytes(unclosed, unclosedDecl, { kind: 'disk', path: 'broken.csv' });
+  await fs.writeFile(path.join(root, 'strict-broken.csv'), unclosed);
+  const strictBroken = await files.register('strict-broken.csv', { operationId: 'strict-broken' }, 'available', {}, {
+    path: 'strict-broken.csv',
+    kind: 'table',
+    format: {
+      encoding: 'csv',
+      columns: [
+        { name: 'gene', type: 'string', nullValues: [] },
+        { name: 'note', type: 'string', nullValues: [] },
+      ],
+      key: null,
+    },
+  });
   await assert.rejects(
-    tables.page(ref(unclosedRes), 0, 10),
+    tables.page(ref(strictBroken), 0, 10),
     err => err instanceof Fault
       && err.kind === 'invalid'
       && err.details.code === 'CSV_QUOTE_NOT_CLOSED'
-      && err.details.line === 2
-      && /inconsistent quoting/i.test(err.message),
+      && err.details.line === 4,
   );
 
-  // Invalid declared json-rows payload
+  // 4. Invalid declared json-rows payload stays strictly rejected
   await fs.writeFile(path.join(root, 'bad.json'), '{not-json');
   const badJson = await files.register('bad.json', { operationId: 'bad-json' }, 'available', {}, {
     path: 'bad.json',
