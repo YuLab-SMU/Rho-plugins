@@ -308,7 +308,6 @@ test('installed ACP Agents are found on PATH by their own command, starting noth
     await fs.mkdir(path.join(home, 'profiles', 'acp'), { recursive: true }); await fs.writeFile(path.join(home, 'profiles', 'acp', 'package.json'), '{}');
     assert.deepEqual(installedAcpAgents({ PATH: bin, DSH_HOME: home }).map(a => a.id), ['dsh', 'kimi']);
     assert.equal(knownAcpAgent({ file: path.join(bin, program('kimi')), args: ['acp'] })?.name, 'Kimi Code');
-    assert.equal(knownAcpAgent({ file: path.join(bin, program('agy')), args: ['acp'] })?.name, 'Antigravity');
     assert.equal(knownAcpAgent({ file: path.join(bin, program('kimi')), args: [] }), null);
     // User-local bin directories under HOME are found when GUI PATH omits them.
     const fakeHome = path.join(root, 'user-home');

@@ -76,7 +76,6 @@ export interface KnownAcpAgent { id: string; name: string; program: string; args
 export const knownAcpAgents: KnownAcpAgent[] = [
   // DeepSeek Harness serves ACP from its `acp` profile, installed apart from the launcher.
   { id: 'dsh', name: 'DeepSeek Harness', program: 'dsh', args: ['acp'] },
-  { id: 'antigravity', name: 'Antigravity', program: 'agy', args: ['acp'] },
   { id: 'hermes', name: 'Hermes Agent', program: 'hermes', args: ['acp'] },
   { id: 'kimi', name: 'Kimi Code', program: 'kimi', args: ['acp'] },
   { id: 'opencode', name: 'OpenCode', program: 'opencode', args: ['acp'] },
