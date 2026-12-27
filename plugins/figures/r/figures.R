@@ -55,6 +55,37 @@ ggplot_object <- function() {
   }
   NULL
 }
+# Capture the RNG state right at grid.newpage() before ggplot_build() runs so unpinned stochastic
+# positions (such as geom_jitter() with seed = NA) replay identically to the saved draw (0 pt shift).
+# Keep the seed in an internal side list instead of wrapping the ggplot object so runner.R's
+# identical(get(name, globalenv()), page$object) variable matching stays intact for snapshot pictures.
+.rho_draw_seeds <- new.env(parent = emptyenv())
+.rho_draw_seeds$entries <- list()
+
+capture_draw_seed <- function() {
+  if (!exists(".Random.seed", envir = globalenv(), inherits = FALSE)) invisible(stats::runif(1L))
+  get(".Random.seed", envir = globalenv(), inherits = FALSE)
+}
+remember_draw_seed <- function(object) {
+  if (is.null(object)) return(NULL)
+  entries <- .rho_draw_seeds$entries
+  entries[[length(entries) + 1L]] <- list(object = object, seed = capture_draw_seed())
+  if (length(entries) > 32L) entries <- utils::tail(entries, 32L)
+  .rho_draw_seeds$entries <- entries
+  object
+}
+take_draw_seed <- function(object) {
+  entries <- .rho_draw_seeds$entries
+  if (!length(entries)) return(NULL)
+  for (i in seq_along(entries)) {
+    if (identical(entries[[i]]$object, object)) {
+      seed <- entries[[i]]$seed
+      .rho_draw_seeds$entries <- entries[-i]
+      return(seed)
+    }
+  }
+  NULL
+}
 # ggsave() opens a device for its file and draws the plot there: the page's plot is found as above,
 # its file is ggsave's own (with its path already joined) and its size is the device's, whatever
 # units, scale or dpi it was given.
@@ -66,14 +97,18 @@ saved_page <- function() {
     file <- get0("filename", envir = sys.frame(i), inherits = FALSE)
     if (!is.character(file) || length(file) != 1L || !nzchar(file)) return(NULL)
     size <- grDevices::dev.size("in")
-    return(list(object = object, file = file, width = size[1], height = size[2]))
+    return(list(object = remember_draw_seed(object), file = file, width = size[1], height = size[2]))
   }
   NULL
 }
 
 # A grid page names a ggplot being printed, or else a ComplexHeatmap being drawn (see below). A
 # page drawn with base graphics names nothing: it is described from its recording.
-page_object <- function() ggplot_object() %||% heatmap_frame()
+page_object <- function() {
+  g <- ggplot_object()
+  if (!is.null(g)) return(remember_draw_seed(g))
+  heatmap_frame()
+}
 
 # Each layer's geom is wrapped so that what it draws in each panel carries the plot, the layer, the
 # panel and the built rows it drew: a built row is numbered as it reaches the geom (handle_na sees
@@ -102,14 +137,45 @@ tag_layer <- function(layer, plot, index) {
   out
 }
 
+# Separate helper so R's for-loop environment never overwrites orig_stat across layers.
+wrap_stat <- function(orig_stat) {
+  force(orig_stat)
+  bucket <- new.env(parent = emptyenv())
+  stat <- ggplot2::ggproto(NULL, orig_stat,
+    compute_layer = function(self, data, params, layout) {
+      in_rows <- data$.rho_row
+      in_keys <- if (!is.null(in_rows) && is.numeric(in_rows) && !anyNA(in_rows)) {
+        paste0(as.character(data$PANEL), ":", as.character(data$group %||% rep(-1L, nrow(data))))
+      } else NULL
+      res <- ggplot2::ggproto_parent(orig_stat, self)$compute_layer(data, params, layout)
+      if (!is.null(in_keys) && is.data.frame(res) && nrow(res) > 0L) {
+        out_keys <- paste0(as.character(res$PANEL), ":", as.character(res$group %||% rep(-1L, nrow(res))))
+        counts <- table(out_keys)
+        for (k in names(counts)) {
+          if (counts[[k]] == 1L) {
+            rows_k <- sort(unique(as.integer(in_rows[in_keys == k])))
+            if (length(rows_k) >= 1L) bucket[[k]] <- rows_k
+          }
+        }
+      }
+      res
+    })
+  list(stat = stat, bucket = bucket)
+}
+
 # Every layer whose data is a table gets a row number as an extra aesthetic. A stat that keeps
 # its input rows (identity, ggtree's, most label stats) carries it through to the drawn marks;
-# one that computes new rows (bins, densities, boxes) drops it, and those marks name the
-# computed values instead.
-prepare <- function(p, plot) {
-  sources <- list(); keys <- character(length(p$layers))
+# an aggregate stat whose compute_group yields one mark per group (StatCount, StatBoxplot,
+# StatSummary) records exact member row indices for each (PANEL, group) without guessing.
+prepare <- function(p, plot, allow_stochastic = TRUE) {
+  sources <- list(); keys <- character(length(p$layers)); member_maps <- vector("list", length(p$layers)); unaligned <- logical(length(p$layers))
   for (i in seq_along(p$layers)) {
     original <- p$layers[[i]]
+    stochastic_pos <- inherits(original$position, "PositionJitter") && (is.null(original$position$seed) || isTRUE(is.na(original$position$seed)))
+    if (stochastic_pos && !allow_stochastic) {
+      unaligned[i] <- TRUE
+      next
+    }
     layer <- tag_layer(original, plot, i)
     d <- tryCatch(original$layer_data(p$data), error = function(e) NULL)
     if (is.data.frame(d) && nrow(d)) {
@@ -125,10 +191,15 @@ prepare <- function(p, plot) {
       m[[".rho_row"]] <- ggplot2::aes(.rho_row = .rho_row)[[1]]
       layer$mapping <- m
       keys[i] <- key
+      if (!inherits(original$stat, "StatIdentity") && is.function(original$stat$compute_layer)) {
+        wrapped <- wrap_stat(original$stat)
+        member_maps[[i]] <- wrapped$bucket
+        layer$stat <- wrapped$stat
+      }
     }
     p$layers[[i]] <- layer
   }
-  list(plot = p, sources = sources, keys = keys)
+  list(plot = p, sources = sources, keys = keys, member_maps = member_maps, unaligned = unaligned)
 }
 
 # One unit is a set of drawn elements that stand for some built rows of one layer in one panel:
@@ -312,24 +383,48 @@ describe_plot <- function(p, b, prep, plot, units, unbound, used) {
     d <- b$data[[i]]; layer <- p$layers[[i]]
     for (axis in c("x", "y")) if (!is.null(transforms[[axis]])) for (cn in intersect(names(d), position_columns[[axis]])) if (is.numeric(d[[cn]])) d[[cn]] <- suppressWarnings(transforms[[axis]]$inverse(d[[cn]]))
     linked <- !is.null(d$.rho_row) && is.numeric(d$.rho_row) && !anyNA(d$.rho_row)
+    members_list <- NULL
+    if (!linked && nzchar(prep$keys[i]) && !is.null(prep$member_maps[[i]])) {
+      bucket <- prep$member_maps[[i]]
+      pnls <- as.character(d$PANEL)
+      grps <- as.character(d$group %||% rep(-1L, nrow(d)))
+      cand <- lapply(seq_len(nrow(d)), function(m_idx) {
+        k <- paste0(pnls[m_idx], ":", grps[m_idx])
+        if (exists(k, envir = bucket, inherits = FALSE)) bucket[[k]] else NULL
+      })
+      if (any(vapply(cand, function(x) !is.null(x) && length(x) > 0L, TRUE))) {
+        members_list <- lapply(cand, function(x) if (is.null(x)) NULL else I(as.integer(x) - 1L))
+      }
+    }
     source <- if (linked && nzchar(prep$keys[i])) prep$keys[i] else NULL
-    if (!is.null(source)) used[[source]] <- sort(unique(c(used[[source]], d$.rho_row)))
+    membership_source <- if (!linked && !is.null(members_list) && nzchar(prep$keys[i])) prep$keys[i] else NULL
+    if (linked && !is.null(source)) used[[source]] <- sort(unique(c(used[[source]], d$.rho_row)))
+    if (!is.null(membership_source)) {
+      all_m <- unlist(lapply(members_list, function(x) if (is.null(x)) integer() else as.integer(x) + 1L), use.names = FALSE)
+      used[[membership_source]] <- sort(unique(c(used[[membership_source]], all_m)))
+    }
     keep <- setdiff(names(d), c(".rho_row", ".rho_mark", "PANEL", "group", "flipped_aes"))
     keep <- keep[vapply(d[keep], function(v) !all(is.na(v)) && !is.list(v), TRUE)]
     # Only a style the layer draws every mark in (one colour, one size) is told once for the layer;
     # a position or a computed value (a count, a density) stays with each mark even when equal.
     constant <- keep[grepl(style_columns, keep) & vapply(d[keep], function(v) nrow(d) > 1L && length(unique(v)) == 1L, TRUE)]
     varying <- utils::head(setdiff(keep, constant), limits$maxColumns)
-    marks[[i]] <- list(panel = I(as.integer(as.character(d$PANEL))), group = I(as.integer(d$group %||% rep(-1L, nrow(d)))), row = if (!is.null(source)) I(as.integer(d$.rho_row) - 1L) else NULL,
-      columns = lapply(varying, function(n) c(list(name = n), column(d[[n]], seq_len(nrow(d))))))
+    marks[[i]] <- c(list(panel = I(as.integer(as.character(d$PANEL))), group = I(as.integer(d$group %||% rep(-1L, nrow(d)))), row = if (linked && !is.null(source)) I(as.integer(d$.rho_row) - 1L) else NULL,
+      columns = lapply(varying, function(n) c(list(name = n), column(d[[n]], seq_len(nrow(d)))))),
+      if (!is.null(members_list)) list(members = members_list) else list())
     mine <- vapply(units, function(u) u$plot == plot && u$layer == i, TRUE)
     lost <- Filter(function(u) u$plot == plot && u$layer == i, unbound)
-    layers[[i]] <- list(plot = plot, layer = i, geom = geom_name(layer), stat = stat_name(layer), position = sub("^Position", "", class(layer$position)[1]),
+    unbound_reasons <- unique(c(
+      if (length(lost)) vapply(lost, `[[`, "", "reason") else character(),
+      if (isTRUE(prep$unaligned[i])) "Unpinned random jitter without a captured draw seed; hit overlay disabled." else character()
+    ))
+    layers[[i]] <- c(list(plot = plot, layer = i, geom = geom_name(layer), stat = stat_name(layer), position = sub("^Position", "", class(layer$position)[1]),
       mapping = mapping_text(if (isTRUE(layer$inherit.aes)) utils::modifyList(as.list(p$mapping), as.list(layer$mapping %||% list())) else layer$mapping),
       constants = lapply(d[1, constant, drop = FALSE], function(v) if (is.numeric(v)) signif(v, 7) else as.character(v)),
       source = source, marks = nrow(d), units = sum(mine),
       bound = if (!any(mine)) "none" else if (all(vapply(units[mine], function(u) all(lengths(u$marks) == 1L), TRUE))) "mark" else "group",
-      unbound = if (length(lost)) I(unique(vapply(lost, `[[`, "", "reason"))) else NULL)
+      unbound = if (length(unbound_reasons)) I(unbound_reasons) else NULL),
+      if (!is.null(membership_source)) list(membershipSource = membership_source) else list())
   }
   facets <- b$layout$layout
   facet_vars <- setdiff(names(facets), c("PANEL", "ROW", "COL", "SCALE_X", "SCALE_Y", "COORD"))
@@ -352,9 +447,13 @@ describe_plot <- function(p, b, prep, plot, units, unbound, used) {
       facet = sub("^Facet", "", class(b$layout$facet)[1]), coord = sub("^Coord", "", class(b$layout$coord)[1]), scales = scales, positions = positions))
 }
 
-describe_ggplot <- function(p, width, height, ...) {
+describe_ggplot <- function(obj, width, height, ...) {
+  draw_seed <- take_draw_seed(obj)
+  has_seed <- !is.null(draw_seed)
+  p <- obj
+  if (has_seed) assign(".Random.seed", draw_seed, envir = globalenv())
   parts <- parts_of(p)
-  preps <- lapply(seq_along(parts), function(k) prepare(parts[[k]], k))
+  preps <- lapply(seq_along(parts), function(k) prepare(parts[[k]], k, allow_stochastic = has_seed))
   builds <- lapply(preps, function(x) ggplot2::ggplot_build(x$plot))
   total <- sum(vapply(builds, function(b) sum(vapply(b$data, nrow, 0L)), 0L))
   if (total > limits$maxMarks) stop(sprintf("The plot draws %d marks, more than the %d a figure binds.", total, limits$maxMarks))
@@ -367,11 +466,18 @@ describe_ggplot <- function(p, width, height, ...) {
   for (k in seq_along(parts)) {
     one <- describe_plot(parts[[k]], builds[[k]], preps[[k]], k, units, r$unbound, used)
     used <- one$used; layers <- c(layers, one$layers); marks <- c(marks, one$marks); plots[[k]] <- one$plot
-    for (key in names(preps[[k]]$sources)) sources[[length(sources) + 1L]] <- c(list(id = key), table_of(preps[[k]]$sources[[key]], used[[key]] %||% integer()))
+    for (key in names(preps[[k]]$sources)) {
+      if (length(used[[key]] %||% integer()) > 0L) {
+        sources[[length(sources) + 1L]] <- c(list(id = key, basis = "observed"), table_of(preps[[k]]$sources[[key]], used[[key]]))
+      }
+    }
   }
   index <- function(plot, layer) which(vapply(layers, function(l) l$plot == plot && l$layer == layer, TRUE)) - 1L
   title <- if (inherits(p, "patchwork")) label_text(p$patches$annotation$title) else NULL
+  any_unaligned <- any(vapply(preps, function(x) any(x$unaligned), TRUE))
   list(svg = s$svg, problems = I(s$problems),
+    geometryBasis = if (has_seed) "single-draw" else "rebuilt",
+    geometryAligned = !any_unaligned,
     units = lapply(units, function(u) list(layer = index(u$plot, u$layer), panel = u$panel, marks = lapply(u$marks, function(m) I(as.integer(m) - 1L)))),
     figure = list(kind = if (inherits(p, "patchwork")) "patchwork" else "ggplot", title = title %||% plots[[length(plots)]]$title, plots = plots, layers = layers),
     marks = marks, sources = sources)

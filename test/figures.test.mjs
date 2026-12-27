@@ -100,7 +100,7 @@ ggplot(res, aes(log2FoldChange, -log10(padj), colour = significant)) + geom_poin
     const kept = await figures.read({ cellId: cell.cellId, plot: 1, form: 'selections' });
     assert.equal(kept.selections.length, 2);
     await assert.rejects(figures.read({ cellId: cell.cellId, plot: 1, selection: 'f-0000000000000000' }), /no such selection/);
-    assert.ok((await fs.readdir(path.join(root, '.rho/plugins/figures', `${cell.cellId}-1`))).length === 2);
+    assert.ok((await fs.readdir(path.join(root, '.rho/plugins/figures/selections', selection.revision))).length === 2);
   } finally { await host.close(); }
 });
 
@@ -532,7 +532,7 @@ plt.close(fig)`);
 
 test('the plugin declares its operations and a skill that names them', () => {
   assert.equal(plugin.id, 'figures');
-  assert.deepEqual(plugin.requires, ['kernel']);
+  assert.deepEqual(plugin.requires, []);
   assert.deepEqual(plugin.operations.map(o => o.method).sort(), ['figure.read', 'figure.select']);
   assert.deepEqual(plugin.skills[0].requires, ['figure.read', 'figure.select']);
   assert.equal(plugin.skills[0].verify.command, 'npm run test:figures');

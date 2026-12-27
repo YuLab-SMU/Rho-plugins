@@ -5,19 +5,19 @@ import { presentationText, uiLocale, uiText } from '@rho-workspace/plugin-contra
 // to show with its note. The page that shows a figure supplies the client and, optionally, how to
 // name a principal and what Ask does.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { elementMarks, markName, markRow, parseMark, parseRecord, svgNamespace, svgSource, type Cell, type FigureRecord, type MarkRow } from './record.js';
+import { elementMarks, findMarksForKeys, markName, markRow, marksEntityMembership, parseMark, parseRecord, svgNamespace, svgSource, type Cell, type FigureRecord, type MarkRow } from './record.js';
 import { ensureFigureStyles } from './ui-styles.js';
 
 export interface UiClient { call(method: string, input: any, signal?: AbortSignal): Promise<any> }
-export interface FigureSelection { selectionId: string; by: string; at: string; note: string; count: number; layers: Array<{ layer: number; geom: string; marks: number }>; marks?: string[] }
+export interface FigureSelection { selectionId: string; revision?: string; occurrenceId?: string; page?: number; by: string; at: string; note: string; count: number; layers: Array<{ layer: number; geom: string; marks: number }>; marks?: string[] }
 // A figure saved to a project file, named by the SHA-256 of the bytes shown, with the file's path
-// where the page knows it (else the path the cell saved it at is used).
-export interface FigureFile { page?: number; path?: string; sha256: string }
-// What Ask hands the page: the kept selection, named so a message can carry it, with the figure as
-// it was named: a cell's plot or a saved file.
-export interface FigureAsk { selectionId: string; cellId?: string; plot?: number; file?: FigureFile; count: number; label: string }
+// where the page knows it (else the path the cell saved it at is used), and an optional pinned revision.
+export interface FigureFile { page?: number; path?: string; sha256: string; revision?: string }
+// What Ask hands the page: the kept selection, named so a message can carry it, with the pinned
+// figure revision alongside the figure locator.
+export interface FigureAsk { selectionId: string; revision?: string; occurrenceId?: string; cellId?: string; plot?: number; file?: FigureFile; count: number; label: string }
 export interface FigurePinNote {
-  figure: { cellId?: string; plot?: number; path?: string; sha256?: string };
+  figure: { revision?: string; occurrenceId?: string; cellId?: string; plot?: number; path?: string; sha256?: string; page?: number };
   layer?: number;
   marks: string[];
   entities?: { keyColumn: string; values: string[] };
@@ -27,25 +27,34 @@ export interface FigureTableColumn { name: string; type: 'string' | 'number' | '
 export interface FigureTableRow { __id: string; __marks: string[]; [column: string]: unknown }
 export interface FigureTableDataset {
   figureKey: string;
-  ref: { cellId?: string; plot?: number; path?: string; sha256?: string };
+  revision?: string;
+  occurrenceId?: string;
+  ref: { revision?: string; cellId?: string; plot?: number; path?: string; sha256?: string; page?: number };
   label: string;
   origin: string;
   layer: number;
   keyColumn: string | null;
+  sourceBinding?: {
+    source: string;
+    resource?: { id: string; version: string };
+    namespace?: string;
+    keyColumn: string | null;
+  };
+  selectedKeys?: string[];
   columns: FigureTableColumn[];
   rows: FigureTableRow[];
   selectedMarks: ReadonlySet<string>;
   selection: { count: number; summary: string; isAgent: boolean; who?: string; note?: string } | null;
   selectMarks: (marks: string[]) => void;
   selectByRows: (rows: ReadonlyArray<Record<string, unknown>>) => number;
+  selectByEntityKeys?: (query: { resource?: { id: string; version: string }; namespace?: string; keyColumn?: string; keys: readonly string[] }) => number;
   ask?: () => void;
   clear: () => void;
 }
 export interface FigureProps {
   client: UiClient; projectId: string;
-  // A plot a Notebook cell drew, or a file a cell saved a plot as. A file that no cell saved with
-  // these bytes shows its fallback and says nothing: most pictures are not saved figures.
-  cellId?: string; plot?: number; file?: FigureFile;
+  // Server-issued immutable figure revision when already known, or a Notebook cell plot / saved file locator.
+  revision?: string; cellId?: string; plot?: number; file?: FigureFile;
   // The picture's size in device pixels (drawn at twice the size it is shown at); a saved file's
   // figure takes the width it is given unless told.
   width?: number; height?: number; label: string;
@@ -62,6 +71,7 @@ export interface FigureProps {
   // Pin a persistent collaborative sticky note anchored directly to the selected SVG marks.
   onPinNote?: (target: FigurePinNote) => void;
   onMarkSurface?: (surface: { svg: SVGSVGElement; elements: ReadonlyArray<{ el: Element; marks: string[] }> } | null) => void;
+  onResolved?: (meta: { revision: string; occurrenceId?: string; page?: number; pages?: number; cellId?: string; sha256?: string; path?: string }) => void;
   renderPinAction?: (pin: () => void) => ReactNode;
   // External focus trigger (e.g. clicking a figure sticky note) that highlights marks and links to TableView.
   focusNote?: { marks: string[]; seq: number } | null;
@@ -71,27 +81,64 @@ export interface FigureProps {
   onOpenTable?: (dataset: FigureTableDataset) => void;
   linkedTableOpen?: boolean;
 }
-export const figureViewLimits = { tableRows: 50, tableColumns: 8, tipColumns: 6, brushPx: 4, cachedRecords: 12 };
+export const figureViewLimits = { tableRows: 50, tableColumns: 8, tipColumns: 6, brushPx: 4, cachedRecords: 12, maxSelectionMarks: 5000 };
 
-interface Loaded { record: FigureRecord; selections: FigureSelection[]; svg: SVGSVGElement }
-type ResolvedView = { record: FigureRecord; selections: FigureSelection[] };
+interface Loaded { revision: string; occurrenceId?: string; page?: number; pages?: number; cellId?: string; path?: string; sha256?: string; record: FigureRecord; selections: FigureSelection[]; svg: SVGSVGElement }
+type ResolvedView = { revision: string; occurrenceId?: string; page?: number; pages?: number; cellId?: string; path?: string; sha256?: string; record: FigureRecord; selections: FigureSelection[] };
 const records = new Map<string, Promise<ResolvedView>>();
-const resolvedRecords = new Map<string, ResolvedView>();
-type Ref = { page?: number; cellId?: string; plot?: number; path?: string; sha256?: string };
-const refOf = (cellId?: string, plot?: number, file?: FigureFile): Ref => file ? { path: file.path, sha256: file.sha256, page: file.page } : { cellId, plot };
-const refKey = (ref: Ref) => ref.sha256 ? 'file:' + ref.sha256 + ':' + (ref.path ?? '') + (ref.page ? ':page:' + ref.page : '') : ref.cellId + ':' + ref.plot;
+const resolvedByRevision = new Map<string, ResolvedView>();
+type Ref = { revision?: string; page?: number; cellId?: string; plot?: number; path?: string; sha256?: string };
+const refOf = (revision?: string, cellId?: string, plot?: number, file?: FigureFile): Ref => {
+  const rev = revision ?? file?.revision;
+  if (file) return { ...(rev ? { revision: rev } : {}), ...(cellId ? { cellId } : {}), path: file.path, sha256: file.sha256, ...(file.page !== undefined ? { page: file.page } : {}) };
+  return { ...(rev ? { revision: rev } : {}), cellId, plot };
+};
+const refKey = (ref: Ref) => ref.revision
+  ? 'rev:' + ref.revision
+  : ref.sha256
+    ? 'file:' + ref.sha256 + ':' + (ref.path ?? '') + (ref.cellId ? ':cell:' + ref.cellId : '') + (ref.page ? ':page:' + ref.page : '')
+    : `${ref.cellId}:${ref.plot}`;
+// Only pinned revisions and immutable inline cell plots can be served synchronously from cache;
+// mutable file locators resolve once on mount so identical-byte runs never reuse an older figure.
+const isImmutableLocator = (ref: Ref) => Boolean(ref.revision || (ref.cellId && ref.plot !== undefined));
+function cacheResolved(projectId: string, resolved: ResolvedView, immutableKey?: string) {
+  const revKey = projectId + ':rev:' + resolved.revision;
+  resolvedByRevision.delete(revKey);
+  resolvedByRevision.set(revKey, resolved);
+  if (immutableKey && immutableKey !== revKey) {
+    resolvedByRevision.delete(immutableKey);
+    resolvedByRevision.set(immutableKey, resolved);
+  }
+  while (resolvedByRevision.size > figureViewLimits.cachedRecords * 2) {
+    resolvedByRevision.delete(resolvedByRevision.keys().next().value!);
+  }
+}
 function readView(client: UiClient, projectId: string, ref: Ref) {
+  const immutable = isImmutableLocator(ref);
   const key = projectId + ':' + refKey(ref);
-  let pending = records.get(key);
-  if (!pending) {
-    pending = client.call('figure.read', { projectId, ...ref, form: 'view' }).then(v => {
-      const resolved: ResolvedView = { record: parseRecord(JSON.stringify(v.record)), selections: v.selections ?? [] };
-      resolvedRecords.delete(key);
-      resolvedRecords.set(key, resolved);
-      while (resolvedRecords.size > figureViewLimits.cachedRecords) resolvedRecords.delete(resolvedRecords.keys().next().value!);
-      return resolved;
-    });
-    records.set(key, pending); pending.catch(() => records.delete(key));
+  if (immutable) {
+    const existing = records.get(key);
+    if (existing) return existing;
+  }
+  const pending = client.call('figure.read', { projectId, ...ref, form: 'view' }).then(v => {
+    const fig = (v.figure ?? {}) as { revision?: string; occurrenceId?: string; page?: number; pages?: number; cellId?: string; path?: string; sha256?: string };
+    const resolved: ResolvedView = {
+      revision: fig.revision ?? ref.revision ?? refKey(ref),
+      occurrenceId: fig.occurrenceId,
+      page: fig.page ?? ref.page,
+      pages: fig.pages,
+      cellId: fig.cellId ?? ref.cellId,
+      path: fig.path ?? ref.path,
+      sha256: fig.sha256 ?? ref.sha256,
+      record: parseRecord(JSON.stringify(v.record)),
+      selections: v.selections ?? [],
+    };
+    cacheResolved(projectId, resolved, immutable ? key : undefined);
+    return resolved;
+  });
+  if (immutable) {
+    records.set(key, pending);
+    pending.catch(() => records.delete(key));
     while (records.size > figureViewLimits.cachedRecords) records.delete(records.keys().next().value!);
   }
   return pending;
@@ -190,8 +237,11 @@ export function buildFigureTable(record: FigureRecord, preferredLayer?: number):
     : Math.max(0, record.figure.layers.findIndex(l => l.bound !== 'none'));
   const layer = record.figure.layers[layerIndex];
   if (!layer) return { layer: 0, origin: uiText("the plot's data"), keyColumn: null, columns: [], rows: [] };
-  const origin = !layer.source && layer.geom === 'rect' ? uiText("rectangle coordinates") : layer.source ? uiText("rows of {0}", layer.source === 'data' ? uiText("the plot's data") : layer.source) : uiText("computed by {0}", layer.stat.toLowerCase());
-  const source = layer.source ? record.sources.find(s => s.id === layer.source) : undefined;
+  const origin = !layer.source && !layer.membershipSource && layer.geom === 'rect' ? uiText("rectangle coordinates")
+    : (layer.source ?? layer.membershipSource) ? uiText("rows of {0}", (layer.source ?? layer.membershipSource) === 'data' ? uiText("the plot's data") : (layer.source ?? layer.membershipSource)!)
+      : uiText("computed by {0}", layer.stat.toLowerCase());
+  const sourceId = layer.source ?? layer.membershipSource ?? null;
+  const source = sourceId ? record.sources.find(s => s.id === sourceId) : undefined;
   const sourceTypes = new Map(source?.columns.map(c => [c.name === '.rownames' ? 'row' : c.name, c.type] as const) ?? []);
   const builtTypes = new Map(record.marks[layerIndex]?.columns.map(c => [c.name, c.type] as const) ?? []);
   const total = layer.marks;
@@ -237,6 +287,38 @@ export function buildFigureTable(record: FigureRecord, preferredLayer?: number):
       }
     }
   }
+  // When an aggregate layer has 1-to-many membership rows (e.g. a bar representing 24 trips),
+  // expose the bound member rows in the linked Table so clicking a bar filters its exact entities.
+  if (!layer.source && layer.membershipSource && source && record.marks[layerIndex]?.members?.some(m => Array.isArray(m) && m.length > 0)) {
+    const cols: FigureTableColumn[] = source.columns
+      .filter(c => c.name === '.rownames' || !c.name.startsWith('.'))
+      .map(c => ({ name: c.name === '.rownames' ? 'row' : c.name, type: columnKind(c.type) }));
+    const keyColumn = source.key ? (source.key === '.rownames' ? 'row' : source.key) : null;
+    const memberArr = record.marks[layerIndex]!.members!;
+    const marksBySourceRow = new Map<number, string[]>();
+    for (let m = 0; m < memberArr.length; m++) {
+      const grp = memberArr[m];
+      if (!grp?.length) continue;
+      const mk = `${layerIndex}.${m}`;
+      for (const sr of grp) {
+        const list = marksBySourceRow.get(sr);
+        if (list) list.push(mk); else marksBySourceRow.set(sr, [mk]);
+      }
+    }
+    const rows: FigureTableRow[] = [];
+    for (let i = 0; i < source.index.length; i++) {
+      const sr = source.index[i]!;
+      const marks = marksBySourceRow.get(sr);
+      if (!marks?.length) continue;
+      const rowObj: FigureTableRow = { __id: `row:${source.id}:${sr}`, __marks: marks };
+      for (const col of source.columns) {
+        if (col.name !== '.rownames' && col.name.startsWith('.')) continue;
+        rowObj[col.name === '.rownames' ? 'row' : col.name] = col.values[i] ?? null;
+      }
+      rows.push(rowObj);
+    }
+    return { layer: layerIndex, origin, keyColumn, columns: cols, rows };
+  }
   const byRowId = new Map<string, FigureTableRow>();
   for (const r of markRows) {
     const id = r.row !== undefined ? `row:${r.source ?? ''}:${r.row}` : `mark:${r.mark}`;
@@ -273,20 +355,22 @@ function matchMarksFromTableRows(rows: FigureTableRow[], columns: FigureTableCol
   return [...new Set(matched)];
 }
 
-export function SemanticFigure({ client, projectId, cellId, plot, file, width = file ? undefined : 1008, label, name, fit, fallback, cursor, author, onAsk, onPinNote, renderPinAction, onMarkSurface, focusNote, onPublish, onOpenTable, linkedTableOpen }: FigureProps) {
+export function SemanticFigure({ client, projectId, revision, cellId, plot, file, width = file ? undefined : 1008, label, name, fit, fallback, cursor, author, onAsk, onPinNote, renderPinAction, onMarkSurface, onResolved, focusNote, onPublish, onOpenTable, linkedTableOpen }: FigureProps) {
   ensureFigureStyles();
-  const ref = useMemo(() => refOf(cellId, plot, file), [cellId, plot, file?.path, file?.sha256, file?.page]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ref = useMemo(() => refOf(revision, cellId, plot, file), [revision, cellId, plot, file?.path, file?.sha256, file?.page, file?.revision]); // eslint-disable-line react-hooks/exhaustive-deps
   const key = refKey(ref);
   const fullKey = projectId + ':' + key;
-  const cachedInit = () => {
-    const warm = resolvedRecords.get(fullKey);
+  const cachedInit = (): Loaded | null => {
+    if (!isImmutableLocator(ref)) return null;
+    const warm = resolvedByRevision.get(fullKey);
     if (!warm) return null;
-    try { return { record: warm.record, selections: warm.selections, svg: svgElement(warm.record.svg) }; } catch { return null; }
+    try { return { ...warm, svg: svgElement(warm.record.svg) }; } catch { return null; }
   };
   const [loaded, setLoaded] = useState<Loaded | null>(cachedInit);
   const [problem, setProblem] = useState('');
+  const [saveProblem, setSaveProblem] = useState('');
   const [fallbackOnly, setFallbackOnly] = useState(false);
-  const [selections, setSelections] = useState<FigureSelection[]>(() => resolvedRecords.get(fullKey)?.selections ?? []);
+  const [selections, setSelections] = useState<FigureSelection[]>(() => (isImmutableLocator(ref) ? resolvedByRevision.get(fullKey)?.selections : undefined) ?? []);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [from, setFrom] = useState<FigureSelection | null>(null);
   const [tip, setTip] = useState<{ x: number; y: number; rows: MarkRow[]; extra: number } | null>(null);
@@ -304,7 +388,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
   }, [near]);
   const seen = useRef<Set<string> | null>(null);
   const drag = useRef<{ x: number; y: number; moved: boolean; add: boolean; on: Element | null } | null>(null);
-  const show = (s: FigureSelection) => { setSelected(new Set(s.marks ?? [])); setFrom(s); };
+  const show = (s: FigureSelection) => { setSelected(new Set(s.marks ?? [])); setFrom(s); setSaveProblem(''); };
 
   // A file a cell has just written is shown before the cell has described it: no cell names those
   // bytes yet. Such a file is asked again when the page's events move on (the cell ending is one).
@@ -316,12 +400,20 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     if (!near) return;
     let live = true; const asked = cursor;
     const warm = cachedInit();
-    if (warm) { setLoaded(warm); setSelections(warm.selections); setProblem(''); setSelected(new Set()); setFrom(null); seen.current = null; return; }
-    setLoaded(null); setProblem(''); setFallbackOnly(false); setSelected(new Set()); setFrom(null); seen.current = null;
+    if (warm) {
+      setLoaded(warm); setSelections(warm.selections); setProblem(''); setSaveProblem(''); setSelected(new Set()); setFrom(null); seen.current = null;
+      callbacksRef.current.onResolved?.({ revision: warm.revision, occurrenceId: warm.occurrenceId, page: warm.page, pages: warm.pages, cellId: warm.cellId, sha256: warm.sha256, path: warm.path });
+      return;
+    }
+    setLoaded(null); setProblem(''); setSaveProblem(''); setFallbackOnly(false); setSelected(new Set()); setFrom(null); seen.current = null;
     readView(client, projectId, ref).then(v => {
       if (!live) return;
       missedAt.current = undefined;
-      try { setLoaded({ record: v.record, selections: v.selections, svg: svgElement(v.record.svg) }); setSelections(v.selections); }
+      try {
+        const nextLoaded: Loaded = { ...v, svg: svgElement(v.record.svg) };
+        setLoaded(nextLoaded); setSelections(v.selections);
+        callbacksRef.current.onResolved?.({ revision: v.revision, occurrenceId: v.occurrenceId, page: v.page, pages: v.pages, cellId: v.cellId, sha256: v.sha256, path: v.path });
+      }
       catch (e) { setProblem((e as Error).message); }
     }, e => {
       if (!live) return;
@@ -335,13 +427,17 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     return () => { live = false; };
   }, [client, projectId, key, near, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Marks people and Agents pointed to arrive with the page's events.
+  // Marks people and Agents pointed to arrive with the page's events; always query the pinned
+  // revision so a newer write at the same path/sha256 never replaces this open view's selections.
   useEffect(() => {
     if (!loaded || cursor === undefined) return;
     let live = true;
-    client.call('figure.read', { projectId, ...ref, form: 'selections' }).then(v => { if (live) setSelections(v.selections ?? []); }, () => {});
+    const pinnedQuery = /^fr-[a-f0-9]{32}$/.test(loaded.revision)
+      ? { projectId, revision: loaded.revision, form: 'selections' }
+      : { projectId, ...ref, form: 'selections' };
+    client.call('figure.read', pinnedQuery).then(v => { if (live) setSelections(v.selections ?? []); }, () => {});
     return () => { live = false; };
-  }, [cursor, loaded, client, projectId, key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cursor, loaded?.revision, client, projectId, key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Each drawn element and the marks it stands for.
   const elements = useMemo(() => {
@@ -400,9 +496,12 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
   }, [loaded, selected]);
 
   const baseTable = useMemo(() => loaded ? buildFigureTable(loaded.record, activeLayer) : null, [loaded, activeLayer]);
-  const callbacksRef = useRef({ onAsk, onPublish, onOpenTable, author });
-  callbacksRef.current = { onAsk, onPublish, onOpenTable, author };
+  const callbacksRef = useRef({ onAsk, onPublish, onOpenTable, onResolved, author });
+  callbacksRef.current = { onAsk, onPublish, onOpenTable, onResolved, author };
   const askRef = useRef<(() => Promise<void>) | undefined>(undefined);
+
+  const pinnedRevision = loaded && /^fr-[a-f0-9]{32}$/.test(loaded.revision) ? loaded.revision : undefined;
+  const datasetKey = pinnedRevision ? projectId + ':rev:' + pinnedRevision : fullKey;
 
   const dataset = useMemo<FigureTableDataset | null>(() => {
     if (!loaded || !baseTable) return null;
@@ -411,13 +510,35 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     const groups = marksArr.length ? groupsOf(record, marksArr) : [];
     const who = from ? callbacksRef.current.author?.(from.by).name ?? 'Agent' : undefined;
     const isAgent = !!from && !(callbacksRef.current.author?.(from.by).mine ?? false);
+    const pinnedRef = {
+      ...ref,
+      ...(pinnedRevision ? { revision: pinnedRevision } : {}),
+      ...(loaded.page !== undefined ? { page: loaded.page } : {}),
+    };
+    const activeLayerSpec = record.figure.layers[baseTable.layer];
+    const activeSourceId = activeLayerSpec?.source ?? activeLayerSpec?.membershipSource ?? null;
+    const activeSource = activeSourceId ? record.sources.find(s => s.id === activeSourceId) : undefined;
+    const sourceBinding = activeSource ? {
+      source: activeSource.id,
+      ...(activeSource.resource ? { resource: activeSource.resource } : {}),
+      ...(activeSource.namespace ? { namespace: activeSource.namespace } : {}),
+      keyColumn: activeSource.key,
+    } : undefined;
+    const membership = marksArr.length
+      ? marksEntityMembership(record, marksArr.map(m => parseMark(m)!).filter(Boolean))
+      : [];
+    const selectedKeys = membership.find(m => !activeSourceId || m.source === activeSourceId)?.keys ?? membership[0]?.keys;
     return {
-      figureKey: fullKey,
-      ref,
+      figureKey: datasetKey,
+      ...(pinnedRevision ? { revision: pinnedRevision } : {}),
+      ...(loaded.occurrenceId ? { occurrenceId: loaded.occurrenceId } : {}),
+      ref: pinnedRef,
       label: name ?? label,
       origin: baseTable.origin,
       layer: baseTable.layer,
       keyColumn: baseTable.keyColumn,
+      ...(sourceBinding ? { sourceBinding } : {}),
+      ...(selectedKeys?.length ? { selectedKeys } : {}),
       columns: baseTable.columns,
       rows: baseTable.rows,
       selectedMarks: selected,
@@ -430,19 +551,35 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
       } : null,
       selectMarks: (marks: string[]) => {
         setFrom(null);
+        setSaveProblem('');
         setSelected(new Set(marks));
       },
       selectByRows: (picked: ReadonlyArray<Record<string, unknown>>) => {
         const matched = matchMarksFromTableRows(baseTable.rows, baseTable.columns, baseTable.keyColumn, picked);
         if (!matched.length) return 0;
         setFrom(null);
+        setSaveProblem('');
+        setSelected(new Set(matched));
+        return matched.length;
+      },
+      selectByEntityKeys: (query: { resource?: { id: string; version: string }; namespace?: string; keyColumn?: string; keys: readonly string[] }) => {
+        // Strict version and namespace gate when both sides carry a versioned resource reference.
+        if (query.resource && sourceBinding?.resource) {
+          if (query.resource.id !== sourceBinding.resource.id || query.resource.version !== sourceBinding.resource.version) return 0;
+        }
+        if (query.namespace && sourceBinding?.namespace && query.namespace !== sourceBinding.namespace) return 0;
+        const hits = findMarksForKeys(record, query);
+        const matched = [...new Set(hits.map(h => h.mark))];
+        if (!matched.length) return 0;
+        setFrom(null);
+        setSaveProblem('');
         setSelected(new Set(matched));
         return matched.length;
       },
       ask: callbacksRef.current.onAsk ? () => { void askRef.current?.(); } : undefined,
-      clear: () => { setSelected(new Set()); setFrom(null); },
+      clear: () => { setSelected(new Set()); setFrom(null); setSaveProblem(''); },
     };
-  }, [loaded, baseTable, fullKey, ref, name, label, selected, from]);
+  }, [loaded, baseTable, datasetKey, pinnedRevision, ref, name, label, selected, from]);
 
   useEffect(() => {
     const publish = callbacksRef.current.onPublish;
@@ -450,7 +587,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     publish(dataset);
   }, [dataset]);
 
-  useEffect(() => () => { callbacksRef.current.onPublish?.(null); }, [fullKey]);
+  useEffect(() => () => { callbacksRef.current.onPublish?.(null); }, [datasetKey]);
 
   if (problem || !loaded) return <figure ref={waiting} className={'fig' + (fit ? ' fit' : '')} data-rho-figure-state={problem ? 'error' : fallbackOnly ? 'empty' : 'loading'}>
     {fallback}
@@ -460,6 +597,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
 
   const choose = (marks: string[], add: boolean) => {
     setFrom(null);
+    setSaveProblem('');
     setSelected(previous => {
       if (!add) return new Set(marks);
       const next = new Set(previous), all = marks.every(m => next.has(m));
@@ -510,11 +648,30 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
 
   const ask = async () => {
     if (!onAsk || !selected.size) return;
+    if (selected.size > figureViewLimits.maxSelectionMarks) {
+      setSaveProblem(uiText("A saved selection holds at most {0} marks ({1} selected). Narrow the selection before asking the Agent.", figureViewLimits.maxSelectionMarks.toLocaleString(), selected.size.toLocaleString()));
+      return;
+    }
+    setSaveProblem('');
     setAsking(true);
     try {
-      const { selection } = await client.call('figure.select', { projectId, ...ref, marks: [...selected].slice(0, 5000), changeId: 'ask-' + crypto.randomUUID() });
-      onAsk({ selectionId: selection.selectionId, ...(file ? { file } : { cellId, plot }), count: selection.count, label: `${groupsText(record, groupsOf(record, selection.marks ?? [...selected]))} · ${name ?? label}` });
-    } catch (e: any) { setProblem(e?.error?.message ?? e?.message ?? uiText("The selection could not be kept.")); }
+      const target = pinnedRevision
+        ? { revision: pinnedRevision, ...(loaded.page !== undefined ? { page: loaded.page } : {}) }
+        : ref;
+      const { selection } = await client.call('figure.select', { projectId, ...target, marks: [...selected], changeId: 'ask-' + crypto.randomUUID() });
+      const resolvedFile = file ? { ...file, ...(pinnedRevision ? { revision: pinnedRevision } : {}), ...(loaded.page !== undefined ? { page: loaded.page } : {}) } : undefined;
+      onAsk({
+        selectionId: selection.selectionId,
+        ...(selection.revision ?? pinnedRevision ? { revision: selection.revision ?? pinnedRevision } : {}),
+        ...(selection.occurrenceId ?? loaded.occurrenceId ? { occurrenceId: selection.occurrenceId ?? loaded.occurrenceId } : {}),
+        ...(resolvedFile ? { file: resolvedFile } : { cellId: loaded.cellId ?? cellId, plot }),
+        count: selection.count,
+        label: `${groupsText(record, groupsOf(record, selection.marks ?? [...selected]))} · ${name ?? label}`,
+      });
+    } catch (e: any) {
+      // Preserve the displayed SVG and local selection on conflict or refusal; never discard user selection or silently resend.
+      setSaveProblem(e?.error?.message ?? e?.message ?? uiText("The selection could not be kept."));
+    }
     finally { setAsking(false); }
   };
   askRef.current = ask;
@@ -526,14 +683,21 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     const primary = groups[0];
     let entities: { keyColumn: string; values: string[] } | undefined;
     if (primary) {
-      const keyCol = primary.rows.find(r => r.key)?.key?.column;
+      const keyCol = primary.rows.find(r => r.key)?.key?.column ?? primary.rows.find(r => r.memberKeys)?.memberKeys?.column;
       if (keyCol) {
-        const vals = [...new Set(primary.rows.map(r => r.key?.value).filter(v => v !== null && v !== undefined).map(String))].slice(0, 200);
+        const directVals = primary.rows.map(r => r.key?.value).filter(v => v !== null && v !== undefined).map(String);
+        const memberVals = primary.rows.flatMap(r => (r.memberKeys?.values ?? []).filter(v => v !== null && v !== undefined).map(String));
+        const vals = [...new Set([...directVals, ...memberVals])].slice(0, 200);
         if (vals.length > 0) entities = { keyColumn: keyCol === '.rownames' ? 'row' : keyCol, values: vals };
       }
     }
     onPinNote({
-      figure: ref,
+      figure: {
+        ...ref,
+        ...(pinnedRevision ? { revision: pinnedRevision } : {}),
+        ...(loaded.occurrenceId ? { occurrenceId: loaded.occurrenceId } : {}),
+        ...(loaded.page !== undefined ? { page: loaded.page } : {}),
+      },
       layer: primary?.layer ?? activeLayer,
       marks: marksArr,
       ...(entities ? { entities } : {}),
@@ -565,7 +729,7 @@ export function SemanticFigure({ client, projectId, cellId, plot, file, width = 
     </div>
     {selected.size > 0 && onPinNote && renderPinAction?.(pinNote)}
     {selected.size > 0 ? <Selected record={record} marks={[...selected]} from={from} who={from ? author?.(from.by).name ?? 'Agent' : undefined} agent={agentShown}
-      asking={asking} onAsk={onAsk ? ask : undefined} onPinNote={onPinNote ? pinNote : undefined} onOpenTable={openTable} linkedTableOpen={!!linkedTableOpen} onClear={() => { setSelected(new Set()); setFrom(null); }} />
+      asking={asking} saveProblem={saveProblem} onAsk={onAsk ? ask : undefined} onPinNote={onPinNote ? pinNote : undefined} onOpenTable={openTable} linkedTableOpen={!!linkedTableOpen} onClear={() => { setSelected(new Set()); setFrom(null); setSaveProblem(''); }} />
       : <p className="fig-hint">{bound ? <>{coordinates ? uiText("These rectangles show plotted values. Source rows are unavailable.") : uiText("Point at a mark to inspect its values.")} <b>{uiText("Click")}</b> {uiText("or")} <b>{uiText("drag")}</b> {uiText("to select")}{onAsk ? uiText(", then ask the Agent") : ''}.{openTable && <> <button type="button" className="fig-hint-link" onClick={openTable}>{linkedTableOpen ? uiText("Show linked table") : coordinates ? uiText("View coordinates") : uiText("Open data in Table")}</button></>}</> : uiText("Nothing in this plot could be bound to its rows.")}
         {notes.length > 0 && <> {notes.join(' ')}</>}</p>}
   </figure>;
@@ -584,20 +748,21 @@ function Tip({ record, tip, box }: { record: FigureRecord; tip: { x: number; y: 
   const across = side === 'across' ? Math.max(0, Math.min(tip.x - wide / 2, box!.width - wide)) : undefined;
   return <div className="fig-tip" style={{ left: side === 'right' ? tip.x + 14 : across, right: side === 'left' ? box!.width - tip.x + 14 : undefined, width: side === 'across' ? wide : undefined, maxWidth: wide,
     top: below ? tip.y + 16 : undefined, bottom: below ? undefined : (box ? box.height - tip.y + 12 : undefined) }}>
-    <small>{row.geom === 'rect' && !record.figure.layers[row.layer]?.source ? uiText("Rectangle coordinates") : row.geom}{facets ? ' · ' + facets : ''}{tip.extra > 0 ? (" " + uiText("· one of {0} rows", tip.extra + 1)) : ''}</small>
+    <small>{row.geom === 'rect' && !record.figure.layers[row.layer]?.source && !record.figure.layers[row.layer]?.membershipSource ? uiText("Rectangle coordinates") : row.geom}{facets ? ' · ' + facets : ''}{row.memberCount ? (" · " + uiText("{0} source rows", row.memberCount)) : tip.extra > 0 ? (" " + uiText("· one of {0} rows", tip.extra + 1)) : ''}</small>
     {heading && <b>{heading}</b>}
     {fields.length > 0 && <dl>{fields.map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{fmt(value)}</dd></div>)}</dl>}
   </div>;
 }
 
-function Selected({ record, marks, from, who, agent, asking, onAsk, onPinNote, onOpenTable, linkedTableOpen, onClear }: {
-  record: FigureRecord; marks: string[]; from: FigureSelection | null; who?: string; agent: boolean; asking: boolean;
+function Selected({ record, marks, from, who, agent, asking, saveProblem, onAsk, onPinNote, onOpenTable, linkedTableOpen, onClear }: {
+  record: FigureRecord; marks: string[]; from: FigureSelection | null; who?: string; agent: boolean; asking: boolean; saveProblem?: string;
   onAsk?: () => void; onPinNote?: () => void; onOpenTable?: () => void; linkedTableOpen?: boolean; onClear: () => void;
 }) {
   const groups = useMemo(() => groupsOf(record, marks), [record, marks]);
   const what = groupsText(record, groups);
   const origin = (layer: number) => { const l = record.figure.layers[layer]!; return l.source ? uiText("rows of {0}", l.source === 'data' ? uiText("the plot's data") : l.source) : uiText("computed by {0}", l.stat.toLowerCase()); };
   const drawnAgain = groups.filter(g => g.also.length).map(g => uiText("the {0} {1} also drawn as {2}", plural(g.rows.length, markWord(record.figure.layers[g.layer]!.geom)), g.rows.length === 1 ? 'is' : 'are', g.also.map(l => markWord(record.figure.layers[l]!.geom) + 's').join(' and ')));
+  const overLimit = marks.length > figureViewLimits.maxSelectionMarks;
   return <section className={'fig-sel' + (agent ? ' agent' : '') + (onOpenTable ? ' compact' : '')} aria-label={uiText("Selected marks")}>
     <div className="fig-sel-head">
       <div className="fig-sel-title">
@@ -615,6 +780,8 @@ function Selected({ record, marks, from, who, agent, asking, onAsk, onPinNote, o
         <button type="button" className="secondary" onClick={onClear}>{uiText("Clear")}</button>
       </div>
     </div>
+    {overLimit && !saveProblem && <p className="fig-note" role="status">{uiText("A saved selection holds at most {0} marks ({1} selected). Narrow the selection before asking the Agent.", figureViewLimits.maxSelectionMarks.toLocaleString(), marks.length.toLocaleString())}</p>}
+    {saveProblem && <p className="fig-note" role="alert">{saveProblem}</p>}
     {from?.note && <p className="fig-sel-note">{from.note}</p>}
     {!onOpenTable && groups.slice(0, 3).map(g => <Rows key={g.layer} record={record} layer={g.layer} rows={g.rows} />)}
   </section>;

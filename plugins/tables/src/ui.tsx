@@ -19,6 +19,7 @@ export interface LinkedFigureSelection {
   label: string;
   isAgent: boolean;
   keyColumn: string | null;
+  selectedKeys?: readonly string[];
   selectedRows: ReadonlyArray<Record<string, unknown>>;
   onSelectFromTable?: (rows: ReadonlyArray<Record<string, unknown>>) => void;
   onClear?: () => void;
@@ -136,8 +137,22 @@ function formatNumericCell(value: unknown, rawPrecision: boolean): string {
 
 const normCell = (v: unknown) => v === null || v === undefined ? '\u0000' : typeof v === 'number' ? String(Number(v.toPrecision(8))) : String(v);
 function buildFigureMatcher(columns: Column[] | undefined, entityKey: string | null | undefined, linked: LinkedFigureSelection | null | undefined) {
-  if (!columns?.length || !linked?.selectedRows.length) return null;
+  if (!columns?.length || !linked) return null;
   const tableCols = new Set(columns.map(c => c.name));
+  const explicitKeyCol = linked.selectedKeys?.length
+    ? (entityKey && tableCols.has(entityKey) ? entityKey : linked.keyColumn && tableCols.has(linked.keyColumn) ? linked.keyColumn : null)
+    : null;
+  if (explicitKeyCol && linked.selectedKeys?.length) {
+    const wanted = new Set(linked.selectedKeys);
+    return {
+      matchCols: [explicitKeyCol],
+      test: (row: Record<string, unknown>) => {
+        const value = row[explicitKeyCol];
+        return value !== null && value !== undefined && wanted.has(String(value));
+      },
+    };
+  }
+  if (!linked.selectedRows.length) return null;
   const sample = linked.selectedRows[0]!;
   const shared = Object.keys(sample).filter(k => tableCols.has(k));
   const useKey = entityKey && shared.includes(entityKey) ? entityKey

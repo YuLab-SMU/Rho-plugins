@@ -39,6 +39,8 @@ export interface OpenAnnotationSummary {
   anchorKind?: string;
   locus?: string;
   resource?: { id: string; version: string };
+  figureRevision?: string;
+  figureOccurrenceId?: string;
   version?: number;
   replyTo?: string;
   messageCount?: number;
@@ -174,6 +176,8 @@ export async function readOpenAnnotationSummaries(projectRoot: string, metadata 
         ...(meta.anchorKind ? { anchorKind: meta.anchorKind } : {}),
         ...(meta.locus ? { locus: meta.locus } : {}),
         ...(meta.resource ? { resource: meta.resource } : {}),
+        ...(t.anchor?.kind === 'figure' && typeof t.anchor.figure?.revision === 'string' ? { figureRevision: t.anchor.figure.revision } : {}),
+        ...(t.anchor?.kind === 'figure' && typeof t.anchor.figure?.occurrenceId === 'string' ? { figureOccurrenceId: t.anchor.figure.occurrenceId } : {}),
         ...(typeof t.version === 'number' ? { version: t.version } : {}),
         ...(typeof latest?.id === 'string' ? { replyTo: latest.id } : {}),
         messageCount: Array.isArray(t.messages) ? t.messages.length : 0,
@@ -513,7 +517,7 @@ export class Annotations {
         source = { kind: 'media', resource: b.anchor.resource, region: b.anchor.region, metadata };
         storedAnchor = { ...b.anchor, ...(metadata?.path && !b.anchor.path ? { path: metadata.path } : {}) };
       } else if (b.anchor.kind === 'figure') {
-        requireThat(b.anchor.figure && (b.anchor.figure.sha256 || b.anchor.figure.cellId || b.anchor.figure.path), 'invalid', 'Figure anchor must name a cellId, file path or sha256.');
+        requireThat(b.anchor.figure && (b.anchor.figure.revision || b.anchor.figure.sha256 || b.anchor.figure.cellId || b.anchor.figure.path), 'invalid', 'Figure anchor must name a revision, cellId, file path or sha256.');
         source = { kind: 'figure', figure: b.anchor.figure, ...(b.anchor.layer !== undefined ? { layer: b.anchor.layer } : {}), ...(b.anchor.entities ? { entities: b.anchor.entities } : {}), ...(b.anchor.bbox ? { bbox: b.anchor.bbox } : {}) };
       } else {
         requireThat(this.sources.tables, 'unavailable', 'Table anchor owner is unavailable.');
@@ -626,7 +630,7 @@ export class Annotations {
       } else if (anchor.kind === 'media') {
         requireThat(hash(anchor.resource?.id) && hash(anchor.resource?.version) && source.kind === 'media' && canonical(source.resource) === canonical(anchor.resource), 'invalid', 'Invalid archived media anchor.');
       } else if (anchor.kind === 'figure') {
-        requireThat(Boolean(anchor.figure && (anchor.figure.sha256 || anchor.figure.cellId || anchor.figure.path)) && source.kind === 'figure' && canonical(source.figure) === canonical(anchor.figure), 'invalid', 'Invalid archived figure anchor.');
+        requireThat(Boolean(anchor.figure && (anchor.figure.revision || anchor.figure.sha256 || anchor.figure.cellId || anchor.figure.path)) && source.kind === 'figure' && canonical(source.figure) === canonical(anchor.figure), 'invalid', 'Invalid archived figure anchor.');
       } else if (anchor.kind === 'table') {
         const hasEntities = Array.isArray(anchor.entities) && anchor.entities.length > 0;
         const hasRowSnaps = Array.isArray(anchor.rowSnapshots) && anchor.rowSnapshots.length > 0;

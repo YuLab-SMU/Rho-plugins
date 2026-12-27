@@ -5,7 +5,7 @@ export const presentation: PluginPresentation = {
   order: 15,
   description: "A ggplot drawn in the project's live R session, by you or the Agent, is kept with every point, bar, box, line and label bound to the row of data it was drawn from. It works for any plot built on ggplot2 (ggtree, enrichplot, Seurat, patchwork and the rest) with no setup. Point at a mark to read its row, select marks by clicking or dragging, and ask the Agent about them: your message carries the exact rows. The Agent reads what a plot actually drew and can mark points for you with a note.",
   icon: {"background": "#E8F2EE", "color": "#2F6B57", "paths": ["M4.5 19.5h15", "M4.5 19.5v-15", "M8 15.5a1.25 1.25 0 1 0 0-.01", "M12 10.5a1.25 1.25 0 1 0 0-.01", "M16.5 13a1.25 1.25 0 1 0 0-.01", "M14.5 6.5h5v5h-5z"]},
-  dependencies: [{"pluginId": "kernel", "purpose": "to describe the plots its live R session draws"}],
+  dependencies: [],
   developer: "Rho",
   license: "AGPL-3.0-only",
   links: [{"label": "Source", "url": "https://github.com/YuLab-SMU/Rho-plugins/tree/main/plugins/figures"}, {"label": "Privacy", "url": "https://github.com/YuLab-SMU/Rho-plugins/blob/main/PRIVACY.md"}],

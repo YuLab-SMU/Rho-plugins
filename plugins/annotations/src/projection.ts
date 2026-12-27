@@ -360,10 +360,12 @@ export function projectTableNote(
   };
 }
 
-/** Projects a figure-anchored sticky note onto the open plot (exact sha256 or cross-render via entity keys). */
+/** Projects a figure-anchored sticky note onto the open plot (exact revision or sha256, or cross-render via entity keys). */
 export function projectFigureNote(
   thread: { anchor?: any },
   current: {
+    revision?: string;
+    page?: number;
     sha256?: string;
     path?: string;
     cellId?: string;
@@ -376,12 +378,18 @@ export function projectFigureNote(
   if (anchor?.kind !== 'figure') return { applies: false, state: 'outdated', marks: [], matchedValues: [] };
   const fig = anchor.figure ?? {};
   const conflictingPath = fig.path && current.path && fig.path !== current.path;
-  const exactSha = !conflictingPath && !!(fig.sha256 && current.sha256 && fig.sha256 === current.sha256);
-  const sameCell = !!(fig.cellId && current.cellId && fig.cellId === current.cellId && fig.plot === current.plot);
+  if ((fig.page !== undefined || current.page !== undefined) && (fig.page ?? 1) !== (current.page ?? 1)) {
+    return { applies: false, state: 'outdated', marks: [], matchedValues: [] };
+  }
+  const hasBothRevisions = !!(fig.revision && current.revision);
+  const exactRevision = !conflictingPath && hasBothRevisions && fig.revision === current.revision;
+  const exactSha = !conflictingPath && !hasBothRevisions && !!(fig.sha256 && current.sha256 && fig.sha256 === current.sha256);
+  const sameCell = !hasBothRevisions && !!(fig.cellId && current.cellId && fig.cellId === current.cellId && fig.plot === current.plot);
   const samePath = !!(fig.path && current.path && fig.path === current.path);
-  if (!exactSha && !sameCell && !samePath) return { applies: false, state: 'outdated', marks: [], matchedValues: [] };
+  const sameSha = !conflictingPath && !!(fig.sha256 && current.sha256 && fig.sha256 === current.sha256);
+  if (!exactRevision && !exactSha && !sameCell && !samePath && !sameSha) return { applies: false, state: 'outdated', marks: [], matchedValues: [] };
 
-  if (exactSha || (sameCell && !current.sha256)) {
+  if (exactRevision || exactSha || (sameCell && !current.sha256)) {
     return {
       applies: true,
       state: 'exact',

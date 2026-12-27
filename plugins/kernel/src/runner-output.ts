@@ -323,6 +323,57 @@ export async function answer(this: KernelHostPorts, live: Live, msg: any, frame?
     for (const [name, picture] of live.drawings ?? []) if (picture.number !== cell.number) live.drawings!.delete(name);
     Object.assign(record, { state: 'idle', variables: after, variablesOmitted: msg.variables?.omitted ?? 0, variablesAt: now() });
     this.clearCurrent(live);
+    if (this.options.onFigureOutput) {
+      const cellInfo = { cellId: cell.cellId, number: cell.number, by: cell.by, purpose: cell.purpose, code: cell.code, language: cell.language, endedAt: cell.endedAt, sessionId: cell.sessionId };
+      const observedInputs: Array<{ path: string; how: 'read' | 'wrote'; basis: 'observed' | 'declared' }> = [
+        ...(cell.observedFiles ?? []).map(f => ({ path: f.path, how: f.how, basis: 'observed' as const })),
+        ...(cell.files ?? []).filter(f => !(cell.observedFiles ?? []).some(o => o.path === f.path && o.how === f.how)).map(f => ({ path: f.path, how: f.how, basis: 'declared' as const })),
+      ];
+      const plotsDir = await this.plots();
+      for (const out of cell.outputs) {
+        if (out.kind !== 'plot' || !out.figure) continue;
+        try {
+          const recordBytes = await fs.readFile(path.join(plotsDir, `${cell.cellId}-${out.plot}.figure.json`));
+          const mediaBytes = await fs.readFile(path.join(plotsDir, `${cell.cellId}-${out.plot}.png`)).catch(() => null);
+          await this.options.onFigureOutput({
+            kind: 'cell-plot',
+            cell: cellInfo,
+            plot: out.plot,
+            page: 1,
+            output: structuredClone(out) as unknown as Record<string, unknown>,
+            mediaBytes,
+            recordBytes,
+            observedInputs,
+          });
+        } catch (err: any) {
+          out.figureProblem = err?.message ?? 'Figure retention failed.';
+        }
+      }
+      for (const saved of cell.saved ?? []) {
+        if (!saved.figure) continue;
+        try {
+          const recordBytes = await fs.readFile(path.join(plotsDir, `${cell.cellId}-s${saved.number}.figure.json`));
+          const mediaFile = await confined(this.root, saved.path).catch(() => null);
+          const rawMedia = mediaFile ? await fs.readFile(mediaFile).catch(() => null) : null;
+          const mediaBytes = rawMedia && (await fileDigest(mediaFile!)).sha256 === saved.sha256 ? rawMedia : null;
+          await this.options.onFigureOutput({
+            kind: 'cell-saved',
+            cell: cellInfo,
+            savedNumber: saved.number,
+            path: saved.path,
+            sha256: saved.sha256,
+            page: saved.page ?? 1,
+            ...(saved.pages !== undefined ? { pages: saved.pages } : {}),
+            output: structuredClone(saved) as unknown as Record<string, unknown>,
+            mediaBytes,
+            recordBytes,
+            observedInputs,
+          });
+        } catch (err: any) {
+          saved.figureProblem = err?.message ?? 'Figure retention failed.';
+        }
+      }
+    }
     this.upsertReceipt(cell);
     try { await this.commitAnswer(live, msg, frame); }
     finally { this.finish(cell); }

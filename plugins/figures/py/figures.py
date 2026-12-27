@@ -152,10 +152,201 @@ def as_table(name, value):
 # An artist may outlive its cell. Capture a bounded copy of a uniquely identified
 # DataFrame at draw time; coordinate equality alone does not identify its rows.
 _scatter_sources = weakref.WeakKeyDictionary()
+# Bounded live provenance for pandas groupby aggregations and explicitly bound aggregate bars.
+_groupby_records = {}
+_groupby_parents = {}
+_bar_sources = weakref.WeakKeyDictionary()
+_explicit_mark_bindings = weakref.WeakKeyDictionary()
+
+def _find_df_name(df, namespace):
+    pd = sys.modules.get('pandas')
+    if pd is None or not isinstance(df, pd.DataFrame): return 'data'
+    matches = [name for name, val in list(namespace.items()) if not name.startswith('_') and val is df]
+    return matches[0] if len(matches) == 1 else 'data'
+
+def _record_groupby_output(gb, result, namespace, method_name):
+    pd, np = sys.modules.get('pandas'), _np()
+    if pd is None or result is None or not isinstance(result, (pd.Series, pd.DataFrame)): return
+    if len(_groupby_records) >= limits['maxTables']: return
+    obj = getattr(gb, 'obj', None)
+    selected_col = None
+    if isinstance(obj, pd.Series):
+        selected_col = obj
+        parent = _groupby_parents.get(id(gb)) or getattr(gb, '_parent', None)
+        if isinstance(parent, pd.DataFrame): obj = parent
+    if not isinstance(obj, pd.DataFrame) or not len(obj) or obj.size > limits['maxTableCells']: return
+    indices = getattr(gb, 'indices', None)
+    if not isinstance(indices, dict) or not indices: return
+    # Only record clean 1-D group keys (multi-index tuples remain explicit until requested).
+    valid_mask = None
+    if selected_col is not None and method_name != 'size':
+        try: valid_mask = pd.notna(selected_col.to_numpy())
+        except Exception: valid_mask = None
+    groups = {}
+    ambiguous = False
+    for raw_key, pos in indices.items():
+        if isinstance(raw_key, tuple):
+            if len(raw_key) != 1: return
+            raw_key = raw_key[0]
+        if raw_key is None or (isinstance(raw_key, float) and math.isnan(raw_key)): continue
+        label = str(raw_key)
+        if label in groups:
+            ambiguous = True
+            break
+        rows = sorted(set(int(i) for i in np.asarray(pos, dtype=np.int64).tolist()
+                          if 0 <= int(i) < len(obj) and (valid_mask is None or bool(valid_mask[int(i)]))))
+        groups[label] = rows
+    if not groups: return
+    cells = sum(rec['table'].rows * len(rec['table'].names) for rec in _groupby_records.values() if rec.get('table') is not None)
+    if cells + obj.size > limits['maxTableCells']: return
+    table = as_table(_find_df_name(obj, namespace), obj.copy(deep=True))
+    if table is None: return
+    idx_labels = [str(v) for v in result.index.tolist()] if getattr(result.index, 'nlevels', 1) == 1 else None
+    if idx_labels is None or len(idx_labels) != len(set(idx_labels)):
+        ambiguous = True
+    vals = None
+    if isinstance(result, pd.Series) and pd.api.types.is_numeric_dtype(result):
+        try: vals = np.asarray(result.to_numpy(), dtype=float)
+        except Exception: vals = None
+    rid = id(result)
+    _groupby_records[rid] = {
+        'table': table,
+        'groups': groups,
+        'index_labels': idx_labels,
+        'values': vals,
+        'ambiguous': ambiguous,
+        'basis': 'observed',
+    }
+    try: weakref.finalize(result, _groupby_records.pop, rid, None)
+    except TypeError: pass
+
+def _match_groupby_bar(labels_arg, values_arg, namespace):
+    np, pd = _np(), sys.modules.get('pandas')
+    try:
+        labels = [str(v) for v in (labels_arg.tolist() if hasattr(labels_arg, 'tolist') else list(labels_arg))]
+        vals = np.asarray(values_arg, dtype=float).reshape(-1)
+    except Exception:
+        return None
+    if not labels or len(labels) != len(vals): return None
+    # Repeated category labels are ambiguous — never guess group membership across duplicates.
+    if len(set(labels)) != len(labels):
+        return {'ambiguous': True, 'reason': 'Bar category labels repeat; source row membership is ambiguous.'}
+    candidates = []
+    for rec in list(_groupby_records.values()):
+        if rec.get('ambiguous') or rec.get('index_labels') is None or rec.get('values') is None: continue
+        if rec['index_labels'] != labels: continue
+        rv = rec['values']
+        if len(rv) != len(vals): continue
+        if not np.allclose(rv, vals, rtol=1e-9, atol=1e-12, equal_nan=True): continue
+        if all(lbl in rec['groups'] for lbl in labels):
+            candidates.append(rec)
+    if not candidates: return None
+    # Require unambiguous agreement if multiple tracked Series match identically.
+    first = candidates[0]
+    for other in candidates[1:]:
+        if other['table'].name != first['table'].name or other['groups'] != first['groups']:
+            return {'ambiguous': True, 'reason': 'Several grouped tables match these bars; source row membership is unknown.'}
+    return first
+
+def bind_marks(artists, groups, *, data, key=None, source='data', resource=None, namespace=None):
+    """Explicitly bind matplotlib artists (e.g., bars) to their exact zero-based source rows."""
+    pd = sys.modules.get('pandas')
+    if pd is not None and isinstance(data, pd.DataFrame):
+        table = as_table(source, data.copy(deep=True))
+    elif isinstance(data, list) and data and isinstance(data[0], dict):
+        names = list(data[0].keys())
+        table = Table(source, len(data), names, lambda c: _np().asarray([r.get(c) for r in data], dtype=object))
+    else:
+        raise ValueError('data must be a pandas DataFrame or a non-empty list of row dicts.')
+    if table is None:
+        raise ValueError('data exceeds the figure table budget or is empty.')
+    artist_list = list(artists)
+    group_list = [sorted(set(int(i) for i in g)) for g in groups]
+    if len(artist_list) != len(group_list):
+        raise ValueError('artists and groups must have the same length.')
+    for members in group_list:
+        if any(i < 0 or i >= table.rows for i in members):
+            raise ValueError('Group row index out of range.')
+    meta = {
+        'table': table,
+        'key': key or table.key(),
+        'resource': resource,
+        'namespace': namespace,
+        'basis': 'declared',
+    }
+    for artist, members in zip(artist_list, group_list):
+        _explicit_mark_bindings[artist] = (meta, members)
+        try: setattr(artist, '_rho_binding', (meta, members))
+        except Exception: pass
+    return artists
+
+def _watch_groupby_and_bars(namespace):
+    import functools
+    from matplotlib.axes import Axes
+    pd = sys.modules.get('pandas')
+    if pd is not None:
+        try:
+            from pandas.core.groupby.generic import DataFrameGroupBy, SeriesGroupBy
+            if not getattr(DataFrameGroupBy.__getitem__, '_rho_gb', False):
+                orig_getitem = DataFrameGroupBy.__getitem__
+                @functools.wraps(orig_getitem)
+                def wrapped_getitem(self, key):
+                    sub = orig_getitem(self, key)
+                    try:
+                        if isinstance(self.obj, pd.DataFrame) and len(_groupby_parents) < limits['maxTables'] * 4:
+                            sid = id(sub)
+                            _groupby_parents[sid] = self.obj
+                            try: weakref.finalize(sub, _groupby_parents.pop, sid, None)
+                            except TypeError: pass
+                    except Exception: pass
+                    return sub
+                wrapped_getitem._rho_gb = True
+                DataFrameGroupBy.__getitem__ = wrapped_getitem
+            for cls in (DataFrameGroupBy, SeriesGroupBy):
+                if getattr(cls, '_rho_gb', False): continue
+                # Only wrap built-in deterministic group reductions where group rows truly
+                # participate; opaque user UDFs (.apply) must use explicit bind_marks or pre-filter.
+                for method_name in ('size', 'count', 'sum', 'mean', 'median', 'min', 'max'):
+                    orig = getattr(cls, method_name, None)
+                    if not callable(orig) or getattr(orig, '_rho_gb', False): continue
+                    def _wrap(fn, mname):
+                        @functools.wraps(fn)
+                        def wrapped(self, *args, **kwargs):
+                            res = fn(self, *args, **kwargs)
+                            try: _record_groupby_output(self, res, namespace, mname)
+                            except Exception: pass
+                            return res
+                        wrapped._rho_gb = True
+                        return wrapped
+                    setattr(cls, method_name, _wrap(orig, method_name))
+                cls._rho_gb = True
+        except Exception:
+            pass
+    for method_name in ('bar', 'barh'):
+        original = getattr(Axes, method_name, None)
+        if not callable(original) or getattr(original, '_rho_bar', False): continue
+        def _wrap_bar(orig_fn, horiz):
+            @functools.wraps(orig_fn)
+            def wrapped_bar(ax, *args, **kwargs):
+                cont = orig_fn(ax, *args, **kwargs)
+                try:
+                    first = args[0] if len(args) >= 1 else kwargs.get('y' if horiz else 'x')
+                    second = args[1] if len(args) >= 2 else kwargs.get('width' if horiz else 'height')
+                    if first is not None and second is not None:
+                        match = _match_groupby_bar(first, second, namespace)
+                        if match is not None and getattr(cont, 'patches', None):
+                            _bar_sources[cont.patches[0]] = match
+                except Exception:
+                    pass
+                return cont
+            wrapped_bar._rho_bar = True
+            return wrapped_bar
+        setattr(Axes, method_name, _wrap_bar(original, method_name == 'barh'))
 
 def watch_scatter(namespace):
     import functools
     from matplotlib.axes import Axes
+    _watch_groupby_and_bars(namespace)
     original = Axes.scatter
     if getattr(original, '_rho', False): return
     @functools.wraps(original)
@@ -647,6 +838,33 @@ def patch_layers(ax, k):
         cl = cont.get_label()
         if isinstance(cl, str) and cl and not cl.startswith('_'): layer.series = cl
         for i, p in enumerate(patches): layer.units.append((p, 'all', [i]))
+        # Check explicit bind_marks() first, then verified groupby provenance.
+        explicit = [getattr(p, '_rho_binding', None) or _explicit_mark_bindings.get(p) for p in patches]
+        if any(e is not None for e in explicit):
+            first_meta = next(e[0] for e in explicit if e is not None)
+            if all(e is None or e[0]['table'] is first_meta['table'] for e in explicit):
+                layer.member_table = first_meta['table']
+                layer.membership_source = first_meta['table'].name
+                layer.member_key = first_meta.get('key')
+                layer.member_resource = first_meta.get('resource')
+                layer.member_namespace = first_meta.get('namespace')
+                layer.member_basis = first_meta.get('basis', 'declared')
+                layer.members = [e[1] if e is not None else None for e in explicit]
+        else:
+            gb_info = _bar_sources.get(patches[0]) if patches else None
+            if gb_info is not None:
+                if gb_info.get('ambiguous'):
+                    if gb_info.get('reason'): layer.notes.append(gb_info['reason'])
+                elif any(label):
+                    lbls = [None if v is None else str(v) for v in label]
+                    if all(v is not None for v in lbls) and len(set(lbls)) == len(lbls) and all(v in gb_info['groups'] for v in lbls):
+                        layer.member_table = gb_info['table']
+                        layer.membership_source = gb_info['table'].name
+                        layer.member_key = gb_info['table'].key()
+                        layer.member_basis = gb_info.get('basis', 'observed')
+                        layer.members = [gb_info['groups'][v] for v in lbls]
+                    elif len(set(v for v in lbls if v is not None)) < sum(1 for v in lbls if v is not None):
+                        layer.notes.append('Bar category labels repeat; source row membership is ambiguous.')
         layers.append(layer)
     rest = [p for p in ax.patches if p.get_visible() and id(p) not in taken]
     for kind in ('rect', 'polygon'):
@@ -900,26 +1118,48 @@ def describe(fig, namespace, saving, deadline, prefer=()):
             if hasattr(values, 'dtype') and values.dtype.kind == 'f' and not np.isfinite(values).any(): continue
             cols[name] = values
         if l.source is not None:
-            used.setdefault(l.source, (l.table, set()))[1].update(int(r) for r in l.rows)
+            used.setdefault(l.source, (l.table, set(), None))[1].update(int(r) for r in l.rows)
+        membership_source = getattr(l, 'membership_source', None)
+        members = getattr(l, 'members', None)
+        if membership_source is not None and members is not None:
+            meta = {
+                'key': getattr(l, 'member_key', None),
+                'resource': getattr(l, 'member_resource', None),
+                'namespace': getattr(l, 'member_namespace', None),
+                'basis': getattr(l, 'member_basis', 'observed'),
+            }
+            bucket = used.setdefault(membership_source, (l.member_table, set(), meta))
+            for grp in members:
+                if grp: bucket[1].update(int(r) for r in grp)
         bound = 'none' if not mine else 'mark' if all(len(m) == 1 for u in mine for m in named[u]) else 'group'
         layer = {'plot': l.plot, 'layer': i + 1, 'geom': l.kind, 'stat': 'identity', 'position': 'identity', 'mapping': l.mapping,
                  'constants': {k: v for k, v in constant.items() if v is not None}, 'source': l.source, 'marks': n, 'units': len(mine), 'bound': bound}
+        if membership_source is not None: layer['membershipSource'] = membership_source
         if getattr(l, 'series', None): layer['constants']['series'] = l.series
         if reasons: layer['unbound'] = reasons
         if l.notes: layer['notes'] = l.notes
         out_layers.append(layer)
-        out_marks.append({'panel': [1] * n, 'group': [int(g) for g in l.group] if l.group is not None else [-1] * n,
-                          'row': [int(r) for r in l.rows] if l.rows is not None else None,
-                          'columns': [column(name, v) for name, v in cols.items()]})
+        mark_entry = {'panel': [1] * n, 'group': [int(g) for g in l.group] if l.group is not None else [-1] * n,
+                      'row': [int(r) for r in l.rows] if l.rows is not None else None,
+                      'columns': [column(name, v) for name, v in cols.items()]}
+        if members is not None: mark_entry['members'] = members
+        out_marks.append(mark_entry)
     # Every unit keeps its place, so data-rho="U.E" names units[U]; one not matched names no marks.
     out_units = [{'layer': unit[0], 'panel': 1, 'marks': named.get(u, [])} for u, unit in enumerate(units)]
-    for name, (table, rows) in used.items(): sources.append(table.source(rows))
+    for name, (table, rows, meta) in used.items():
+        src = table.source(rows)
+        if meta:
+            if meta.get('key'): src['key'] = meta['key']
+            if meta.get('resource'): src['resource'] = meta['resource']
+            if meta.get('namespace'): src['namespace'] = meta['namespace']
+            if meta.get('basis'): src['basis'] = meta['basis']
+        sources.append(src)
     suptitle = getattr(fig, '_suptitle', None)
     title = (suptitle.get_text() if suptitle is not None and suptitle.get_text() else None) or (plots[0]['title'] if plots else None)
-    return {'svg': svg, 'problems': list(dict.fromkeys(problems)), 'units': out_units,
+    return {'svg': svg, 'geometryBasis': 'single-draw', 'geometryAligned': True, 'problems': list(dict.fromkeys(problems)), 'units': out_units,
             'figure': {'kind': 'matplotlib', 'title': title, 'plots': plots, 'layers': out_layers}, 'marks': out_marks, 'sources': sources}
 
-def save_bound_png(figure, filename, rows, regions, *, source, key):
+def save_bound_png(figure, filename, rows, regions, *, source, key, resource=None, namespace=None):
     """Save an external PNG and declare the zero-based source rows of each artist.
 
     regions is an iterable of (artist, row_indices), for example zip(bars, groups).
@@ -946,6 +1186,8 @@ def save_bound_png(figure, filename, rows, regions, *, source, key):
         boxes.append({'box': [left, top, right-left, bottom-top], 'rows': list(members)})
     payload = dict(schema='rho.figure-map/1', sha256=hashlib.sha256(data).hexdigest(),
                    rows=list(rows), source=source, key=key, regions=boxes)
+    if resource is not None: payload['resource'] = resource
+    if namespace is not None: payload['namespace'] = namespace
     text = json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(',', ':'))
     file.write_bytes(data)
     Path(str(file) + '.rho.json').write_text(text, encoding='utf-8')

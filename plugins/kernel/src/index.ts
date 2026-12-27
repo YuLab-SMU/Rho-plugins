@@ -40,6 +40,20 @@ const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, '
 // twice. Cells run one at a time in their session, in the order they came. Reading never
 // starts a session. When Rho closes, its sessions end with it: a later start records each as
 // ended and a cell that was running as unknown, and runs nothing again.
+export interface KernelFigureOffer {
+  kind: 'cell-plot' | 'cell-saved' | 'kernel-inspect';
+  cell: { cellId: string; number: number; by: string; purpose: string | null; code: string; language: string; endedAt: string | null; sessionId: string };
+  plot?: number;
+  savedNumber?: number;
+  path?: string;
+  sha256?: string;
+  page?: number;
+  pages?: number;
+  output?: Record<string, unknown>;
+  mediaBytes?: Uint8Array | null;
+  recordBytes: Uint8Array;
+  observedInputs?: Array<{ path: string; how: 'read' | 'wrote'; basis: 'observed' | 'declared' }>;
+}
 export class KernelHost {
   // Keep one owner for all mutable state. Domain functions receive only the
   // fields and callbacks they use, with live access across reloads.
@@ -168,7 +182,7 @@ export class KernelHost {
   // extensions.r and extensions.python: files a local session loads to describe what its plots draw
   // (the figures plugin's). A session on a server has none: its plots stay pictures.
   // keepSessions keeps local sessions alive under supervisor.mjs across Rho restarts and reattaches.
-  constructor(private root: string, private options: { metadata?: typeof fileMetadata; records?: ProjectRecords; limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; hoploom?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] }; remoteExtensions?: { r?: string[]; python?: string[] } } = {}) {
+  constructor(private root: string, private options: { metadata?: typeof fileMetadata; records?: ProjectRecords; limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; hoploom?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onFigureOutput?: (offer: KernelFigureOffer) => Promise<unknown>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] }; remoteExtensions?: { r?: string[]; python?: string[] } } = {}) {
     this.ssh = new Ssh(options.ssh ?? 'ssh');
     const limits = this.limits;
     this.hoploom = new Hoploom(options.hoploom ?? options.serverctl, { reuseS: 60, sessionS: limits.serverctlSessionS, readMs: limits.serverctlReadMs, skillBytes: limits.serverSkillBytes });
@@ -1147,6 +1161,28 @@ export class KernelHost {
         for (const old of drop) await fs.rm(path.join(plotsDir, `inspected-${old.sha256.slice(0, 32)}.figure.json`), { force: true }).catch(() => {});
         object.figure = summary;
         live.inspectedFigures.set(cacheKey, summary);
+        if (this.options.onFigureOutput) {
+          const lastCell = [...this.cells].reverse().find(c => c.sessionId === entry.sessionId && (entry.afterCell === 0 || c.number <= entry.afterCell));
+          const cellInfo = {
+            cellId: lastCell?.cellId ?? ('k-' + sha256.slice(0, 16)),
+            number: entry.afterCell,
+            by: lastCell?.by ?? 'browser:local',
+            purpose: `Inspect ${entry.expression}`,
+            code: lastCell?.code ?? entry.expression,
+            language: entry.language,
+            endedAt: entry.at,
+            sessionId: entry.sessionId,
+          };
+          await this.options.onFigureOutput({
+            kind: 'kernel-inspect',
+            cell: cellInfo,
+            path: `${entry.language === 'python' ? 'Python' : 'R'} object ${entry.expression}`,
+            sha256,
+            page: 1,
+            output: { path: `${entry.language === 'python' ? 'Python' : 'R'} object ${entry.expression}`, sha256, origin: 'inspect', expression: entry.expression, figure: summary },
+            recordBytes: bytes,
+          }).catch(() => {});
+        }
       } catch (error) {
         delete object.figure;
         object.figureProblem = error instanceof Error ? error.message : 'The figure record could not be kept.';
@@ -1258,6 +1294,69 @@ export class KernelHost {
     const stat = await fs.stat(file).catch(() => null);
     requireThat(stat && stat.size <= this.limits.maxFigureBytes, 'not_found', 'The figure record is no longer kept.');
     return { cell: { cellId: cell.cellId, number: cell.number, by: cell.by, purpose: cell.purpose, code: cell.code, language: cell.language, endedAt: cell.endedAt, sessionId: cell.sessionId }, output: structuredClone(output), bytes: await fs.readFile(file) };
+  }
+
+  // Return every retained saved-figure occurrence matching the optional filter, newest first,
+  // without collapsing distinct cells that wrote byte-identical files to the same path.
+  async savedFigureMatches(filter: { sha256?: string; path?: string; page?: number; cellId?: string; savedNumber?: number } = {}) {
+    const cells = await this.observedCells();
+    const plotsDir = await this.plots();
+    const out: Array<{
+      cell: { cellId: string; number: number; by: string; purpose: string | null; code: string; language: string; endedAt: string | null; sessionId: string };
+      output: SavedFigure & { origin?: 'inspect'; expression?: string };
+      readBytes(): Promise<Uint8Array>;
+    }> = [];
+    for (const cell of [...cells].reverse()) {
+      if (filter.cellId !== undefined && cell.cellId !== filter.cellId) continue;
+      for (const saved of [...(cell.saved ?? [])].reverse()) {
+        if (filter.sha256 !== undefined && saved.sha256 !== filter.sha256) continue;
+        if (filter.path !== undefined && saved.path !== filter.path) continue;
+        if (filter.page !== undefined && (saved.page ?? 1) !== filter.page) continue;
+        if (filter.savedNumber !== undefined && saved.number !== filter.savedNumber) continue;
+        const cellInfo = { cellId: cell.cellId, number: cell.number, by: cell.by, purpose: cell.purpose, code: cell.code, language: cell.language, endedAt: cell.endedAt, sessionId: cell.sessionId };
+        const copy = structuredClone(saved);
+        out.push({
+          cell: cellInfo,
+          output: copy,
+          readBytes: async () => {
+            requireThat(saved.figure, 'not_found', saved.figureProblem ?? 'This saved file has no figure record.', { saved: true });
+            const file = path.join(plotsDir, `${cell.cellId}-s${saved.number}.figure.json`);
+            const stat = await fs.stat(file).catch(() => null);
+            requireThat(stat && stat.size <= this.limits.maxFigureBytes, 'not_found', 'The figure record is no longer kept.', { saved: true });
+            return fs.readFile(file);
+          },
+        });
+      }
+    }
+    if ((filter.page ?? 1) === 1 && filter.savedNumber === undefined && filter.path === undefined) {
+      const inspectedList = await (this.options.metadata ?? fileMetadata).readJson<InspectedFigureEntry[]>(path.join(await this.folder(), 'inspected-figures.json'), []);
+      for (const inspected of inspectedList) {
+        if (filter.sha256 !== undefined && inspected.sha256 !== filter.sha256) continue;
+        const lastCell = [...cells].reverse().find(c => c.sessionId === inspected.sessionId && (inspected.afterCell === 0 || c.number <= inspected.afterCell));
+        const syntheticCellId = lastCell?.cellId ?? ('k-' + inspected.sha256.slice(0, 16));
+        if (filter.cellId !== undefined && syntheticCellId !== filter.cellId) continue;
+        const file = path.join(plotsDir, `inspected-${inspected.sha256.slice(0, 32)}.figure.json`);
+        const stat = await fs.stat(file).catch(() => null);
+        if (!stat || stat.size > this.limits.maxFigureBytes) continue;
+        out.push({
+          cell: { cellId: syntheticCellId, number: inspected.afterCell, by: lastCell?.by ?? 'browser:local', purpose: `Inspect ${inspected.expression}`, code: lastCell?.code ?? inspected.expression, language: inspected.language, endedAt: inspected.at, sessionId: inspected.sessionId },
+          output: { number: 0, bytes: 0, path: `${inspected.language === 'python' ? 'Python' : 'R'} object ${inspected.expression}`, sha256: inspected.sha256, origin: 'inspect', expression: inspected.expression, figure: { describer: inspected.describer ?? 'ggplot', marks: inspected.marks ?? 0, bound: inspected.bound ?? 0, kind: 'plot', layers: 1, geoms: [], file: `inspected-${inspected.sha256.slice(0, 32)}.figure.json` } } as SavedFigure & { origin: 'inspect'; expression: string },
+          readBytes: async () => fs.readFile(file),
+        });
+      }
+    }
+    return out;
+  }
+
+  async listPlotCandidates() {
+    const cells = await this.observedCells();
+    const out: Array<{ cellId: string; plot: number }> = [];
+    for (const cell of [...cells].reverse()) {
+      for (const output of [...cell.outputs].reverse()) {
+        if (output.kind === 'plot' && output.figure) out.push({ cellId: cell.cellId, plot: output.plot });
+      }
+    }
+    return out;
   }
 
   // Identical rendered bytes may have different row bindings. Keep the latest

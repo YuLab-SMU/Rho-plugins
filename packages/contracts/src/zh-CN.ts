@@ -1649,6 +1649,8 @@ export const zhCN = {
   "“Which views have you opened in this project?”": "“你在这个项目中打开过哪些视图？”",
   "“Why did the last command fail?”": "“上一条命令为什么失败？”",
   "⌘Z undoes yours": "按 ⌘Z 撤销你的编辑",
+  "A saved selection holds at most {0} marks ({1} selected). Narrow the selection before asking the Agent.": "已保存选区最多包含 {0} 个标记（当前选中 {1} 个）。请缩小选区后再向 Agent 提问。",
+  "{0} source rows": "{0} 条源数据行",
 };
 
 export const extensionLabels = {

@@ -590,8 +590,11 @@ const tableAnchorSchema = obj({
 const figureAnchorSchema = obj({
   kind: { const: 'figure' },
   figure: obj({
+    revision: { type: 'string', pattern: '^fr-[a-f0-9]{32}$' },
+    occurrenceId: { type: 'string', pattern: '^fo-[a-f0-9]{24}$' },
     cellId: text,
     plot: version,
+    page: version,
     path: { type: 'string', minLength: 1, maxLength: 4096 },
     sha256: { type: 'string', pattern: '^[a-f0-9]{64}$' },
   }, []),

@@ -213,7 +213,7 @@ function Saved({ client, projectId, cell, saved, named = false }: { client: UiCl
       : saved.figureProblem ? <span className="nb-saved-what">{uiText("kept as a picture:")} {saved.figureProblem}</span> : null}</p>;
   if (named || !saved.figure || !figure) return head;
   const label = uiText("{0}, saved by {1}", name, cell.purpose ?? uiText("this cell"));
-  return <>{head}{figure({ client, projectId, file: { path: saved.path, sha256: saved.sha256 }, width: 1008, label, name: uiText("{0} ({1} cell {2})", name, languageName[cell.language], cell.number),
+  return <>{head}{figure({ client, projectId, cellId: cell.cellId, file: { path: saved.path, sha256: saved.sha256, ...(saved.page ? { page: saved.page } : {}) }, width: 1008, label, name: uiText("{0} ({1} cell {2})", name, languageName[cell.language], cell.number),
     cursor: facts.cursor, fallback: <SavedPicture path={saved.path} label={label} />,
     author: facts.who && (by => ({ name: facts.who!(by).name, mine: by === me })) })}</>;
 }
