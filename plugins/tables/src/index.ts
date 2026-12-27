@@ -53,22 +53,84 @@ function parseDelimited(data: Buffer, options: CsvOptions<string[]>): string[][]
   }
 }
 
+// R's write.table(..., sep = ",") and similar matrix exports omit the header
+// cell for row names (or prefix the first header with a tab, e.g. "\tKO1,KO2,..."),
+// leaving N header fields above N+1 data fields. Match R's read.table() rule:
+// align column 0 as the unnamed row-name column ("row") when every data row has
+// exactly header.length + 1 fields.
+function withLeadingRowname(header: string[], delimiter: string): string[] {
+  const first = header[0] ?? '';
+  const cleaned = delimiter === ',' && /^\t+\S/.test(first) ? first.replace(/^\t+/, '') : first;
+  return ['', cleaned, ...header.slice(1)];
+}
+
 // The same record boundaries as data.page, including quoted newlines. A cold
 // profile consumes one record at a time without retaining the parsed table.
 export function visitDelimitedRecords(data: Buffer, delimiter: string, visit: (row: string[]) => void) {
-  parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024,
-    on_record: (row: string[]) => { visit(row); return null; } });
+  let pendingHeader: string[] | null = null;
+  let expectedWidth = 0;
+  parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024, relax_column_count: true,
+    on_record: (row: string[]) => {
+      if (pendingHeader === null && expectedWidth === 0) {
+        pendingHeader = row;
+        return null;
+      }
+      if (pendingHeader !== null) {
+        const header = pendingHeader;
+        pendingHeader = null;
+        if (header.length > 0 && row.length === header.length + 1) {
+          expectedWidth = row.length;
+          visit(withLeadingRowname(header, delimiter));
+          visit(row);
+          return null;
+        }
+        if (row.length !== header.length) {
+          throw new Fault('invalid', 'Rows have different numbers of fields. Open Text to inspect the separators and quotes.', { code: 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH' });
+        }
+        expectedWidth = header.length;
+        visit(header);
+        visit(row);
+        return null;
+      }
+      if (row.length !== expectedWidth) {
+        throw new Fault('invalid', 'Rows have different numbers of fields. Open Text to inspect the separators and quotes.', { code: 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH' });
+      }
+      visit(row);
+      return null;
+    } });
+  if (pendingHeader !== null) visit(pendingHeader);
 }
 
 // Opening an observed CSV or TSV supplies a lexical view, with no guessed numeric,
 // missing-value or entity semantics. The usual table reader validates all rows.
 export function lexicalCsvDeclaration(data: Buffer, relative: string, maximum = 8 * 1024 * 1024): Declaration {
   requireThat(data.length <= maximum, 'limit', 'Table preview exceeds the snapshot byte limit.', { maximum });
-  const encoding = /\.(tsv|tab)$/i.test(relative) ? 'tsv' : 'csv';
-  const records = parseDelimited(data, { bom: true, delimiter: encoding === 'tsv' ? '\t' : ',', skip_empty_lines: true, max_record_size: 1024 * 1024, to: 1 });
-  requireThat(records[0]?.length, 'invalid', 'The file has no header row.');
-  requireThat(records[0].length <= 256, 'invalid', 'Table preview supports up to 256 columns. This header has ' + records[0].length + '.');
-  const declaration: Declaration = { path: relative, kind: 'table', format: { encoding, columns: csvColumnNames(records[0] ?? []).map(name => ({ name, type: 'string', nullValues: [] })), key: null } };
+  let encoding: 'csv' | 'tsv' = /\.(tsv|tab)$/i.test(relative) ? 'tsv' : 'csv';
+  let delimiter = encoding === 'tsv' ? '\t' : ',';
+  let first = parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024, to: 1 });
+  let second: string[] | undefined;
+  try {
+    second = parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024, relax_column_count: true, to: 2 })[1];
+  } catch { /* Row 2 may be malformed; keep the header so data.page can report it and text view can open. */ }
+  // A .csv file whose header has no commas but contains tabs is a tab-delimited table.
+  if (encoding === 'csv' && first[0]?.length === 1 && first[0][0]!.includes('\t')) {
+    try {
+      const tabbed = parseDelimited(data, { bom: true, delimiter: '\t', skip_empty_lines: true, max_record_size: 1024 * 1024, relax_column_count: true, to: 2 });
+      if ((tabbed[0]?.length ?? 0) > 1 && (!tabbed[1] || tabbed[1].length === tabbed[0]!.length || tabbed[1].length === tabbed[0]!.length + 1)) {
+        encoding = 'tsv';
+        delimiter = '\t';
+        first = [tabbed[0]!];
+        second = tabbed[1];
+      }
+    } catch { /* Keep the original csv header if tab re-parsing fails. */ }
+  }
+  requireThat(first[0]?.length, 'invalid', 'The file has no header row.');
+  const rawHeader = first[0]!;
+  const header = second && second.length === rawHeader.length + 1
+    ? withLeadingRowname(rawHeader, delimiter)
+    : rawHeader;
+  requireThat(header.length <= 256, 'invalid', 'Table preview supports up to 256 columns. This header has ' + header.length + '.');
+  const declaration: Declaration = { path: relative, kind: 'table', format: { encoding, columns: csvColumnNames(header).map(name => ({ name, type: 'string', nullValues: [] })), key: null } };
   validateTableDeclaration(declaration); return declaration;
 }
 export function validateTableDeclaration(d: Declaration) {
@@ -155,8 +217,8 @@ export class Tables {
     requireThat(r.kind === 'table' && typeof r.format === 'object', 'unavailable', 'Typed reads require an explicit table declaration. Historical bytes remain readable.');
     const f = r.format as TableFormat;
     validateTableDeclaration({ path: r.path, kind: 'table', format: f });
-    const cols = f.columns, colCount = cols.length;
-    const nullSets = cols.map(c => c.nullValues.length ? new Set(c.nullValues) : null);
+    let activeCols = f.columns, colCount = activeCols.length;
+    let nullSets = activeCols.map(c => c.nullValues.length ? new Set(c.nullValues) : null);
     let rows: Record<string, any>[];
     let inputs: ResourceRef[] = [];
     if (f.encoding === 'json-rows') {
@@ -172,17 +234,38 @@ export class Tables {
         const row = rows[i];
         requireThat(row && typeof row === 'object' && !Array.isArray(row) && Object.keys(row).length === colCount, 'condition', 'Rows violate the declared table schema.');
         for (let j = 0; j < colCount; j++) {
-          const c = cols[j]!;
+          const c = activeCols[j]!;
           requireThat(Object.prototype.hasOwnProperty.call(row, c.name), 'condition', 'Rows violate the declared table schema.');
           const v = row[c.name];
           requireThat(v === null || (typeof v === c.type && (c.type !== 'number' || Number.isFinite(v))), 'condition', 'Rows violate the declared table schema.');
         }
       }
     } else {
-      const records = parseDelimited(data, { bom: true, delimiter: f.encoding === 'tsv' ? '\t' : ',', skip_empty_lines: true, max_record_size: 1024 * 1024 });
+      const delimiter = f.encoding === 'tsv' ? '\t' : ',';
+      const records = parseDelimited(data, { bom: true, delimiter, skip_empty_lines: true, max_record_size: 1024 * 1024, relax_column_count: true });
       const header = records.shift() ?? [];
-      const namedHeader = csvColumnNames(header);
-      requireThat(namedHeader.length === colCount && namedHeader.every((name, idx) => name === cols[idx]!.name), 'condition', 'Table headers do not match the declared columns.');
+      const hasRownameHeader = records.length > 0 && header.length > 0
+        && records[0]!.length === header.length + 1
+        && records.every(row => row.length === header.length + 1);
+      const expectedRowWidth = hasRownameHeader ? header.length + 1 : header.length;
+      if (!hasRownameHeader && records.some(row => row.length !== expectedRowWidth)) {
+        throw new Fault('invalid', 'Rows have different numbers of fields. Open Text to inspect the separators and quotes.', { code: 'CSV_RECORD_INCONSISTENT_FIELDS_LENGTH' });
+      }
+      const rawNamedHeader = csvColumnNames(header);
+      const namedHeader = hasRownameHeader ? csvColumnNames(withLeadingRowname(header, delimiter)) : rawNamedHeader;
+      const matches = (names: string[]) => names.length === colCount && names.every((name, idx) => name === activeCols[idx]!.name);
+      const isObservedLexical = r.provenance?.source === 'captured-observation'
+        && f.key === null
+        && activeCols.every(c => c.type === 'string' && c.nullValues.length === 0);
+      if (hasRownameHeader && !matches(namedHeader) && isObservedLexical && matches(rawNamedHeader) && namedHeader.length <= 256) {
+        // Already-captured lexical observations saved before row-name alignment
+        // declared N header names above N+1 data fields; align the same bytes.
+        activeCols = namedHeader.map(name => ({ name, type: 'string' as const, nullValues: [] }));
+        colCount = activeCols.length;
+        nullSets = activeCols.map(() => null);
+      } else {
+        requireThat(matches(namedHeader), 'condition', 'Table headers do not match the declared columns.');
+      }
       requireThat(records.length <= this.limits.maxRows, 'limit', 'Table exceeds the row reader budget.', { limit: 'maxRows' });
       rows = new Array(records.length);
       for (let i = 0; i < records.length; i++) {
@@ -190,7 +273,7 @@ export class Tables {
         requireThat(values.length === colCount, 'condition', 'Rows violate the declared table schema.');
         const row: Record<string, any> = {};
         for (let j = 0; j < colCount; j++) {
-          const c = cols[j]!, value = values[j]!, nulls = nullSets[j];
+          const c = activeCols[j]!, value = values[j]!, nulls = nullSets[j];
           if (nulls?.has(value)) { row[c.name] = null; continue; }
           if (c.type === 'number') {
             const num = value.trim() === '' ? NaN : Number(value);
@@ -214,7 +297,7 @@ export class Tables {
         seen.add(id);
       }
     }
-    const entry: CachedTable = { resource: r, rows, columns: cols, entityKey: f.key?.column ?? null, namespace: f.key?.namespace ?? null, inputs, cells: rows.length * colCount, view: null };
+    const entry: CachedTable = { resource: r, rows, columns: activeCols, entityKey: f.key?.column ?? null, namespace: f.key?.namespace ?? null, inputs, cells: rows.length * colCount, view: null };
     this.cache.set(cacheKey, entry, this.limits.maxCachedTables, this.limits.maxCachedCells);
     return entry;
   }

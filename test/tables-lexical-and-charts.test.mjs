@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { Files } from '@rho-workspace/plugin-files';
 import { Documents } from '@rho-workspace/plugin-documents';
 import { Fault } from '@rho-workspace/plugin-contracts';
-import { Tables, declarationValidator, lexicalCsvDeclaration } from '@rho-workspace/plugin-tables';
+import { Tables, declarationValidator, lexicalCsvDeclaration, visitDelimitedRecords } from '@rho-workspace/plugin-tables';
 import { Charts } from '@rho-workspace/plugin-charts';
 
 const ref = r => ({ id: r.id, version: r.version });
@@ -17,16 +17,64 @@ test('a table preview explains which header prevents reading the data', () => {
   assert.throws(() => lexicalCsvDeclaration(Buffer.from(header), 'wide.tsv'), /256 columns.*300/);
 });
 
-test('malformed CSV rows, broken quotes, and invalid json-rows report typed Fault errors', async t => {
+test('R row-name count matrices, tab-delimited .csv, and legacy row-name captures open directly as tables', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'rho-csv-rowname-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const files = new Files(root, 'test', {}, [declarationValidator]);
+  const tables = new Tables(files, { maxPageRows: 50 });
+
+  // Exact real-world DESeq2 / R export shape: leading \t on first header, 8 header fields, 9 data fields
+  const rawCounts = Buffer.from('\tKO1,KO2,WT1,WT2\nENSMUSG00000000001,5424.67,5957.84,7148.09,8003.04\nENSMUSG00000000003,0,0,0,0\n');
+  const decl = lexicalCsvDeclaration(rawCounts, 'data/raw_counts_mouseKO.csv');
+  assert.deepEqual(decl.format.columns.map(c => c.name), ['row', 'KO1', 'KO2', 'WT1', 'WT2']);
+  const captured = await files.captureBytes(rawCounts, decl, { kind: 'disk', path: 'data/raw_counts_mouseKO.csv' });
+  const page = await tables.page(ref(captured), 0, 10, { column: 'KO1', direction: 'desc' });
+  assert.equal(page.total, 2);
+  assert.deepEqual(page.columns.map(c => c.name), ['row', 'KO1', 'KO2', 'WT1', 'WT2']);
+  assert.equal(page.rows[0].row, 'ENSMUSG00000000001');
+  assert.equal(page.rows[0].KO1, '5424.67');
+
+  // Legacy already-captured observation (stored with old 1-line 4-column declaration) also reads cleanly
+  const legacyDecl = {
+    path: 'data/raw_counts_mouseKO.csv',
+    kind: 'table',
+    format: {
+      encoding: 'csv',
+      columns: ['\tKO1', 'KO2', 'WT1', 'WT2'].map(name => ({ name, type: 'string', nullValues: [] })),
+      key: null,
+    },
+  };
+  const legacy = await files.captureBytes(rawCounts, legacyDecl, { kind: 'disk', path: 'data/legacy_raw_counts.csv' });
+  const legacyPage = await tables.page(ref(legacy), 0, 10);
+  assert.deepEqual(legacyPage.columns.map(c => c.name), ['row', 'KO1', 'KO2', 'WT1', 'WT2']);
+  assert.equal(legacyPage.rows[0].row, 'ENSMUSG00000000001');
+  assert.equal(legacyPage.rows[0].KO1, '5424.67');
+
+  // Streaming visitor aligns the same row-name header too
+  const visited = [];
+  visitDelimitedRecords(rawCounts, ',', row => visited.push(row));
+  assert.deepEqual(visited[0], ['', 'KO1', 'KO2', 'WT1', 'WT2']);
+  assert.equal(visited.length, 3);
+
+  // Tab-delimited .csv file opens cleanly as tsv
+  const tabCsv = Buffer.from('gene\tKO1\tWT1\nCd74\t10\t200\n');
+  const tabDecl = lexicalCsvDeclaration(tabCsv, 'counts_tab.csv');
+  assert.equal(tabDecl.format.encoding, 'tsv');
+  const tabCap = await files.captureBytes(tabCsv, tabDecl, { kind: 'disk', path: 'counts_tab.csv' });
+  const tabPage = await tables.page(ref(tabCap), 0, 10);
+  assert.deepEqual(tabPage.rows, [{ gene: 'Cd74', KO1: '10', WT1: '200' }]);
+});
+
+test('truly ragged CSV rows, broken quotes, and invalid json-rows report typed Fault errors', async t => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'rho-csv-faults-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const files = new Files(root, 'test', {}, [declarationValidator]);
   const tables = new Tables(files, { maxPageRows: 50 });
 
-  // R write.table style: header has 2 names, data row has 3 fields
-  const ragged = Buffer.from('WT_1,KO_1\nGene1,10,20\n');
-  const raggedDecl = lexicalCsvDeclaration(ragged, 'raw_counts.csv');
-  const raggedRes = await files.captureBytes(ragged, raggedDecl, { kind: 'disk', path: 'raw_counts.csv' });
+  // Truly inconsistent rows: row 1 has 3 fields, row 2 has 2 fields (not a uniform R row-name matrix)
+  const ragged = Buffer.from('WT_1,KO_1\nGene1,10,20\nGene2,30\n');
+  const raggedDecl = lexicalCsvDeclaration(ragged, 'ragged.csv');
+  const raggedRes = await files.captureBytes(ragged, raggedDecl, { kind: 'disk', path: 'ragged.csv' });
   await assert.rejects(
     tables.page(ref(raggedRes), 0, 10),
     err => err instanceof Fault

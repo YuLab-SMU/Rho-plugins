@@ -97,6 +97,7 @@ export interface TableViewProps {
   activeNoteIds?: ReadonlySet<string>;
   onClearPreview?: (previewId: string) => void;
   onOpenText?: () => void;
+  onLoadError?: (error: { kind?: string; code?: string; message: string } | null) => void;
 }
 
 const FilterIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7z" /></svg>;
@@ -296,7 +297,7 @@ function BoundTable({
   view, projectId, client, selectable = true, active, renderObservation, requestFeedback,
   selectionScope, sharedSelection, linkedFigure, headerTarget,
   columnOverlays = [], plannedColumns = [], rowDispositions = [], rowNoteMarks = [],
-  locusSummary, focusTarget, onTableData, onAddColumnNote, onAddRowNote, onOpenColumnNote, onOpenRowNote, activeNoteIds, onClearPreview, onOpenText,
+  locusSummary, focusTarget, onTableData, onAddColumnNote, onAddRowNote, onOpenColumnNote, onOpenRowNote, activeNoteIds, onClearPreview, onOpenText, onLoadError,
 }: TableViewProps) {
   ensureTableStyles();
   const resource = view.bindings.data as { id: string; version: string } | undefined;
@@ -377,8 +378,17 @@ function BoundTable({
       loadedRowsMap.current.clear();
       if (Array.isArray(page.rows)) page.rows.forEach((r: Record<string, unknown>, idx: number) => loadedRowsMap.current.set(idx, r));
       onTableDataRef.current?.({ columns: (page.columns ?? []).map((c: Column) => c.name), entityKey: page.entityKey ?? null, total: page.total ?? 0, rows: Array.isArray(page.rows) ? page.rows : [] });
-      setMeta(page); setFailure('');
-    }, error => { if (!disposed) setFailure(error?.error?.message ?? error?.message ?? "Rows could not be read."); });
+      setMeta(page); setFailure(''); onLoadError?.(null);
+    }, error => {
+      if (disposed) return;
+      const message = error?.error?.message ?? error?.message ?? "Rows could not be read.";
+      setFailure(message);
+      onLoadError?.({
+        kind: typeof (error?.error?.kind ?? error?.kind) === 'string' ? (error?.error?.kind ?? error?.kind) : undefined,
+        code: typeof error?.error?.details?.code === 'string' ? error.error.details.code : undefined,
+        message,
+      });
+    });
     return () => { disposed = true; };
   }, [client, projectId, resource?.id, resource?.version, attempt, selectable, view.id, selectionScope?.id]);
   // Another view of this version changed the shared selection: show it on the loaded rows
