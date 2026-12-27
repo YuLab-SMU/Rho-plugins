@@ -31,6 +31,7 @@ export interface ShellServices {
   languageExtensions?(path: string): Promise<any[]>;
   highlight?(code: string, language: string): Promise<DocumentFragment | null>;
   compareStaleClaim?(claim: StaleClaimHint): void;
+  openFileHistory?(path: string): void;
 }
 type Operation = { method: string; state: string; authorized: boolean };
 // The part of the Documents editor the formatting controls use.
@@ -96,13 +97,12 @@ const styles = `
 .rho-md-tools button:disabled{opacity:.4;cursor:default}
 .rho-md-tools .rho-md-tool-i{font-style:italic;font-family:Georgia,serif}
 .rho-md-tools .rho-md-tool-sep{width:1px;height:14px;margin:0 3px;background:var(--color-hairline,#e1e6e3)}
-.rho-md-stale-block{border-left:3px solid var(--color-warn,#b45309);padding-left:10px;background:color-mix(in srgb,var(--color-warn,#d97706) 7%,transparent);border-radius:0 6px 6px 0}
-.rho-md-stale-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin:6px 0 4px;padding:5px 9px;border-radius:6px;border:1px solid color-mix(in srgb,var(--color-warn,#b45309) 34%,transparent);background:color-mix(in srgb,var(--color-warn,#d97706) 11%,var(--color-surface,#fff));font:500 12px/1.4 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);color:var(--color-ink,#202927)}
-.rho-md-stale-dot{width:7px;height:7px;border-radius:50%;background:var(--color-warn,#b45309);flex:none}
-.rho-md-stale-text{flex:1 1 160px;min-width:0}
-.rho-md-stale-text strong{color:var(--color-warn-ink,var(--color-warn,#92400e));font-weight:650}
-.rho-md-stale-btn{border:1px solid color-mix(in srgb,var(--color-warn,#b45309) 42%,transparent);border-radius:5px;background:var(--color-surface,#fff);color:var(--color-ink,#202927);font:600 11.5px/1.3 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);padding:2px 8px;cursor:pointer;white-space:nowrap}
-.rho-md-stale-btn:hover{background:var(--color-hover,#eef2ef)}
+.rho-md-history-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin:4px 0 8px;padding:4px 9px;border-radius:6px;border:1px solid var(--color-hairline,#e1e6e3);background:var(--color-well,#f3f5f5);font:450 11.5px/1.4 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);color:var(--color-muted,#596560)}
+.rho-md-history-text{flex:1 1 140px;min-width:0;overflow-wrap:anywhere}
+.rho-md-history-text strong{color:var(--color-ink,#202927);font-weight:560}
+.rho-md-history-actions{display:inline-flex;align-items:center;gap:6px;margin-left:auto;flex:none}
+.rho-md-history-btn{border:1px solid var(--color-hairline-strong,#bcc8c1);border-radius:5px;background:var(--color-surface,#fff);color:var(--color-ink,#202927);font:550 11.5px/1.3 var(--font-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);padding:2px 8px;cursor:pointer;white-space:nowrap}
+.rho-md-history-btn:hover{background:var(--color-hover,#eef2ef);border-color:var(--color-accent,#1e6b52);color:var(--color-accent-strong,#164e3c)}
 @media (max-width:600px){.rho-md-page{padding:18px 16px 36px;font-size:14.5px}}
 `;
 let injected = false;
@@ -182,45 +182,69 @@ export function MarkdownView(props: MarkdownViewProps) {
   useEnhance(mode === 'read' ? page : null, rendered, shell);
   useEffect(() => {
     if (mode !== 'read' || !page) return;
-    for (const prev of page.querySelectorAll('.rho-md-stale-bar')) prev.remove();
-    for (const prev of page.querySelectorAll('.rho-md-stale-block')) prev.classList.remove('rho-md-stale-block');
+    for (const prev of page.querySelectorAll('.rho-md-history-bar')) prev.remove();
     if (!staleClaims?.length) return;
     const stripMd = (s: string) => s
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
       .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
       .replace(/[*_`~]/g, '');
     const norm = (s: string) => stripMd(s).replace(/\s+/g, ' ').trim().toLowerCase();
-    const blocks = [...page.querySelectorAll<HTMLElement>('p, li, blockquote')].filter(el => !el.closest('.rho-md-stale-bar'));
+    const blocks = [...page.querySelectorAll<HTMLElement>('p, li, blockquote')].filter(el => !el.closest('.rho-md-history-bar'));
+    const isTableFile = (p: string) => /\.(csv|tsv|parquet)$/i.test(p);
     const buildBar = (claim: StaleClaimHint) => {
       const files = [...new Set(claim.staleFiles.map(f => f.path.split('/').at(-1) || f.path))];
       const fileList = files.slice(0, 2).join(', ') + (files.length > 2 ? ` +${files.length - 2}` : '');
       const bar = document.createElement('div');
-      bar.className = 'rho-md-stale-bar';
-      bar.setAttribute('role', 'status');
-      bar.dataset.rhoStaleClaim = claim.id;
-      const dot = document.createElement('span');
-      dot.className = 'rho-md-stale-dot';
-      dot.setAttribute('aria-hidden', 'true');
+      bar.className = 'rho-md-history-bar';
+      bar.dataset.rhoHistoryClaim = claim.id;
       const text = document.createElement('span');
-      text.className = 'rho-md-stale-text';
+      text.className = 'rho-md-history-text';
       const strong = document.createElement('strong');
-      strong.textContent = uiText("Outdated");
-      text.append(strong, document.createTextNode(fileList ? (" " + uiText("· {0} changed since this note was written", fileList)) : (" " + uiText("· underlying result changed since this note was written"))));
-      bar.append(dot, text);
+      strong.textContent = uiText("File history");
+      text.append(strong, document.createTextNode(fileList ? ` · ${fileList}` : ''));
+      bar.append(text);
       const firstPath = claim.staleFiles[0]?.path;
-      if (shell?.compareStaleClaim || (firstPath && shell?.openPath)) {
+      const hasTable = claim.staleFiles.some(f => isTableFile(f.path));
+      const actions = document.createElement('span');
+      actions.className = 'rho-md-history-actions';
+      if (shell?.compareStaleClaim && (hasTable || !shell?.openFileHistory)) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'rho-md-stale-btn';
-        btn.textContent = shell?.compareStaleClaim ? uiText("See diff") : uiText("Open file");
+        btn.className = 'rho-md-history-btn';
+        btn.dataset.rhoAction = 'compare';
+        btn.textContent = uiText("Compare versions");
         btn.addEventListener('click', ev => {
           ev.preventDefault();
           ev.stopPropagation();
-          if (shell?.compareStaleClaim) shell.compareStaleClaim(claim);
-          else if (firstPath && shell?.openPath) shell.openPath(firstPath);
+          shell.compareStaleClaim!(claim);
         });
-        bar.append(btn);
+        actions.append(btn);
       }
+      if (firstPath && shell?.openFileHistory) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rho-md-history-btn';
+        btn.dataset.rhoAction = 'history';
+        btn.textContent = uiText("View history");
+        btn.addEventListener('click', ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          shell.openFileHistory!(firstPath);
+        });
+        actions.append(btn);
+      } else if (firstPath && shell?.openPath && !shell?.compareStaleClaim) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rho-md-history-btn';
+        btn.textContent = uiText("Open file");
+        btn.addEventListener('click', ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          shell.openPath!(firstPath);
+        });
+        actions.append(btn);
+      }
+      if (actions.childNodes.length) bar.append(actions);
       return bar;
     };
     const unmatched: StaleClaimHint[] = [];
@@ -239,7 +263,6 @@ export function MarkdownView(props: MarkdownViewProps) {
         if (matched && txt.length < bestLen) { best = el; bestLen = txt.length; }
       }
       if (best) {
-        best.classList.add('rho-md-stale-block');
         best.insertAdjacentElement('afterend', buildBar(claim));
       } else {
         unmatched.push(claim);

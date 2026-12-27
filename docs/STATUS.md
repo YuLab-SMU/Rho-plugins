@@ -1,4 +1,5 @@
 # Current component status
+- Updated 2026-12-27. [Notebook](../plugins/kernel/src/ui-notebook.tsx) consolidates the R/Python language switcher, compact localized session status chip (`4.5.2 · idle` / `空闲`), and runtime place selector into the single top toolbar across pane widths while simplifying the bottom input bar to a single-row editor and `Run` button (`packages/contracts/src/zh-CN.ts` adds localized kernel state labels). [Markdown](../plugins/markdown/src/ui.tsx) replaces nagging amber stale-file banners with calm pull-based `File history` and comparison actions. Local `npm run build` and focused `ui-language`, `markdown`, and `kernel` suites passed 49 tests with 6 Windows-only skips and 0 failures; Chrome checked the live single-row Notebook toolbar in Rho.
 - Local UI work, 2026-12-26. The [browser labels](../packages/contracts/src/ui-language.ts) and [Simplified Chinese catalog](../packages/contracts/src/zh-CN.ts) cover built-in views and the 13 listed plugins, including the revised remote server and session panels. Local checks on macOS passed 45 tests. One Linux process sampling test was skipped. The headless entry still exports the same contracts. [Checks](../test/ui-language.test.mjs) covered the presentations and placeholders. In an isolated Rho project the table column count still said “cols” after switching to Chinese. The same table now shows “2 列” and retains the cell “Save”. The optional [Semantic figures view](../plugins/semantic-figures/view.html) 0.1.3 follows host language changes. A browser run retained the chosen clade at revision 1 and the typed RDS path without another plugin call.
 - Updated 2026-12-26. [Tables](../plugins/tables/src/ui-grid.tsx) measures content once and reuses widths as a pane changes size. The native grid owns the rows and headers. React owns the host and controls. In Chrome, 500 narrow and wide round trips left the original two retired focus handlers, down from 462. Closing the table released both. The table and Studio now check viewport measurements before sending updates to React. After 200 height changes and returns, the page held three React update objects, down from 803. A 650-row table kept its first visible row and updated its last as the window height changed. A manual width survived a resize. Four column notes received with drawing paused appeared together on return. A failed filter now shows an error until recovery. [Figure tables](../plugins/tables/src/ui-figure.tsx) keep both changes when a click selects one row and deselects another.
 - Updated 2026-12-24. [WorkBuddy](../plugins/agent/README.md#native-workbuddy-sessions) retains project-relative table and script paths for completed file calls. Two existing conversations recovered their input table and one recovered its script. [Notebook](../plugins/kernel/README.md#views) accepts a request for a cell in a specific project and view. Selecting an earlier run opens it under the replacement. The view reads up to 500 cells. All 21 focused component checks passed.
@@ -217,30 +218,6 @@ gives the names a live session offers after a line being typed, in R (its consol
 plus a table's columns in a subscript and installed packages in `library()`) and in Python,
 without running a call, starting a session or waiting for a cell. The builder's reading in a real
 browser. Python also completes keyword arguments and import names without calling a function, evaluating annotations or importing packages; a rerun after a session ends stands in its new session, leaving the old cells in theirs. Real R/Python sessions passed editing, completion, error repair and rerunning after stop locally and over SSH in Chrome; a conversation Studio passed with a controlled ACP peer and real Python cells ([application record](https://github.com/YuLab-SMU/Rho/blob/a70389d5b607c536c7985b3cb61246bab9251e9c/docs/NOTEBOOK-FOLLOWUP-EPISODE.md)). The owner suite ran 227/235, none failed, with five Windows-only and three unavailable Python plotting checks skipped.
-Notebook 0.5.1 runs local R sessions on Linux. Node hands the R runner its answer descriptor
-as a socket, which Linux will not open as `/dev/fd/3` (ENXIO); there a `cat` that ignores
-the session's interrupts relays the answers. Printed text after a mark now waits up to a
-second for that mark's answer, and joins the answers' queue instead of landing at once, so
-output keeps its order whichever stream arrives first (the relay, ssh, or a held answer
-released by its mark: on macOS a warning sometimes landed after the value printed below it).
-On Debian 12 arm64 the local Notebook tests went from 7 passed and 5 R failures to 12 passed
-(Matrix absent, one skipped).
-On Windows a process an owner starts and stops as a group (a Notebook session, a Console
-command, an Agent client) gets a console of its own without a window, which what it starts
-shares, so no window opens. Interrupt and Stop raise Ctrl+Break on that console, or Ctrl+C for
-a Python session, which turns its Ctrl+C handling back on so that a wait ends at once; a stop
-that is not obeyed ends the process tree (`taskkill /T /F`). A process id Windows may since
-have reused is not signalled. Notebook 0.5.2: R there cannot open descriptor 3, so the host
-serves a named pipe the runner opens, and printed `\r\n` becomes `\n`. Console 0.3.1 runs
-cmd.exe unless a shell is named. Agent 0.4.25 looks for `claude` and `codex` with PATHEXT's
-extensions (`claude.exe`, an npm `codex.cmd`) and compares Windows paths in either case.
-Files 0.5.1, Documents 0.4.10 and R 0.4.2 name project paths with `/`, and skip directory
-flushes, which Windows refuses (EPERM). Annotations, Markdown and HTML accept Documents
-0.4.10; Markdown named only 0.4.7 before. Requirements 0.4.2 sends its dependency probe as one
-line of fixed text, with the project library path in the environment: on Rho's Windows CI runner,
-Rscript 4.6.2 ran only the first line of a multi-line `-e`, and nothing of one naming a path with
-characters cmd treats specially, exiting 0 both times, so managed R runs there were refused as
-unknown. Its output is split on CRLF too.
 Console 0.3.6 opens the terminal on Windows ([Rho#116](https://github.com/YuLab-SMU/Rho/issues/116)):
 the console host Windows runs for a pseudo-terminal (`conhost.exe --headless`, as ConPTY starts
 it) with a few lines of Windows PowerShell as its first program, both part of Windows, so nothing

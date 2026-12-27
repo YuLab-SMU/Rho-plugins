@@ -183,23 +183,23 @@ button.nb-cell-link:hover { background: var(--color-hover); text-decoration: und
 /* Narrow: the cells fill the view, the sessions fold into one line above them. */
 .nb-page.compact { display: block; padding: 10px 14px 0; }
 .nb-page.compact { --nb-gutter: 2.4rem; }
-/* There the new cell is one line that grows as they write: the code, its language, Run. */
-.nb-page.compact:not(.roomy) .nb-new { flex-direction: row; flex-wrap: wrap; align-items: flex-end; }
-.nb-page.compact:not(.roomy) .nb-new { --nb-pad: 8px 11px; }
-.nb-page.compact:not(.roomy) .nb-new .nb-editor { flex: 1 1 8rem; }
-.nb-page.compact:not(.roomy) .nb-compose-foot { flex: none; max-width: 100%; margin-left: auto; padding: 4px 5px; }
+/* There the new cell is one line that grows as they write: the code, its language, Run.
+   When runtime controls live in the top toolbar (.nb-new.clean), keep this single-row form at all widths. */
+.nb-page.compact:not(.roomy) .nb-new, .nb-new.clean { flex-direction: row; flex-wrap: wrap; align-items: flex-end; --nb-pad: 8px 11px; }
+.nb-page.compact:not(.roomy) .nb-new .nb-editor, .nb-new.clean .nb-editor { flex: 1 1 8rem; }
+.nb-page.compact:not(.roomy) .nb-compose-foot, .nb-new.clean .nb-compose-foot { flex: none; max-width: 100%; margin-left: auto; padding: 4px 5px; }
 .nb-page.compact:not(.roomy) .nb-compose-foot small { display: none; }
-.nb-page.compact:not(.roomy) .nb-compose-note { flex-basis: 100%; }
+.nb-page.compact:not(.roomy) .nb-compose-note, .nb-new.clean .nb-compose-note { flex-basis: 100%; }
 .nb-strip { margin-bottom: 6px; border-bottom: 1px solid var(--color-divider); }
 .nb-strip > summary { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 4px 0 8px; color: var(--color-meta); font-size: 12px; cursor: pointer; }
 .nb-strip-session { display: inline-flex; align-items: center; gap: 6px; }
 .nb-strip-session.idle .nb-dot { background: var(--color-verified); }
 .nb-strip-session.busy .nb-dot { background: var(--color-accent); animation: pulse 1.6s ease-out infinite; }
 .nb-strip > .nb-rail-section { padding-bottom: 10px; }
-/* A very narrow view puts the code on a line of its own, above its language and Run. */
+/* A very narrow view with inline runtime chips puts the code on a line of its own; clean bars fit down to 220px. */
 @container (max-width: 420px) {
-  .nb-page.compact:not(.roomy) .nb-new { --nb-pad: 8px 11px 2px; }
-  .nb-page.compact:not(.roomy) .nb-new .nb-editor { flex-basis: 100%; }
+  .nb-page.compact:not(.roomy) .nb-new:not(.clean) { --nb-pad: 8px 11px 2px; }
+  .nb-page.compact:not(.roomy) .nb-new:not(.clean) .nb-editor { flex-basis: 100%; }
 }
 @container (max-width: 820px) {
   .nb-page { grid-template-columns: minmax(0, 1fr); gap: 18px; }
@@ -257,9 +257,13 @@ button.nb-cell-link:hover { background: var(--color-hover); text-decoration: und
 .nb-compose-foot:has(> .nb-session-chip) { flex-wrap: wrap; }
 .nb-compose-foot:has(> .nb-session-chip) small { display: none; }
 .nb-compose-foot:has(> .nb-session-chip) .primary { margin-left: auto; }
-.nb-kernel { display: inline-flex; align-items: center; gap: 2px; order: -1; min-width: 0; }
-.nb-kernel .sv-chip > :is(summary,button), .nb-compose-foot .sv-chip > :is(summary,button) { min-height: 24px; padding: 0 7px; border: 0; border-radius: 6px; font-size: 12px; font-weight: 500; }
-.nb-kernel .sv-chip > :is(summary,button):hover, .nb-compose-foot .sv-chip > :is(summary,button):hover { background: var(--color-hover); }
+.nb-kernel { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; order: -1; min-width: 0; }
+:is(.nb-kernel, .nbc-bar-lead) .nb-lang-switch { min-height: 24px; padding: 0 7px; border: 1px solid var(--color-hairline); border-radius: 6px; background: var(--color-well); color: var(--color-ink); font: 650 11.5px/22px var(--font-mono); gap: 4px; }
+:is(.nb-kernel, .nbc-bar-lead) .nb-lang-switch.r { color: var(--color-accent-strong); }
+:is(.nb-kernel, .nbc-bar-lead) .nb-lang-switch.python { color: var(--color-hue-clay-ink, var(--color-ink)); }
+:is(.nb-kernel, .nbc-bar-lead) .nb-lang-switch:hover { border-color: var(--color-control-border, var(--color-hairline-strong)); background: var(--color-hover); }
+:is(.nb-kernel, .nbc-bar-lead) .sv-chip > :is(summary,button), .nb-compose-foot .sv-chip > :is(summary,button) { min-height: 24px; padding: 0 7px; border: 0; border-radius: 6px; font-size: 12px; font-weight: 500; gap: 5px; }
+:is(.nb-kernel, .nbc-bar-lead) .sv-chip > :is(summary,button):hover, .nb-compose-foot .sv-chip > :is(summary,button):hover { background: var(--color-hover); color: var(--color-ink); }
 .nb-kernel details.sv-chip > .sv-chip-menu { top: calc(100% + 4px); right: 0; bottom: auto; left: auto; }
 .nb-session-chip.idle .nb-dot, .nb-env-state.idle .nb-dot, .nb-proc.idle .nb-dot { background: var(--color-verified); }
 .nb-session-chip.busy .nb-dot, .nb-env-state.busy .nb-dot, .nb-proc.busy .nb-proc-state .nb-dot { background: var(--color-accent); animation: pulse 1.6s ease-out infinite; }
@@ -446,7 +450,7 @@ th.nb-env-bytes .nb-env-sort { margin-left: auto; }
 .nb-form button { padding: 2px 9px; }
 .nb-console { display: flex; flex-direction: column; min-height: 100%; color: var(--color-ink); font: 12.5px/1.5 var(--font-mono); cursor: text; }
 .nbc-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; padding: 5px 14px; border-bottom: 1px solid var(--color-divider); background: var(--color-surface); color: var(--color-muted); font: 12px/1.6 var(--font-ui); cursor: default; }
-.nbc-bar-lead { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-width: 0; font: 12px/1.4 var(--font-ui); color: var(--color-muted); }
+.nbc-bar-lead { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; font: 12px/1.4 var(--font-ui); color: var(--color-muted); }
 .nbc-bar-session { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .nbc-bar-session.idle .nb-dot { background: var(--color-verified); }
 .nbc-bar-session.busy .nb-dot { background: var(--color-accent); animation: pulse 1.6s ease-out infinite; }
