@@ -48,7 +48,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p ../../packages/process --outDir dist && tsc -p tsconfig.json",
     "prepack": "npm run build"
   },
   "dependencies": {

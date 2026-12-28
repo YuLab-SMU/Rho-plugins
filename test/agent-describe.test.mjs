@@ -110,3 +110,19 @@ test('the catalog is read from its file while fresh, fetched within its byte lim
   const big = await loadModelCatalog(path.join(dir, 'other.json'), { fetch: ok, limits: { maxBytes: 100 } });
   assert.equal(big.catalog, null); assert.match(big.problem, /larger than maxBytes/);
 });
+
+test('Agent launch preserves empty, Unicode and shell-sensitive arguments', async t => {
+  const { once } = await import('node:events');
+  const { ownGroup, spawnProgram } = await import('../plugins/agent/dist/process-group.js');
+  const f = await fake({ type: 'result' });
+  t.after(() => fs.rm(f.dir, { recursive: true, force: true }));
+  const args = ['', '研究 α', 'a & b', 'c|d', 'x(y)', 'x^y', '50%', 'quoted "value"', 'trailing\\'];
+  const options = { cwd: f.dir, ...ownGroup, stdio: ['pipe', 'pipe', 'pipe'] };
+  const child = spawnProgram(f.bin, args, options);
+  const closed = once(child, 'close');
+  child.stdout.resume();
+  child.stdin.end('{}');
+  assert.equal((await closed)[0], 0);
+  assert.deepEqual((await f.call()).args, args);
+  if (process.platform === 'win32') assert.throws(() => spawnProgram(f.bin, ['two\nlines'], options), /several lines/);
+});

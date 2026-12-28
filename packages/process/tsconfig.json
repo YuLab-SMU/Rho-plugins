@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "target": "ES2023", "module": "NodeNext", "strict": true,
+    "declaration": true, "rootDir": "src", "skipLibCheck": true, "noUncheckedIndexedAccess": true
+  },
+  "include": ["src/**/*.ts"]
+}
