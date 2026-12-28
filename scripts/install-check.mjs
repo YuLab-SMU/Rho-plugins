@@ -1,49 +1,80 @@
-// Isolated consumers prove these are real npm boundaries, not barrel exports.
+// Compare this build with the same artifacts installed outside the workspace.
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 const source = path.resolve(process.argv[2] ?? '');
 const manifest = JSON.parse(await fs.readFile(path.join(source, 'plugins.json'), 'utf8'));
 const root = await fs.mkdtemp(path.join(tmpdir(), 'rho-plugin-install-'));
 const contracts = manifest.packages.find(p => p.id === 'contracts');
 const report = { status: 'running', packages: [] };
+const packageFacts = async id => JSON.parse(await fs.readFile(new URL('../plugins/' + id + '/package.json', import.meta.url), 'utf8'));
+const agentDependencies = ['@modelcontextprotocol/sdk', '@agentclientprotocol/sdk', '@agentclientprotocol/claude-agent-acp'];
+const optionalDependencies = ['csv-parse', ...agentDependencies, 'react', 'react-dom', '@codemirror/state', '@codemirror/view', 'ag-grid-community', 'ag-grid-react'];
+
 try {
+  assert.ok(contracts, 'Missing plugin contracts');
+  assert.ok(manifest.selected.length > 0, 'No plugin selected for installation');
+  assert.deepEqual(manifest.packages.map(p => p.id), ['contracts', ...manifest.selected]);
+  for (const entry of manifest.packages) {
+    assert.match(entry.id, /^[a-z][a-z0-9-]*$/);
+    assert.equal(entry.package, '@rho-workspace/plugin-' + entry.id);
+    assert.equal(entry.filename, path.basename(entry.filename));
+    const bytes = await fs.readFile(path.join(source, entry.filename));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), entry.sha256, entry.package + ' artifact');
+  }
   for (const item of manifest.packages.filter(p => p.id !== 'contracts')) {
     const directory = path.join(root, item.id); await fs.mkdir(directory);
-    const installed = spawnSync('npm', ['install', '--prefix', directory, '--ignore-scripts', '--no-audit', '--no-fund', path.join(source, contracts.filename), path.join(source, item.filename)], { encoding: 'utf8', maxBuffer: 1024 * 1024 });
-    assert.equal(installed.status, 0, installed.stderr);
-    const script = `import assert from 'node:assert/strict';
-import { plugin } from '${item.package}';
-assert.equal(plugin.id, '${item.id}');
-assert.equal(plugin.version, '${item.version}');
-assert.equal(plugin.entryVersion, '1.0');
-assert.ok(plugin.operations.length > 0);
-assert.ok(plugin.skills.length > 0);
-assert.ok(plugin.presentation.displayName);
-assert.equal(plugin.presentation.examplePrompts.length, 3);
-for (const entry of [...plugin.operations, ...(plugin.actions ?? []), ...(plugin.components ?? [])]) assert.ok(entry.presentation.displayName);
-assert.equal(typeof globalThis.document, 'undefined');
-const { createHash } = await import('node:crypto');
-for (const skill of plugin.skills) assert.equal(createHash('sha256').update(skill.content).digest('hex'), skill.digest);
-${['documents', 'files', 'tables', 'media', 'r', 'requirements'].includes(item.id) ? `assert.ok(Object.keys(await import('${item.package}/contract')).length > 0);` : ''}
-${item.id === 'agent' ? `const conversation = await import('${item.package}/conversation');
-assert.equal(typeof conversation.ClaudeAcpConversation, 'function');
-assert.equal(typeof conversation.ClaudeCliConversation, 'function');
-await import('node:fs/promises').then(fs => fs.access(new URL(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))));` : ''}
-`;
-    const file = path.join(directory, 'check.mjs'); await fs.writeFile(file, script);
-    const result = spawnSync(process.execPath, [file], { cwd: directory, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    const packages = await fs.readdir(path.join(directory, 'node_modules/@rho-workspace'));
-    assert.deepEqual(packages.sort(), ['plugin-contracts', 'plugin-' + item.id].sort());
-    for (const dependency of ['csv-parse', '@modelcontextprotocol/sdk', '@agentclientprotocol/sdk', '@agentclientprotocol/claude-agent-acp', 'react', 'react-dom', '@codemirror/state', '@codemirror/view', 'ag-grid-community', 'ag-grid-react']) {
-      const exists = await fs.stat(path.join(directory, 'node_modules', dependency)).then(() => true, () => false);
-      assert.equal(exists, dependency === 'csv-parse' ? item.id === 'tables' : ['@modelcontextprotocol/sdk', '@agentclientprotocol/sdk', '@agentclientprotocol/claude-agent-acp'].includes(dependency) ? item.id === 'agent' : false);
+    const facts = await packageFacts(item.id);
+    assert.equal(facts.name, item.package);
+    assert.equal(facts.version, item.version, item.id + ' source package version');
+    const entries = [contracts, item];
+    const uiPeers = new Map();
+    if (item.id === 'markdown') {
+      // The Markdown view runs on the Documents editor, including its optional UI peers.
+      const documents = manifest.packages.find(p => p.id === 'documents');
+      assert.ok(documents, 'Pack documents alongside the Markdown view.');
+      entries.push(documents);
+      for (const pkg of [await packageFacts(documents.id), facts]) {
+        for (const [name, version] of Object.entries(pkg.peerDependencies)) {
+          if (name !== documents.package) uiPeers.set(name, version);
+        }
+      }
     }
-    assert.equal((await fs.lstat(path.join(directory, 'node_modules', item.package))).isSymbolicLink(), false);
-    report.packages.push({ id: item.id, artifactSha256: item.sha256, state: 'passed' });
+    const tarballs = entries.map(entry => path.join(source, entry.filename));
+    const args = ['install', '--prefix', directory, '--ignore-scripts', '--no-audit', '--no-fund',
+      ...tarballs, ...Array.from(uiPeers, ([name, version]) => name + '@' + version)];
+    const cli = process.env.npm_execpath;
+    const installed = spawnSync(cli ? process.execPath : 'npm', cli ? [cli, ...args] : args, { encoding: 'utf8' });
+    assert.equal(installed.status, 0, installed.error?.message ?? installed.stderr);
+    for (const entry of entries) {
+      const folder = path.join(directory, 'node_modules', entry.package);
+      const pkg = JSON.parse(await fs.readFile(path.join(folder, 'package.json'), 'utf8'));
+      assert.equal(pkg.name, entry.package);
+      assert.equal(pkg.version, entry.version, entry.package + ' npm version');
+      assert.equal((await fs.lstat(folder)).isSymbolicLink(), false);
+    }
+    // Compare the installed public descriptor with this build, separately from npm's version.
+    const expected = item.id === 'markdown'
+      ? { ui: JSON.parse(await fs.readFile(new URL('../plugins/markdown/rho-ui.json', import.meta.url), 'utf8')) }
+      : (await import(item.package)).plugin;
+    const input = JSON.stringify({ id: item.id, name: item.package, version: expected.version, contract: !!facts.exports['./contract'],
+      examples: expected.presentation?.examplePrompts, ui: expected.ui });
+    const file = path.join(directory, 'check.mjs');
+    await fs.copyFile(new URL('./installed-consumer.mjs', import.meta.url), file);
+    const result = spawnSync(process.execPath, [file], { cwd: directory, encoding: 'utf8', input });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    const packages = await fs.readdir(path.join(directory, 'node_modules/@rho-workspace'));
+    assert.deepEqual(packages.sort(), entries.map(p => path.basename(p.package)).sort());
+    for (const dependency of optionalDependencies) {
+      const exists = await fs.stat(path.join(directory, 'node_modules', dependency)).then(() => true, () => false);
+      const required = dependency === 'csv-parse' ? item.id === 'tables'
+        : agentDependencies.includes(dependency) ? item.id === 'agent' : uiPeers.has(dependency);
+      assert.equal(exists, required, item.id + ' dependency ' + dependency);
+    }
+    report.packages.push({ id: item.id, packageVersion: item.version, descriptorVersion: expected.version ?? expected.ui.version, artifactSha256: item.sha256, state: 'passed' });
     process.stdout.write(item.id + ': isolated install/import passed\n');
   }
   report.status = 'passed';
