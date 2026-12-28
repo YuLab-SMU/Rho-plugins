@@ -640,10 +640,15 @@ const readReceipt = obj({
   at: { type: 'string', format: 'date-time' },
   versionRead: version,
 }, ['principal', 'at', 'versionRead']);
+const handoffChannel = { enum: ['rho-conversation', 'new-conversation', 'external-agent', 'copy-prompt'] };
+const intentText = { type: 'string', minLength: 1, maxLength: 120 };
 const handoffSchema = obj({
   requestedAt: { type: 'string', format: 'date-time' },
   requestedBy: text,
   targetConversationId: { anyOf: [text, { type: 'null' }] },
+  targetChannel: handoffChannel,
+  targetLabel: { type: 'string', minLength: 1, maxLength: 128 },
+  targetPrincipal: { type: 'string', minLength: 1, maxLength: 128 },
   epoch: version,
 }, ['requestedAt', 'requestedBy']);
 const claimSchema = obj({
@@ -658,6 +663,7 @@ const tp = annotationSchemas.thread.properties as any;
 tp.decisions = { type: 'array', maxItems: 256, items: decision };
 tp.kind = { enum: ['question', 'note', 'explanation'] };
 tp.stance = { enum: ['revise', 'audit', 'protect', 'compare'] };
+tp.intent = intentText;
 tp.status = { enum: ['open', 'resolved'] };
 tp.pinned = { type: 'boolean' };
 tp.handoff = { anyOf: [handoffSchema, { type: 'null' }] };
@@ -676,6 +682,7 @@ export const inputs = {
       text: noteText,
       kind: { enum: ['question', 'note', 'explanation'] },
       stance: { enum: ['revise', 'audit', 'protect', 'compare'] },
+      intent: intentText,
       pinned: { type: 'boolean' },
       resources: replyResources,
     }, ['annotationId', 'expectedVersion', 'changeId', 'anchor']),
@@ -690,6 +697,7 @@ export const inputs = {
       handoffEpoch: version,
       draft: draftSchema,
       text: noteText,
+      intent: intentText,
       resources: replyResources,
       resolve: { type: 'boolean' },
     }, ['annotationId', 'expectedVersion', 'changeId']),
@@ -701,8 +709,19 @@ export const inputs = {
     changeId,
     status: { enum: ['open', 'resolved'] },
     stance: { anyOf: [{ enum: ['revise', 'audit', 'protect', 'compare'] }, { type: 'null' }] },
+    intent: { anyOf: [intentText, { type: 'null' }] },
     pinned: { type: 'boolean' },
-    handoff: { anyOf: [obj({ targetConversationId: { anyOf: [text, { type: 'null' }] } }, []), { type: 'null' }] },
+    handoff: {
+      anyOf: [
+        obj({
+          targetConversationId: { anyOf: [text, { type: 'null' }] },
+          targetChannel: handoffChannel,
+          targetLabel: { type: 'string', minLength: 1, maxLength: 128 },
+          targetPrincipal: { type: 'string', minLength: 1, maxLength: 128 },
+        }, []),
+        { type: 'null' },
+      ],
+    },
     claim: { anyOf: [obj({ ttlMs: { type: 'integer', minimum: 1000, maximum: 900000 }, label: { type: 'string', minLength: 1, maxLength: 128 } }, []), { type: 'null' }] },
     editMessage: obj({ messageId: { type: 'string', pattern: '^[a-f0-9]{64}$' }, text: noteText }, ['messageId', 'text']),
   }, ['annotationId', 'expectedVersion', 'changeId']),

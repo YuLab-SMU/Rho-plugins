@@ -281,5 +281,53 @@ test('sticky notes v2: draftless text, read receipts, handoff/resolve, extended 
       resolve: true,
     }, 'agent:claude');
     assert.equal(idempotentResolved.version, resolvedReply.version);
+
+    // 7. Agentic freeform intent (set via update, clear via null, backfill via reply) + explicit handoff target channel metadata.
+    const targetedHandoff = await annotations.update({
+      annotationId: 'note-doc-1',
+      expectedVersion: docNote.version,
+      changeId: 'u-target-ext',
+      intent: '核实第二行过滤阈值',
+      handoff: {
+        targetConversationId: null,
+        targetChannel: 'external-agent',
+        targetLabel: 'External Claude Code (MCP)',
+        targetPrincipal: 'agent:claude-mcp',
+      },
+    }, 'browser:local');
+    assert.equal(targetedHandoff.intent, '核实第二行过滤阈值');
+    assert.equal(targetedHandoff.handoff.targetChannel, 'external-agent');
+    assert.equal(targetedHandoff.handoff.targetLabel, 'External Claude Code (MCP)');
+    assert.equal(targetedHandoff.handoff.targetPrincipal, 'agent:claude-mcp');
+
+    const summaryAfterTarget = (await readOpenAnnotationSummaries(root)).find(s => s.annotationId === 'note-doc-1');
+    assert.equal(summaryAfterTarget?.intent, '核实第二行过滤阈值');
+    assert.deepEqual(summaryAfterTarget?.handoffTarget, {
+      channel: 'external-agent',
+      label: 'External Claude Code (MCP)',
+      principal: 'agent:claude-mcp',
+      conversationId: null,
+    });
+
+    const clearedIntent = await annotations.update({
+      annotationId: 'note-doc-1',
+      expectedVersion: targetedHandoff.version,
+      changeId: 'u-clear-intent',
+      intent: null,
+    }, 'browser:local');
+    assert.equal(clearedIntent.intent, undefined);
+
+    const replyBackfill = await annotations.reply({
+      annotationId: 'note-doc-1',
+      expectedVersion: clearedIntent.version,
+      handoffEpoch: targetedHandoff.handoff.epoch,
+      changeId: 'r-intent-backfill',
+      text: 'Confirmed threshold matches per-group n >= 3.',
+      intent: '确认每组最小样本过滤阈值',
+    }, 'agent:claude-mcp');
+    assert.equal(replyBackfill.intent, '确认每组最小样本过滤阈值');
+    const coldAfterReply = await readAnnotationThreadCold(root, 'note-doc-1');
+    assert.equal(coldAfterReply?.intent, '确认每组最小样本过滤阈值');
+    assert.equal(coldAfterReply?.handoffTarget?.channel, 'external-agent');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });

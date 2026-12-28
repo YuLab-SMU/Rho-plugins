@@ -25,6 +25,16 @@ export interface AnnotationClaim {
   expiresAt: string;
   ttlMs?: number;
 }
+export type AnnotationHandoffChannel = 'rho-conversation' | 'new-conversation' | 'external-agent' | 'copy-prompt';
+const HANDOFF_CHANNELS: readonly AnnotationHandoffChannel[] = ['rho-conversation', 'new-conversation', 'external-agent', 'copy-prompt'];
+
+export interface AnnotationHandoffTarget {
+  channel?: AnnotationHandoffChannel;
+  label?: string;
+  principal?: string;
+  conversationId?: string | null;
+}
+
 export interface OpenAnnotationSummary {
   annotationId: string;
   anchorSummary: string;
@@ -32,8 +42,10 @@ export interface OpenAnnotationSummary {
   unread: boolean;
   handedOff: boolean;
   handoffEpoch?: number;
+  handoffTarget?: AnnotationHandoffTarget;
   stance?: EpistemicStance;
   suggestedStance?: EpistemicStance;
+  intent?: string;
   claim?: AnnotationClaim;
   path?: string;
   anchorKind?: string;
@@ -45,6 +57,29 @@ export interface OpenAnnotationSummary {
   replyTo?: string;
   messageCount?: number;
   rowPreview?: string;
+}
+
+function handoffTargetOf(raw: any): AnnotationHandoffTarget | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const channel = HANDOFF_CHANNELS.includes(raw.targetChannel) ? raw.targetChannel as AnnotationHandoffChannel : undefined;
+  const label = typeof raw.targetLabel === 'string' && raw.targetLabel.trim() ? raw.targetLabel.trim() : undefined;
+  const principal = typeof raw.targetPrincipal === 'string' && raw.targetPrincipal.trim() ? raw.targetPrincipal.trim() : undefined;
+  const conversationId = raw.targetConversationId !== undefined ? (typeof raw.targetConversationId === 'string' ? raw.targetConversationId : null) : undefined;
+  if (!channel && !label && !principal && conversationId === undefined) return undefined;
+  return {
+    ...(channel ? { channel } : {}),
+    ...(label ? { label } : {}),
+    ...(principal ? { principal } : {}),
+    ...(conversationId !== undefined ? { conversationId } : {}),
+  };
+}
+
+function normalizeIntentInput(raw: unknown): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const trimmed = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+  requireThat(trimmed.length > 0 && trimmed.length <= 120, 'invalid', 'Intent must be between 1 and 120 characters.');
+  return trimmed;
 }
 
 function activeClaimOf(raw: any, nowMs = Date.now()): AnnotationClaim | undefined {
@@ -159,9 +194,11 @@ export async function readOpenAnnotationSummaries(projectRoot: string, metadata 
       const meta = summarizeThreadAnchor(t);
       const rowPreview = formatCompactRowPreview(t.source?.rows);
       const handoffEpoch = t.handoff ? Math.max(1, currentHandoffEpochOf(t)) : undefined;
+      const handoffTarget = handoffTargetOf(t.handoff);
       const claim = activeClaimOf(t.claim);
       const explicitStance: EpistemicStance | undefined = ['revise', 'audit', 'protect', 'compare'].includes(t.stance) ? t.stance : undefined;
       const suggestedStance = explicitStance ? undefined : suggestEpistemicStance(preview)?.stance;
+      const intent = typeof t.intent === 'string' && t.intent.trim() ? t.intent.trim() : undefined;
       out.push({
         annotationId: String(t.annotationId),
         anchorSummary: meta.anchorSummary,
@@ -169,8 +206,10 @@ export async function readOpenAnnotationSummaries(projectRoot: string, metadata 
         unread: !hasAgentRead && !hasAgentReply && !(latest?.author ?? '').startsWith('agent:'),
         handedOff: !!t.handoff,
         ...(handoffEpoch !== undefined ? { handoffEpoch } : {}),
+        ...(handoffTarget ? { handoffTarget } : {}),
         ...(explicitStance ? { stance: explicitStance } : {}),
         ...(suggestedStance ? { suggestedStance } : {}),
+        ...(intent ? { intent } : {}),
         ...(claim ? { claim } : {}),
         ...(meta.path ? { path: meta.path } : {}),
         ...(meta.anchorKind ? { anchorKind: meta.anchorKind } : {}),
@@ -215,14 +254,18 @@ export async function readAnnotationThreadCold(projectRoot: string, annotationId
     const rows = Array.isArray(t.source?.rows) ? t.source.rows.slice(0, 12) : undefined;
     const explicitStance: EpistemicStance | undefined = ['revise', 'audit', 'protect', 'compare'].includes(t.stance) ? t.stance : undefined;
     const suggestedStance = explicitStance ? undefined : suggestEpistemicStance(preview)?.stance;
+    const intent = typeof t.intent === 'string' && t.intent.trim() ? t.intent.trim() : undefined;
+    const handoffTarget = handoffTargetOf(t.handoff);
     return {
       annotationId: String(t.annotationId),
       anchorSummary: meta.anchorSummary,
       preview,
       unread: !hasAgentRead && !hasAgentReply && !(latest?.author ?? '').startsWith('agent:'),
       handedOff: !!t.handoff,
+      ...(handoffTarget ? { handoffTarget } : {}),
       ...(explicitStance ? { stance: explicitStance } : {}),
       ...(suggestedStance ? { suggestedStance } : {}),
+      ...(intent ? { intent } : {}),
       status: String(t.status ?? 'open'),
       kind: String(t.kind ?? 'note'),
       ...(meta.path ? { path: meta.path } : {}),
@@ -318,7 +361,8 @@ export class Annotations {
     const old = current.receipts.find((r: any) => r.changeId === b.changeId);
     if (old) { requireThat(old.requestDigest === requestDigest, 'conflict', 'Update changeId names different content or author.'); return { ...current, receipt: old }; }
     requireThat(current.version === b.expectedVersion, 'stale', 'Annotation advanced; read the current thread before updating.', { actualVersion: current.version });
-    requireThat(b.status !== undefined || b.stance !== undefined || b.pinned !== undefined || b.handoff !== undefined || b.claim !== undefined || b.editMessage !== undefined, 'invalid', 'Specify status, stance, pinned, handoff, claim or editMessage to update.');
+    requireThat(b.status !== undefined || b.stance !== undefined || b.intent !== undefined || b.pinned !== undefined || b.handoff !== undefined || b.claim !== undefined || b.editMessage !== undefined, 'invalid', 'Specify status, stance, intent, pinned, handoff, claim or editMessage to update.');
+    const nextIntent = normalizeIntentInput(b.intent);
     const version = current.version + 1, at = now();
     let messages = current.messages;
     if (b.editMessage) {
@@ -353,11 +397,21 @@ export class Annotations {
       if (baseEpoch > 0) nextLastEpoch = baseEpoch;
     } else {
       const nextEpoch = baseEpoch + 1;
+      if (b.handoff.targetChannel !== undefined) {
+        requireThat(HANDOFF_CHANNELS.includes(b.handoff.targetChannel), 'invalid', 'Invalid handoff targetChannel.');
+      }
+      const targetLabel = typeof b.handoff.targetLabel === 'string' && b.handoff.targetLabel.trim()
+        ? b.handoff.targetLabel.trim().slice(0, 128) : undefined;
+      const targetPrincipal = typeof b.handoff.targetPrincipal === 'string' && b.handoff.targetPrincipal.trim()
+        ? b.handoff.targetPrincipal.trim().slice(0, 128) : undefined;
       nextHandoff = {
         requestedAt: at,
         requestedBy: author,
         epoch: nextEpoch,
         ...(b.handoff.targetConversationId !== undefined ? { targetConversationId: b.handoff.targetConversationId } : {}),
+        ...(b.handoff.targetChannel !== undefined ? { targetChannel: b.handoff.targetChannel } : {}),
+        ...(targetLabel ? { targetLabel } : {}),
+        ...(targetPrincipal ? { targetPrincipal } : {}),
       };
       nextLastEpoch = nextEpoch;
       handoffEpochAdvanced = true;
@@ -383,6 +437,7 @@ export class Annotations {
       messages,
       ...(b.status !== undefined ? { status: b.status } : {}),
       ...(b.stance !== undefined && b.stance !== null ? { stance: b.stance } : {}),
+      ...(nextIntent !== undefined && nextIntent !== null ? { intent: nextIntent } : {}),
       ...(b.pinned !== undefined ? { pinned: !!b.pinned } : {}),
       ...(nextHandoff !== undefined ? { handoff: nextHandoff } : {}),
       ...(nextLastEpoch !== undefined ? { lastHandoffEpoch: nextLastEpoch } : {}),
@@ -392,6 +447,7 @@ export class Annotations {
       retainedFromVersion: receipts[0].version,
     };
     if (b.stance === null) delete next.stance;
+    if (nextIntent === null) delete next.intent;
     const state = all.map(t => t === current ? next : t);
     requireThat(Buffer.byteLength(JSON.stringify(state)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation metadata budget reached.');
     await this.metadata.atomicJson(await this.file(), state);
@@ -446,6 +502,8 @@ export class Annotations {
     if (reply && b.resolve !== undefined) {
       requireThat(typeof b.resolve === 'boolean', 'invalid', 'resolve must be a boolean.');
     }
+    const submittedIntent = b.intent === undefined ? undefined : normalizeIntentInput(b.intent);
+    requireThat(submittedIntent !== null, 'invalid', 'Intent on create or reply must be a non-empty string.');
     const all = preview ?? await this.state(), current = all.find(t => t.annotationId === b.annotationId);
     const requestDigest = digest(canonical({ b, author, reply }));
     const old = current?.receipts.find((r: any) => r.changeId === b.changeId);
@@ -594,6 +652,7 @@ export class Annotations {
       ...(current?.decisions ? { decisions: current.decisions } : {}),
       kind: current?.kind ?? b.kind ?? (author.startsWith('agent:') ? 'explanation' : 'note'),
       ...(current?.stance !== undefined ? { stance: current.stance } : b.stance !== undefined ? { stance: b.stance } : {}),
+      ...(submittedIntent !== undefined ? { intent: submittedIntent } : current?.intent !== undefined ? { intent: current.intent } : {}),
       status: reply && b.resolve === true ? 'resolved' : (current?.status ?? 'open'),
       pinned: current?.pinned ?? b.pinned ?? true,
       ...(current?.handoff !== undefined ? { handoff: current.handoff } : {}),
@@ -620,6 +679,7 @@ export class Annotations {
     for (const thread of threads) {
       requireThat(thread && identity(thread.annotationId) && Number.isSafeInteger(thread.version) && thread.version > 0 && Array.isArray(thread.messages) && thread.messages.length > 0 && thread.version >= thread.messages.length + (thread.decisions?.length ?? 0) && thread.anchor && thread.source && Array.isArray(thread.receipts), 'invalid', 'Invalid archived annotation.');
       requireThat(thread.status === undefined || thread.status === 'open' || thread.status === 'resolved', 'invalid', 'Invalid archived annotation status.');
+      requireThat(thread.intent === undefined || (typeof thread.intent === 'string' && thread.intent.trim().length > 0 && thread.intent.length <= 120), 'invalid', 'Invalid archived annotation intent.');
       requireThat(thread.handoff === undefined || thread.handoff === null || (typeof thread.handoff === 'object' && (thread.handoff.epoch === undefined || (Number.isSafeInteger(thread.handoff.epoch) && thread.handoff.epoch > 0))), 'invalid', 'Invalid archived annotation handoff.');
       requireThat(thread.lastHandoffEpoch === undefined || (Number.isSafeInteger(thread.lastHandoffEpoch) && thread.lastHandoffEpoch >= 0), 'invalid', 'Invalid archived annotation handoff epoch.');
       const anchor = thread.anchor, source = thread.source;
