@@ -1,3 +1,4 @@
+import { FilterIcon, ColumnsIcon, DensityIcon, PinIcon, wideThreshold, autoPinThreshold, filterErrorOverlay, sortableHeader, usePageGeneration, useTableControls } from './ui-controls.js';
 import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Interactive AG Grid table view for live R / Python session objects (data.frame, matrix,
 // tibble, DataFrame, etc.). Shares Rho TableView's exact grid theme, density, precision toggle,
@@ -5,11 +6,11 @@ import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // row-jump navigation, right-click copy/filter menu, and quick Notebook plot staging.
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { ColDef, GridApi, IDatasource, IHeaderParams } from 'ag-grid-community';
+import type { ColDef, IDatasource, IHeaderParams } from 'ag-grid-community';
 import { cellSpan, TableGrid, useGridSizing, useGridViewport } from './ui-grid.js';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { defaultColDef, estimateColWidth, filterOps, listenForTableEscape, opLabel, pageRows, readDensity, subscribeDensity, themes, typedValue, writeDensity, type Density, type TableColumn, type TableFilter } from './ui-shared.js';
+import { defaultColDef, estimateColWidth, filterOps, listenForTableEscape, opLabel, pageRows, themes, typedValue, type TableColumn, type TableFilter } from './ui-shared.js';
 
 export interface ObjectTableColumnMeta {
   name: string;
@@ -71,16 +72,10 @@ export interface ObjectTableViewProps {
   stale?: boolean;
 }
 
-const FilterIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7z" /></svg>;
-const ColumnsIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>;
-const PinIcon = () => <svg width={12} height={12} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h.5V3h-9v2H8a1 1 0 0 1 1 1z" /></svg>;
-const DensityIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg>;
 const PlotIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M4 19V5M4 19h16" /><circle cx="9" cy="14" r="1.4" fill="currentColor" stroke="none" /><circle cx="13" cy="10" r="1.4" fill="currentColor" stroke="none" /><circle cx="17.5" cy="7.5" r="1.4" fill="currentColor" stroke="none" /></svg>;
 const CodeIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="m8 9-4 3 4 3M16 9l4 3-4 3" /></svg>;
 
 const ROW_COL_ID = '__rho_row__';
-const wideThreshold = 24;
-const autoPinThreshold = 10;
 
 interface DisplayCol {
   colId: string;
@@ -195,33 +190,14 @@ class ObjectHeaderCell {
   getGui() { return this.gui; }
 
   init(params: ObjectHeaderParams) {
-    const { column, enableSorting, progressSort, colName, colTitle } = params;
-    const row = this.gui;
-    row.className = 'rho-th-inner';
-    row.title = colTitle;
-    row.onclick = e => {
-      if (enableSorting && !(e.target as HTMLElement).closest('button')) progressSort(false);
-    };
-    const name = cellSpan('ag-header-cell-text', colName);
-    row.append(name);
-    const arrow = cellSpan('rho-th-sort');
-    arrow.setAttribute('aria-hidden', 'true');
-    const sync = () => {
-      const sort = column.getSort();
-      if (!sort) { arrow.remove(); return; }
-      arrow.textContent = sort === 'asc' ? '↑' : '↓';
-      name.after(arrow);
-    };
-    sync();
-    column.addEventListener('sortChanged', sync);
-    this.removeSortListener = () => column.removeEventListener('sortChanged', sync);
+    this.gui.title = params.colTitle;
+    this.removeSortListener = sortableHeader(this.gui, params, params.colName, false);
   }
 
   refresh() { return false; }
   destroy() { this.removeSortListener?.(); }
 }
 
-const filterErrorOverlay = () => '<span class="rho-table-empty">' + uiText("Filter could not be applied. Edit or remove the filter above.") + '</span>';
 
 export function ObjectTableView({
   active = true, language, name, expression, type, size, path, trail, afterCell, readAt,
@@ -246,22 +222,19 @@ export function ObjectTableView({
   const [namedRows, setNamedRows] = useState(() => hasNamedRowLabels(initialTable));
   const [filter, setFilter] = useState<ObjectTableFilter | null>(null);
   const [draft, setDraft] = useState<{ colId: string; op: TableFilter['op']; value: string } | null>(null);
-  const [filterColQuery, setFilterColQuery] = useState('');
+  const {
+    filterColQuery, setFilterColQuery, colsOpen, setColsOpen, colQuery, setColQuery, hiddenCols,
+    setHiddenCols, pinnedCols, flashCol, jumpOpen, setJumpOpen, jumpDraft, setJumpDraft, density,
+    chooseDensity, api, filterWrap, filterValueInput, colsWrap, colSearchInput, jumpWrap, jumpInput,
+    columnActions, setPinnedCols,
+  } = useTableControls();
   const [filterFailed, setFilterFailed] = useState(false);
   const [failure, setFailure] = useState('');
-  const [colsOpen, setColsOpen] = useState(false);
-  const [colQuery, setColQuery] = useState('');
-  const [hiddenCols, setHiddenCols] = useState<Set<string>>(() => new Set());
-  const [pinnedCols, setPinnedCols] = useState<Set<string> | null>(null);
-  const [flashCol, setFlashCol] = useState<string | null>(null);
-  const [jumpOpen, setJumpOpen] = useState(false);
-  const [jumpDraft, setJumpDraft] = useState('');
   const [plotOpen, setPlotOpen] = useState(false);
   const [plotMode, setPlotMode] = useState<'scatter' | 'heatmap' | 'dist'>(() => type === 'matrix' ? 'heatmap' : 'scatter');
   const [plotX, setPlotX] = useState('');
   const [plotY, setPlotY] = useState('');
   const [rawPrecision, setRawPrecision] = useState(false);
-  const [density, setDensity] = useState<Density>(readDensity);
   const [copiedNote, setCopiedNote] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
@@ -272,16 +245,8 @@ export function ObjectTableView({
   } | null>(null);
   const [popAnchor, setPopAnchor] = useState<{ kind: 'filter' | 'cols' | 'jump' | 'plot'; top: number; left: number; width: number } | null>(null);
 
-  const api = useRef<GridApi | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
-  const filterWrap = useRef<HTMLDivElement | null>(null);
-  const filterValueInput = useRef<HTMLInputElement | null>(null);
-  const colsWrap = useRef<HTMLDivElement | null>(null);
-  const colSearchInput = useRef<HTMLInputElement | null>(null);
-  const jumpWrap = useRef<HTMLDivElement | null>(null);
-  const jumpInput = useRef<HTMLInputElement | null>(null);
   const plotWrap = useRef<HTMLDivElement | null>(null);
-  const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const sampleRows = useRef<Record<string, string>[]>(pageToRows(initialTable));
   const initialRef = useRef<ObjectTablePage | null>(initialTable);
@@ -294,9 +259,9 @@ export function ObjectTableView({
   const prevPathKey = useRef(pathKey);
   const prevRevision = useRef(revision);
 
-  useEffect(() => subscribeDensity(setDensity), []);
-  useEffect(() => () => { clearTimeout(flashTimer.current); clearTimeout(copyTimer.current); }, []);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
 
+  const pages = usePageGeneration();
   // Sync live updates from ObjectView when a cell re-runs or nested path changes.
   useEffect(() => {
     const pathChanged = prevPathKey.current !== pathKey;
@@ -324,6 +289,7 @@ export function ObjectTableView({
       setFailure('');
       setFilterFailed(false);
     }
+    pages.invalidate();
     api.current?.purgeInfiniteCache();
   }, [revision, pathKey, initialTable]);
 
@@ -415,6 +381,7 @@ export function ObjectTableView({
   const datasource = useMemo<IDatasource>(() => ({
     rowCount: undefined,
     getRows(params) {
+      const current = pages.begin();
       const sortItem = params.sortModel[0];
       const sortCol = sortItem ? colByIdRef.current.get(sortItem.colId) : undefined;
       const sort: ObjectTableSort | null = sortCol ? { column: sortCol.index, descending: sortItem!.sort === 'desc' } : null;
@@ -456,10 +423,11 @@ export function ObjectTableView({
       const limit = Math.max(1, Math.min(pageRows, params.endRow - params.startRow));
       void readPageRef.current({ offset: params.startRow, limit, sort, filter: currentFilter }).then(
         page => {
-          if (!page) { params.failCallback(); return; }
+          if (!current() || !page) { params.failCallback(); return; }
           finish(page);
         },
         err => {
+          if (!current()) return params.failCallback();
           setFailure(err instanceof Error ? err.message : uiText("The value could not be read."));
           if (currentFilter) setFilterFailed(true);
           params.failCallback();
@@ -468,76 +436,17 @@ export function ObjectTableView({
     },
   }), []);
 
-  const chooseDensity = (next: Density) => { setDensity(next); writeDensity(next); };
-
-  const toggleColumnVisible = (colId: string) => {
-    setHiddenCols(prev => {
-      const next = new Set(prev);
-      if (next.has(colId)) {
-        next.delete(colId);
-        api.current?.setColumnsVisible([colId], true);
-      } else {
-        if (displayCols.length - next.size <= 1) return prev;
-        next.add(colId);
-        api.current?.setColumnsVisible([colId], false);
-      }
-      requestAnimationFrame(measureScroll);
-      return next;
-    });
-  };
-
-  const toggleColumnPin = (colId: string) => {
-    setPinnedCols(prev => {
-      const next = new Set(prev ?? defaultPinned);
-      const pin = !next.has(colId);
-      if (pin) next.add(colId); else next.delete(colId);
-      api.current?.setColumnsPinned([colId], pin ? 'left' : null);
-      requestAnimationFrame(measureScroll);
-      return next;
-    });
-  };
-
-  const jumpToColumn = (colId: string) => {
-    if (hiddenCols.has(colId)) {
-      setHiddenCols(prev => { const next = new Set(prev); next.delete(colId); return next; });
-      api.current?.setColumnsVisible([colId], true);
-    }
-    setColsOpen(false);
-    requestAnimationFrame(() => {
-      api.current?.ensureColumnVisible(colId, 'middle');
-      measureScroll();
-    });
-    setFlashCol(colId);
-    clearTimeout(flashTimer.current);
-    flashTimer.current = setTimeout(() => setFlashCol(null), 1200);
-  };
-
-  const resetColumns = () => {
-    const all = displayCols.map(c => c.colId);
-    setHiddenCols(new Set());
-    setPinnedCols(null);
-    userResized.current = false;
-    api.current?.setColumnsVisible(all, true);
-    api.current?.setColumnsPinned(all, null);
-    if (defaultPinned.size) api.current?.setColumnsPinned([...defaultPinned], 'left');
-    fitColumns();
-  };
-
-  const jumpToRow = (rowNum: number) => {
-    const total = tableMeta.filtered;
-    if (!total || !api.current) return;
-    const idx = Math.max(0, Math.min(total - 1, Math.floor(rowNum) - 1));
-    api.current.ensureIndexVisible(idx, 'top');
-    setJumpOpen(false);
-    requestAnimationFrame(updateRange);
-  };
-
+  const { toggleColumnVisible, toggleColumnPin, jumpToColumn, resetColumns, jumpToRow } = columnActions({
+    ids: displayCols.map(c => c.colId), total: tableMeta.filtered,
+    defaultPinned, measureScroll, updateRange, userResized, fitColumns,
+  });
   const applyFilter = (next: ObjectTableFilter | null) => {
     setFailure('');
     setFilterFailed(false);
     setFilter(next);
     filterRef.current = next;
     initialUnusedRef.current = false;
+    pages.invalidate();
     api.current?.purgeInfiniteCache();
   };
 
@@ -987,7 +896,7 @@ export function ObjectTableView({
           onModelUpdated={() => { updateRange(); }}
           onViewportChanged={() => { updateRange(); }}
           onBodyScroll={e => { if (e.direction === 'horizontal') measureScroll(); else updateRange(); }}
-          onSortChanged={() => { initialUnusedRef.current = false; }}
+          onSortChanged={() => { pages.invalidate(); initialUnusedRef.current = false; }}
           onColumnResized={e => { if (e.source === 'uiColumnResized') userResized.current = true; measureScroll(); }}
           gridRef={api}
         />

@@ -1,3 +1,4 @@
+import { FilterIcon, ColumnsIcon, DensityIcon, PinIcon, wideThreshold, autoPinThreshold, useTableControls } from './ui-controls.js';
 import { rowFilter } from './filter.js';
 import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Live figure-linked table view built on Rho's AG Grid TableView styling and controls.
@@ -7,10 +8,10 @@ import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cellSpan, TableGrid, useGridFrame, useGridSizing, useGridViewport } from './ui-grid.js';
-import type { ColDef, GridApi, IDatasource, RowSelectedEvent } from 'ag-grid-community';
+import type { ColDef, IDatasource, RowSelectedEvent } from 'ag-grid-community';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { checkboxSelection, defaultColDef, estimateColWidth, filterOps, listenForTableEscape, isNumericColumn, opLabel, pageRows, readDensity, themes, typedValue, writeDensity, type Density, type TableColumn, type TableFilter } from './ui-shared.js';
+import { checkboxSelection, defaultColDef, estimateColWidth, filterOps, listenForTableEscape, isNumericColumn, opLabel, pageRows, themes, typedValue, type TableColumn, type TableFilter } from './ui-shared.js';
 
 export interface FigureTableRow {
   __id: string;
@@ -34,12 +35,6 @@ export interface FigureTableViewProps {
   headerTarget?: HTMLElement | null;
 }
 
-const FilterIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7z" /></svg>;
-const ColumnsIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>;
-const PinIcon = () => <svg width={12} height={12} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h.5V3h-9v2H8a1 1 0 0 1 1 1z" /></svg>;
-const DensityIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg>;
-const wideThreshold = 24;
-const autoPinThreshold = 10;
 
 const clickSelection = { ...checkboxSelection, enableClickSelection: true } as const;
 
@@ -64,25 +59,14 @@ export function FigureTableView({
   const [scope, setScope] = useState<'selected' | 'all'>(() => hasSelection ? 'selected' : 'all');
   const [filter, setFilter] = useState<TableFilter | null>(null);
   const [draft, setDraft] = useState<{ column: string; op: TableFilter['op']; value: string } | null>(null);
-  const [filterColQuery, setFilterColQuery] = useState('');
-  const [colsOpen, setColsOpen] = useState(false);
-  const [colQuery, setColQuery] = useState('');
-  const [hiddenCols, setHiddenCols] = useState<Set<string>>(() => new Set());
-  const [pinnedCols, setPinnedCols] = useState<Set<string> | null>(null);
-  const [flashCol, setFlashCol] = useState<string | null>(null);
-  const [jumpOpen, setJumpOpen] = useState(false);
-  const [jumpDraft, setJumpDraft] = useState('');
-  const [density, setDensity] = useState<Density>(readDensity);
+  const {
+    filterColQuery, setFilterColQuery, colsOpen, setColsOpen, colQuery, setColQuery, hiddenCols,
+    setHiddenCols, pinnedCols, flashCol, jumpOpen, setJumpOpen, jumpDraft, setJumpDraft, density,
+    chooseDensity, api, filterWrap, filterValueInput, colsWrap, colSearchInput, jumpWrap, jumpInput,
+    columnActions,
+  } = useTableControls(false);
 
-  const api = useRef<GridApi | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
-  const filterWrap = useRef<HTMLDivElement | null>(null);
-  const filterValueInput = useRef<HTMLInputElement | null>(null);
-  const colsWrap = useRef<HTMLDivElement | null>(null);
-  const colSearchInput = useRef<HTMLInputElement | null>(null);
-  const jumpWrap = useRef<HTMLDivElement | null>(null);
-  const jumpInput = useRef<HTMLInputElement | null>(null);
-  const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const syncing = useRef(false);
   const ownChange = useRef(false);
 
@@ -199,7 +183,6 @@ export function FigureTableView({
     document.addEventListener('pointerdown', onPointer);
     return () => { document.removeEventListener('pointerdown', onPointer); stopEscape(); };
   }, [!!draft, colsOpen, jumpOpen]);
-  useEffect(() => () => clearTimeout(flashTimer.current), []);
 
   const sample = useMemo(() => rows.slice(0, 30), [rows]);
   const columnDefs = useMemo<ColDef[]>(() => columns.map(c => {
@@ -240,58 +223,10 @@ export function FigureTableView({
     onSelectMarks([...next]);
   }, [onSelectMarks]);
 
-  const chooseDensity = (next: Density) => { setDensity(next); writeDensity(next); };
-  const toggleColumnVisible = (name: string) => {
-    setHiddenCols(prev => {
-      const next = new Set(prev);
-      if (next.has(name)) { next.delete(name); api.current?.setColumnsVisible([name], true); }
-      else {
-        if (columns.length - next.size <= 1) return prev;
-        next.add(name); api.current?.setColumnsVisible([name], false);
-      }
-      requestAnimationFrame(measureScroll);
-      return next;
-    });
-  };
-  const toggleColumnPin = (name: string) => {
-    setPinnedCols(prev => {
-      const next = new Set(prev ?? defaultPinned);
-      const pin = !next.has(name);
-      if (pin) next.add(name); else next.delete(name);
-      api.current?.setColumnsPinned([name], pin ? 'left' : null);
-      requestAnimationFrame(measureScroll);
-      return next;
-    });
-  };
-  const jumpToColumn = (name: string) => {
-    if (hiddenCols.has(name)) {
-      setHiddenCols(prev => { const next = new Set(prev); next.delete(name); return next; });
-      api.current?.setColumnsVisible([name], true);
-    }
-    setColsOpen(false);
-    requestAnimationFrame(() => { api.current?.ensureColumnVisible(name, 'middle'); measureScroll(); });
-    setFlashCol(name);
-    clearTimeout(flashTimer.current);
-    flashTimer.current = setTimeout(() => setFlashCol(null), 1200);
-  };
-  const resetColumns = () => {
-    const all = columns.map(c => c.name);
-    setHiddenCols(new Set());
-    setPinnedCols(null);
-    api.current?.setColumnsVisible(all, true);
-    api.current?.setColumnsPinned(all, null);
-    if (defaultPinned.size) api.current?.setColumnsPinned([...defaultPinned], 'left');
-    userResized.current = false;
-    fitColumns();
-  };
-  const jumpToRow = (rowNum: number) => {
-    const total = filteredRows.length;
-    if (!total || !api.current) return;
-    const idx = Math.max(0, Math.min(total - 1, Math.floor(rowNum) - 1));
-    api.current.ensureIndexVisible(idx, 'top');
-    setJumpOpen(false);
-    requestAnimationFrame(updateRange);
-  };
+  const { toggleColumnVisible, toggleColumnPin, jumpToColumn, resetColumns, jumpToRow } = columnActions({
+    ids: columns.map(c => c.name), total: filteredRows.length,
+    defaultPinned, measureScroll, updateRange, userResized, fitColumns,
+  });
   const submitDraft = () => {
     if (!draft) return;
     const col = columns.find(c => c.name === draft.column);

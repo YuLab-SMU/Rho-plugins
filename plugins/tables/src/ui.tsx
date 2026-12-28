@@ -1,14 +1,16 @@
+import { StickyMiniIcon, selectionColumnDef, formatNumericCell, buildFigureMatcher, rowMatchesDisposition, noteButton, TableHeaderCell } from './ui-cells.js';
+import { useTablePages } from './ui-pages.js';
+import { FilterIcon, ColumnsIcon, DensityIcon, PinIcon, wideThreshold, autoPinThreshold, filterErrorOverlay, useTableControls } from './ui-controls.js';
 import { presentationText, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Optional browser entry for rho.table. Rows are read in bounded pages from
 // the exact bound table version; the shell supplies the scoped client.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cellSpan, TableGrid, useGridFrame, useGridSizing, useGridViewport } from './ui-grid.js';
-import { CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, ModuleRegistry, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule, type ColDef, type GridApi, type IDatasource, type IHeaderParams, type RowClickedEvent, type RowSelectedEvent } from 'ag-grid-community';
-import { observeTableDom, canonicalDom, type TableRenderObservation } from './dom-observation.js';
-import { formatCell } from './ui-card-model.js';
+import { CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, ModuleRegistry, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule, type ColDef, type RowClickedEvent, type RowSelectedEvent } from 'ag-grid-community';
+import { type TableRenderObservation } from './dom-observation.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { checkboxSelection, defaultColDef, estimateColWidth, filterOps, listenForTableEscape, isNumericColumn, opLabel, pageRows, readDensity, subscribeDensity, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
+import { checkboxSelection, defaultColDef, estimateColWidth, filterOps, listenForTableEscape, isNumericColumn, opLabel, pageRows, themes, typedValue, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
 
 ModuleRegistry.registerModules([CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule]);
 
@@ -128,226 +130,33 @@ export interface TableViewProps {
   onLoadError?: (error: TableLoadErrorInfo | null) => void;
 }
 
-const FilterIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7z" /></svg>;
-const ColumnsIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>;
-const PinIcon = () => <svg width={12} height={12} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h.5V3h-9v2H8a1 1 0 0 1 1 1z" /></svg>;
-const DensityIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg>;
-const noteOutline = 'M5 4h14a1 1 0 0 1 1 1v10l-5 5H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM15 15h5M15 15v5';
-const notePlus = 'M11 8.5v5M8.5 11h5';
-const StickyMiniIcon = ({ plus = false }: { plus?: boolean }) => (
-  <svg width={12} height={12} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round">
-    <path d={noteOutline} />
-    {plus && <path d={notePlus} />}
-  </svg>
-);
-const selectionColumnDef = {
-  pinned: 'left', width: 28, minWidth: 28, maxWidth: 30, resizable: false, sortable: false,
-  suppressMovable: true, suppressAutoSize: true, suppressSizeToFit: true,
-  headerClass: 'rho-th rho-th-check', cellClass: 'rho-col-check',
-} as const;
-const filterErrorOverlay = () => '<span class="rho-table-empty">' + uiText("Filter could not be applied. Edit or remove the filter above.") + '</span>';
-const wideThreshold = 24;
-const autoPinThreshold = 10;
-
-// Format numeric cells cleanly: long IEEE-754 decimal tails (7+ fractional digits) and scientific
-// magnitudes use compact 4-significant-digit formatting by default, while preserving exact short
-// decimals (<= 6 fractional digits), integers, raw tooltips, and an instant Raw precision toggle.
-function formatNumericCell(value: unknown, rawPrecision: boolean): string {
-  if (rawPrecision) return String(value ?? '');
-  if (typeof value === 'number') return formatCell(value);
-  const raw = String(value ?? '');
-  const trimmed = raw.trim();
-  if (!trimmed || /^0\d+$/.test(trimmed)) return raw;
-  if (/^-?\d+\.\d{7,}$/.test(trimmed) || /^-?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(trimmed)) {
-    const parsed = Number(trimmed);
-    if (Number.isFinite(parsed)) return formatCell(parsed);
-  }
-  return raw;
-}
-
-const normCell = (v: unknown) => v === null || v === undefined ? '\u0000' : typeof v === 'number' ? String(Number(v.toPrecision(8))) : String(v);
-function buildFigureMatcher(columns: Column[] | undefined, entityKey: string | null | undefined, linked: LinkedFigureSelection | null | undefined) {
-  if (!columns?.length || !linked) return null;
-  const tableCols = new Set(columns.map(c => c.name));
-  const explicitKeyCol = linked.selectedKeys?.length
-    ? (entityKey && tableCols.has(entityKey) ? entityKey : linked.keyColumn && tableCols.has(linked.keyColumn) ? linked.keyColumn : null)
-    : null;
-  if (explicitKeyCol && linked.selectedKeys?.length) {
-    const wanted = new Set(linked.selectedKeys);
-    return {
-      matchCols: [explicitKeyCol],
-      test: (row: Record<string, unknown>) => {
-        const value = row[explicitKeyCol];
-        return value !== null && value !== undefined && wanted.has(String(value));
-      },
-    };
-  }
-  if (!linked.selectedRows.length) return null;
-  const sample = linked.selectedRows[0]!;
-  const shared = Object.keys(sample).filter(k => tableCols.has(k));
-  const useKey = entityKey && shared.includes(entityKey) ? entityKey
-    : linked.keyColumn && shared.includes(linked.keyColumn) ? linked.keyColumn : null;
-  if (!useKey && shared.length < 2) return null;
-  const matchCols = useKey ? [useKey] : shared;
-  const signatures = new Set<string>();
-  for (const r of linked.selectedRows) signatures.add(matchCols.map(c => normCell(r[c])).join('\u0001'));
-  return {
-    matchCols,
-    test: (row: Record<string, unknown>) => signatures.has(matchCols.map(c => normCell(row[c])).join('\u0001')),
-  };
-}
-
 export function TableView(props: TableViewProps) {
   const resource = props.view.bindings.data as { id?: string; version?: string } | undefined;
   return <BoundTable key={props.projectId + ':' + resource?.id + ':' + resource?.version} {...props} />;
 }
 
-function matchDispositionFilter(row: Record<string, unknown>, f: { column: string; op: string; value?: unknown }): boolean {
-  const val = row[f.column];
-  if (f.op === 'isNull') return val === null || val === undefined || val === '';
-  if (val === null || val === undefined) return false;
-  if (f.op === 'eq') return String(val) === String(f.value ?? '');
-  if (f.op === 'neq') return String(val) !== String(f.value ?? '');
-  if (f.op === 'contains') return String(val).toLowerCase().includes(String(f.value ?? '').toLowerCase());
-  const numVal = typeof val === 'number' ? val : Number(val);
-  const numTarget = typeof f.value === 'number' ? f.value : Number(f.value);
-  if (!Number.isFinite(numVal) || !Number.isFinite(numTarget)) return false;
-  if (f.op === 'lt') return numVal < numTarget;
-  if (f.op === 'lte') return numVal <= numTarget;
-  if (f.op === 'gt') return numVal > numTarget;
-  if (f.op === 'gte') return numVal >= numTarget;
-  return false;
-}
 
-function rowMatchesDisposition(
-  row: Record<string, unknown>,
-  disp: TableRowDisposition,
-  entityKey: string | null | undefined,
-): boolean {
-  if (disp.entities?.length && entityKey && disp.entities.includes(String(row[entityKey] ?? ''))) return true;
-  if (disp.filter) return matchDispositionFilter(row, disp.filter);
-  return false;
-}
-
-function noteButton(className: string, label: string, title: string, add: boolean, onClick: (rect: DOMRect) => void) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.dataset.stickyPin = 'true';
-  button.className = className;
-  button.title = title;
-  button.setAttribute('aria-label', label);
-  const ns = 'http://www.w3.org/2000/svg';
-  const icon = document.createElementNS(ns, 'svg');
-  for (const [key, value] of Object.entries({
-    width: '12', height: '12', viewBox: '0 0 24 24', 'aria-hidden': 'true', fill: 'none',
-    stroke: 'currentColor', 'stroke-width': '1.85', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
-  })) icon.setAttribute(key, value);
-  const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', add ? noteOutline + notePlus : noteOutline);
-  icon.append(path);
-  button.append(icon);
-  button.onmousedown = e => e.stopPropagation();
-  button.onpointerdown = e => e.stopPropagation();
-  button.onclick = e => { e.stopPropagation(); onClick(button.getBoundingClientRect()); };
-  return button;
-}
-
-interface TableHeaderCellParams extends IHeaderParams {
-  colName: string;
-  overlay?: TableColumnOverlay;
-  attachedPlans?: readonly TablePlannedColumn[];
-  canAddNote?: boolean;
-  onOpenColumnNote?: (column: string, rect?: DOMRect) => void;
-  onAddColumnNote?: (column: string, rect?: DOMRect) => void;
-  onTogglePlan?: (plan: TablePlannedColumn, rect: DOMRect) => void;
-}
-
-class TableHeaderCell {
-  private readonly gui = document.createElement('div');
-  private removeSortListener?: () => void;
-  getGui() { return this.gui; }
-
-  init(params: TableHeaderCellParams) {
-    const { column, enableSorting, progressSort, colName, overlay, attachedPlans = [],
-      canAddNote, onOpenColumnNote, onAddColumnNote, onTogglePlan } = params;
-    const row = this.gui;
-    row.className = 'rho-th-inner';
-    row.onclick = e => {
-      if (enableSorting && !(e.target as HTMLElement).closest('button')) progressSort(e.shiftKey);
-    };
-    const name = cellSpan('ag-header-cell-text', colName);
-    row.append(name);
-    const arrow = cellSpan('rho-th-sort');
-    arrow.setAttribute('aria-hidden', 'true');
-    const sync = () => {
-      const sort = column.getSort();
-      if (!sort) { arrow.remove(); return; }
-      arrow.textContent = sort === 'asc' ? '↑' : '↓';
-      name.after(arrow);
-    };
-    sync();
-    column.addEventListener('sortChanged', sync);
-    this.removeSortListener = () => column.removeEventListener('sortChanged', sync);
-    if (overlay?.locusLabel) {
-      row.append(cellSpan('rho-th-locus-chip', '✦ ' + (overlay.shortLocus || overlay.locusLabel),
-        (overlay.agentName ? overlay.agentName + ' · ' : '') + overlay.locusLabel));
-    }
-    if (overlay?.noteCount) {
-      const label = (uiText("Open sticky note on column") + " ") + colName;
-      const button = noteButton('rho-th-sticky-pin' + (overlay.hasAgentNote ? ' agent' : ' human'), label,
-        overlay.notePreview || (uiText("Open sticky note on") + " ") + colName, false, rect => onOpenColumnNote?.(colName, rect));
-      if (overlay.noteCount > 1) button.append(cellSpan('', String(overlay.noteCount)));
-      row.append(button);
-    } else if (canAddNote) {
-      const label = (uiText("Stick a note on column") + " ") + colName;
-      row.append(noteButton('rho-th-sticky-add', label, label, true, rect => onAddColumnNote?.(colName, rect)));
-    }
-    for (const plan of attachedPlans) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'rho-th-plan-chip';
-      button.title = (plan.agentName ? plan.agentName + (" " + uiText("planned column:") + " ") : (uiText("Planned column:") + " ")) + plan.headerLabel;
-      button.onclick = e => { e.stopPropagation(); onTogglePlan?.(plan, button.getBoundingClientRect()); };
-      button.append(cellSpan('', '+ ' + plan.columnName));
-      row.append(button);
-    }
-  }
-
-  refresh() { return false; }
-  destroy() { this.removeSortListener?.(); }
-}
-
-// A temporary filter belongs to this client and this exact table view. Never put a
-// person's filter values in browser storage or silently apply them to a new snapshot.
-const clientFilters = new WeakMap<UiClient, Map<string, Filter>>();
-
-function BoundTable({
-  view, projectId, client, selectable = true, active, renderObservation, requestFeedback,
-  selectionScope, sharedSelection, linkedFigure, headerTarget,
-  columnOverlays = [], plannedColumns = [], rowDispositions = [], rowNoteMarks = [],
-  locusSummary, focusTarget, onTableData, onAddColumnNote, onAddRowNote, onOpenColumnNote, onOpenRowNote, activeNoteIds, onClearPreview, onOpenText, onLoadError,
-}: TableViewProps) {
+function BoundTable(props: TableViewProps) {
+  const {
+    view, projectId, client, selectable = true, active, requestFeedback,
+    selectionScope, linkedFigure, headerTarget,
+    columnOverlays = [], plannedColumns = [], rowDispositions = [], rowNoteMarks = [],
+    locusSummary, focusTarget, onAddColumnNote, onAddRowNote, onOpenColumnNote, onOpenRowNote, activeNoteIds, onClearPreview, onOpenText,
+  } = props;
   ensureTableStyles();
-  const resource = view.bindings.data as { id: string; version: string } | undefined;
-  const [meta, setMeta] = useState<{ columns: Column[]; total: number; filtered: number; entityKey: string | null; namespace: string | null } | null>(null);
-  const queryKey = JSON.stringify([projectId, view.id, resource?.id, resource?.version]);
-  const [filter, setFilter] = useState<Filter | null>(() => clientFilters.get(client)?.get(queryKey) ?? null);
   const [draft, setDraft] = useState<{ column: string; op: Filter['op']; value: string } | null>(null);
-  const [filterColQuery, setFilterColQuery] = useState('');
-  const [colsOpen, setColsOpen] = useState(false);
-  const [colQuery, setColQuery] = useState('');
-  const [hiddenCols, setHiddenCols] = useState<Set<string>>(() => new Set());
-  const [pinnedCols, setPinnedCols] = useState<Set<string> | null>(null);
-  const [flashCol, setFlashCol] = useState<string | null>(null);
-  const [jumpOpen, setJumpOpen] = useState(false);
-  const [jumpDraft, setJumpDraft] = useState('');
-  const [density, setDensity] = useState<Density>(readDensity);
-  useEffect(() => subscribeDensity(setDensity), []);
+  const {
+    filterColQuery, setFilterColQuery, colsOpen, setColsOpen, colQuery, setColQuery, hiddenCols,
+    setHiddenCols, pinnedCols, flashCol, jumpOpen, setJumpOpen, jumpDraft, setJumpDraft, density,
+    chooseDensity, api, filterWrap, filterValueInput, colsWrap, colSearchInput, jumpWrap, jumpInput,
+    columnActions,
+  } = useTableControls();
+  const {
+    resource, meta, filter, setFailure, failure, setFailureInfo, failureInfo, filterFailed, selected,
+    setSelected, loadedRowsMap, sampleRows, selection, entities, selectionQueue, selectionConfirmed, root,
+    currentMeta, clearPages, schedule, observationFailure, setAttempt, datasource, applyFilter,
+  } = useTablePages(props, api);
   const [rawPrecision, setRawPrecision] = useState(false);
-  const [failure, setFailure] = useState('');
-  const [failureInfo, setFailureInfo] = useState<TableLoadErrorInfo | null>(null);
-  const [filterFailed, setFilterFailed] = useState(false);
-  const [selected, setSelected] = useState(0);
   const [openPlan, setOpenPlan] = useState<{ plan: TablePlannedColumn; left: number; top: number } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
@@ -359,152 +168,12 @@ function BoundTable({
   } | null>(null);
   // Keyless CSV / quick multi-row picking for sticky notes (works even without a declared entityKey).
   const [pickedIndices, setPickedIndices] = useState<Map<number, Record<string, unknown>>>(() => new Map());
-  const loadedRowsMap = useRef<Map<number, Record<string, unknown>>>(new Map());
-  const onTableDataRef = useRef(onTableData);
-  onTableDataRef.current = onTableData;
   const rowDispositionsRef = useRef(rowDispositions);
   rowDispositionsRef.current = rowDispositions;
   const rowNoteMarksRef = useRef(rowNoteMarks);
   rowNoteMarksRef.current = rowNoteMarks;
   const pickedIndicesRef = useRef(pickedIndices);
   pickedIndicesRef.current = pickedIndices;
-  const api = useRef<GridApi | null>(null);
-  const filterWrap = useRef<HTMLDivElement | null>(null);
-  const filterValueInput = useRef<HTMLInputElement | null>(null);
-  const colsWrap = useRef<HTMLDivElement | null>(null);
-  const colSearchInput = useRef<HTMLInputElement | null>(null);
-  const jumpWrap = useRef<HTMLDivElement | null>(null);
-  const jumpInput = useRef<HTMLInputElement | null>(null);
-  const sampleRows = useRef<Record<string, unknown>[]>([]);
-  const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const selection = useRef<{ version: number } | null>(null);
-  const entities = useRef(new Set<string>());
-  const selectionQueue = useRef<Promise<unknown>>(Promise.resolve());
-  const selectionConfirmed = useRef(false);
-  const initial = useRef<any>(null);
-  const root = useRef<HTMLDivElement | null>(null);
-  const report = useRef(renderObservation); report.current = renderObservation;
-  const currentMeta = useRef(meta); currentMeta.current = meta;
-  const currentQuery = useRef<any>({ offset: 0, limit: pageRows, sort: null, filter: null });
-  const loadedPages = useRef(new Map<number, number>());
-  const schedule = useRef<() => void>(() => {});
-  const lastObservation = useRef('');
-  const [observationFailure, setObservationFailure] = useState('');
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (!resource) return;
-    let disposed = false;
-    const shared = selectable ? client.call('interaction.selection.read', { projectId, scope: selectionScope ?? { kind: 'shared', id: view.id } }) : Promise.resolve(null);
-    void Promise.all([client.call('data.page', { projectId, resource, offset: 0, limit: pageRows }), shared]).then(([page, picked]) => {
-      if (disposed) return;
-      if (picked) {
-        selectionConfirmed.current = true;
-        selection.current = { version: picked.version };
-        if (picked.selection?.resource?.id === resource.id && picked.selection.resource.version === resource.version) entities.current = new Set(picked.selection.entities);
-        setSelected(entities.current.size);
-      }
-      initial.current = page;
-      sampleRows.current = Array.isArray(page.rows) ? page.rows.slice(0, 30) : [];
-      loadedRowsMap.current.clear();
-      if (Array.isArray(page.rows)) page.rows.forEach((r: Record<string, unknown>, idx: number) => loadedRowsMap.current.set(idx, r));
-      onTableDataRef.current?.({ columns: (page.columns ?? []).map((c: Column) => c.name), entityKey: page.entityKey ?? null, total: page.total ?? 0, rows: Array.isArray(page.rows) ? page.rows : [], parseNote: page.parseNote ?? null });
-      setMeta(page); setFailure(''); setFailureInfo(null); onLoadError?.(null);
-    }, error => {
-      if (disposed) return;
-      const details = error?.error?.details ?? error?.details ?? {};
-      const message = error?.error?.message ?? error?.message ?? "Rows could not be read.";
-      const info: TableLoadErrorInfo = {
-        kind: typeof (error?.error?.kind ?? error?.kind) === 'string' ? (error?.error?.kind ?? error?.kind) : undefined,
-        code: typeof details.code === 'string' ? details.code : undefined,
-        line: typeof details.line === 'number' ? details.line : undefined,
-        row: typeof details.row === 'number' ? details.row : undefined,
-        expectedFields: typeof details.expectedFields === 'number' ? details.expectedFields : undefined,
-        actualFields: typeof details.actualFields === 'number' ? details.actualFields : undefined,
-        path: typeof details.path === 'string' ? details.path : undefined,
-        message,
-      };
-      setFailure(message);
-      setFailureInfo(info);
-      onLoadError?.(info);
-    });
-    return () => { disposed = true; };
-  }, [client, projectId, resource?.id, resource?.version, attempt, selectable, view.id, selectionScope?.id]);
-  // Another view of this version changed the shared selection: show it on the loaded rows
-  // and keep it for rows loaded later. Grid changes made here are not published again.
-  useEffect(() => {
-    if (!sharedSelection || !meta?.entityKey || sharedSelection.version === selection.current?.version) return;
-    const same = sharedSelection.resource?.id === resource?.id && sharedSelection.resource?.version === resource?.version;
-    entities.current = new Set(same ? sharedSelection.entities : []);
-    selection.current = { version: sharedSelection.version }; selectionConfirmed.current = true;
-    setSelected(entities.current.size);
-    api.current?.forEachNode(node => { if (node.data) node.setSelected(entities.current.has(String(node.data[meta.entityKey!]))); });
-  }, [sharedSelection?.version, meta?.entityKey, resource?.id, resource?.version]);
-  const filterRef = useRef(filter); filterRef.current = filter;
-
-  const datasource = useMemo<IDatasource>(() => ({
-    getRows(params) {
-      const sort = params.sortModel[0];
-      const first = !sort && !filterRef.current && params.startRow === 0 ? initial.current : null;
-      initial.current = null;
-      const request = first ? Promise.resolve(first) : client.call('data.page', { projectId, resource, offset: params.startRow, limit: pageRows, ...(sort ? { sort: { column: sort.colId, direction: sort.sort } } : {}), ...(filterRef.current ? { filter: filterRef.current } : {}) });
-      request.then(page => {
-          loadedPages.current.set(params.startRow, page.rows.length);
-          if (loadedPages.current.size > 8) loadedPages.current.delete(loadedPages.current.keys().next().value!);
-          if (Array.isArray(page.rows)) {
-            page.rows.forEach((r: Record<string, unknown>, i: number) => loadedRowsMap.current.set(params.startRow + i, r));
-            if (loadedRowsMap.current.size <= 500) {
-              const ordered = [...loadedRowsMap.current.entries()].sort((a, b) => a[0] - b[0]).map(([, r]) => r);
-              onTableDataRef.current?.({ columns: (currentMeta.current?.columns ?? page.columns ?? []).map((c: Column) => c.name), entityKey: currentMeta.current?.entityKey ?? page.entityKey ?? null, total: page.total ?? currentMeta.current?.total ?? 0, rows: ordered });
-            }
-          }
-          currentQuery.current = { offset: params.startRow, limit: pageRows, sort: sort ? { column: sort.colId, direction: sort.sort } : null, filter: filterRef.current };
-          setFailure(''); setFilterFailed(false); setMeta(previous => previous ? { ...previous, filtered: page.filtered, total: page.total } : page);
-          // The backend knows the exact filtered count. Reset an earlier short
-          // result when the filter is removed, rather than retaining its end.
-          params.successCallback(page.rows, page.filtered);
-          schedule.current();
-        }, error => {
-          setFailure(error?.error?.message ?? error?.message ?? "Rows could not be read.");
-          if (filterRef.current) {
-            setFilterFailed(true);
-            // The grid reads the template synchronously when its last row clears,
-            // before React commits the error. A failed read has no known row count.
-            api.current?.setGridOption('overlayNoRowsTemplate', filterErrorOverlay());
-            params.successCallback([], 0);
-          } else {
-            params.failCallback();
-          }
-        });
-    },
-  }), [client, projectId, resource?.id, resource?.version]);
-
-  useEffect(() => {
-    if (!renderObservation) return;
-    let stopped = false, timer: ReturnType<typeof setTimeout> | undefined, frame = 0, generation = 0;
-    const check = async () => {
-      if (stopped || !root.current) return;
-      const selectedGeneration = generation, ownerRoot = root.current;
-      const value = await observeTableDom(ownerRoot, resource, currentMeta.current, api.current, currentQuery.current, loadedPages.current);
-      if (stopped || selectedGeneration !== generation) return;
-      const identity = canonicalDom([value.evidence, value.coverage]);
-      if (lastObservation.current === identity) return;
-      try { await report.current?.(value); lastObservation.current = identity; setObservationFailure(''); }
-      catch { setObservationFailure(uiText("The view is kept. Its display receipt could not be confirmed.")); }
-    };
-    const enqueue = () => {
-      generation++; clearTimeout(timer); cancelAnimationFrame(frame);
-      // Background tabs suspend animation frames. Hidden evidence needs no data
-      // paint and must be sent from the actual visibility event immediately.
-      if (document.visibilityState !== 'visible') { void check(); return; }
-      timer = setTimeout(() => { frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { void check(); }); }); }, 40);
-    };
-    schedule.current = enqueue;
-    const size = new ResizeObserver(enqueue); if (root.current) size.observe(root.current);
-    document.addEventListener('visibilitychange', enqueue); window.addEventListener('resize', enqueue); enqueue();
-    return () => { stopped = true; clearTimeout(timer); cancelAnimationFrame(frame); size.disconnect(); document.removeEventListener('visibilitychange', enqueue); window.removeEventListener('resize', enqueue); };
-    // Callback may change with a snapshot without resetting owner input/state.
-  }, [!!renderObservation, resource?.id, resource?.version]);
-  useEffect(() => { lastObservation.current = ''; schedule.current(); }, [active, renderObservation, meta]);
   const { more, scrolledLeft, viewRange, measureScroll, updateRange } = useGridViewport(root, api, meta?.filtered ?? 0, density);
   const isWide = (meta?.columns.length ?? 0) > wideThreshold;
   const defaultPinned = useMemo(() => {
@@ -546,11 +215,6 @@ function BoundTable({
     document.addEventListener('pointerdown', onPointer);
     return () => { document.removeEventListener('pointerdown', onPointer); stopEscape(); };
   }, [!!draft, colsOpen, jumpOpen, !!openPlan, !!ctxMenu]);
-  useEffect(() => () => clearTimeout(flashTimer.current), []);
-  const chooseDensity = (next: Density) => {
-    setDensity(next);
-    writeDensity(next);
-  };
   const figureMatcher = useMemo(() => buildFigureMatcher(meta?.columns, meta?.entityKey, linkedFigure), [meta?.columns, meta?.entityKey, linkedFigure]);
   const [linkedMatchCount, setLinkedMatchCount] = useState(0);
   const figureMatcherRef = useRef(figureMatcher);
@@ -615,66 +279,10 @@ function BoundTable({
     if (!target || !event.data) return;
     target([event.data as Record<string, unknown>]);
   }, [onAddRowNote]);
-  const toggleColumnVisible = (name: string) => {
-    if (!meta) return;
-    setHiddenCols(prev => {
-      const next = new Set(prev);
-      if (next.has(name)) {
-        next.delete(name);
-        api.current?.setColumnsVisible([name], true);
-      } else {
-        if (meta.columns.length - next.size <= 1) return prev;
-        next.add(name);
-        api.current?.setColumnsVisible([name], false);
-      }
-      requestAnimationFrame(measureScroll);
-      return next;
-    });
-  };
-  const toggleColumnPin = (name: string) => {
-    setPinnedCols(prev => {
-      const next = new Set(prev ?? defaultPinned);
-      const pin = !next.has(name);
-      if (pin) next.add(name); else next.delete(name);
-      api.current?.setColumnsPinned([name], pin ? 'left' : null);
-      requestAnimationFrame(measureScroll);
-      return next;
-    });
-  };
-  const jumpToColumn = (name: string) => {
-    if (hiddenCols.has(name)) {
-      setHiddenCols(prev => { const next = new Set(prev); next.delete(name); return next; });
-      api.current?.setColumnsVisible([name], true);
-    }
-    setColsOpen(false);
-    requestAnimationFrame(() => {
-      api.current?.ensureColumnVisible(name, 'middle');
-      measureScroll();
-    });
-    setFlashCol(name);
-    clearTimeout(flashTimer.current);
-    flashTimer.current = setTimeout(() => setFlashCol(null), 1200);
-  };
-  const resetColumns = () => {
-    if (!meta) return;
-    const all = meta.columns.map(c => c.name);
-    setHiddenCols(new Set());
-    setPinnedCols(null);
-    userResized.current = false;
-    api.current?.setColumnsVisible(all, true);
-    api.current?.setColumnsPinned(all, null);
-    if (defaultPinned.size) api.current?.setColumnsPinned([...defaultPinned], 'left');
-    fitColumns();
-  };
-  const jumpToRow = (rowNum: number) => {
-    const total = meta?.filtered ?? 0;
-    if (!total || !api.current) return;
-    const idx = Math.max(0, Math.min(total - 1, Math.floor(rowNum) - 1));
-    api.current.ensureIndexVisible(idx, 'top');
-    setJumpOpen(false);
-    requestAnimationFrame(updateRange);
-  };
-
+  const { toggleColumnVisible, toggleColumnPin, jumpToColumn, resetColumns, jumpToRow } = columnActions({
+    ids: meta?.columns.map(c => c.name), total: meta?.filtered ?? 0,
+    defaultPinned, measureScroll, updateRange, userResized, fitColumns,
+  });
   const overlayByCol = useMemo(() => {
     const map = new Map<string, TableColumnOverlay>();
     for (const o of columnOverlays) map.set(o.column, o);
@@ -794,15 +402,6 @@ function BoundTable({
     return [...gutterCol, ...realCols];
   }, [meta?.columns, meta?.entityKey, hiddenCols, activePinned, flashCol, isWide, density, rawPrecision, overlayByCol, plansByCol, rowDispositions, rowNoteMarks.length, !!onAddRowNote, !!onAddColumnNote, onOpenColumnNote, onAddColumnNote, onOpenRowNote, togglePlanCard]);
 
-  const applyFilter = (next: Filter | null) => {
-    const saved = clientFilters.get(client) ?? new Map<string, Filter>();
-    saved.delete(queryKey);
-    if (next && String(next.value ?? '').length <= 1024) saved.set(queryKey, next);
-    if (saved.size > 32) saved.delete(saved.keys().next().value!);
-    clientFilters.set(client, saved);
-    setFailure(''); setFilterFailed(false);
-    loadedPages.current.clear(); setFilter(next); filterRef.current = next; api.current?.purgeInfiniteCache();
-  };
   const defaultOpFor = (column: Column): Filter['op'] => {
     if (column.type === 'string' && !isNumericColumn(column, sampleRows.current)) return 'contains';
     return 'eq';
@@ -1190,7 +789,7 @@ function BoundTable({
         onModelUpdated={e => { if (meta.entityKey) e.api.forEachNode(node => { if (node.data) { const on = entities.current.has(String(node.data[meta.entityKey!])); if (node.isSelected() !== on) node.setSelected(on); } }); refreshFigureMatch(false); updateRange(); schedule.current(); }}
         onViewportChanged={() => { updateRange(); schedule.current(); }}
         onBodyScroll={e => { schedule.current(); if (e.direction === 'horizontal') measureScroll(); else updateRange(); }}
-        onSortChanged={() => { loadedPages.current.clear(); schedule.current(); }}
+        onSortChanged={() => { clearPages(); schedule.current(); }}
         onColumnResized={e => { if (e.source === 'uiColumnResized') userResized.current = true; measureScroll(); schedule.current(); }}
         onRowClicked={onRowClicked}
         onRowSelected={onSelection}
