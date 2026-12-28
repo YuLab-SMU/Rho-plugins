@@ -1,3 +1,4 @@
+import { rowFilter } from './filter.js';
 import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Live figure-linked table view built on Rho's AG Grid TableView styling and controls.
 // Displays the full bound dataset of an interactive figure (or only its brushed/Agent-marked
@@ -9,7 +10,7 @@ import { cellSpan, TableGrid, useGridFrame, useGridSizing, useGridViewport } fro
 import type { ColDef, GridApi, IDatasource, RowSelectedEvent } from 'ag-grid-community';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { checkboxSelection, defaultColDef, estimateColWidth, opLabel, pageRows, readDensity, themes, typedValue, writeDensity, type Density, type TableColumn, type TableFilter } from './ui-shared.js';
+import { checkboxSelection, defaultColDef, estimateColWidth, filterOps, listenForTableEscape, isNumericColumn, opLabel, pageRows, readDensity, themes, typedValue, writeDensity, type Density, type TableColumn, type TableFilter } from './ui-shared.js';
 
 export interface FigureTableRow {
   __id: string;
@@ -39,16 +40,6 @@ const PinIcon = () => <svg width={12} height={12} viewBox="0 0 24 24" aria-hidde
 const DensityIcon = () => <svg width={13} height={13} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg>;
 const wideThreshold = 24;
 const autoPinThreshold = 10;
-
-function matchesFilter(row: FigureTableRow, filter: TableFilter): boolean {
-  const v = row[filter.column];
-  if (filter.op === 'isNull') return v === null || v === undefined || v === '';
-  if (v === null || v === undefined) return false;
-  if (filter.op === 'eq') return v === filter.value || String(v) === String(filter.value);
-  const a = typeof v === 'number' ? v : Number(v), b = typeof filter.value === 'number' ? filter.value : Number(filter.value);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
-  return filter.op === 'lt' ? a < b : a > b;
-}
 
 const clickSelection = { ...checkboxSelection, enableClickSelection: true } as const;
 
@@ -115,7 +106,7 @@ export function FigureTableView({
 
   const filteredRows = useMemo(() => {
     let list = effectiveScope === 'selected' ? rows.filter(r => r.__marks.some(m => selectedMarks.has(m))) : rows;
-    if (filter) list = list.filter(r => matchesFilter(r, filter));
+    if (filter) list = list.filter(rowFilter(filter, 'figure'));
     return list;
   }, [rows, effectiveScope, selectedMarks, filter]);
 
@@ -202,36 +193,11 @@ export function FigureTableView({
       if (colsOpen && colsWrap.current && !colsWrap.current.contains(target)) setColsOpen(false);
       if (jumpOpen && jumpWrap.current && !jumpWrap.current.contains(target)) setJumpOpen(false);
     };
-    let imeComposing = false, imeEndedFrame = false, clearFrame: number | null = null;
-    const cancelClear = () => {
-      if (clearFrame === null) return;
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(clearFrame);
-      else clearTimeout(clearFrame);
-      clearFrame = null;
-    };
-    const onCompStart = () => { cancelClear(); imeComposing = true; imeEndedFrame = false; };
-    const onCompEnd = () => {
-      imeComposing = false; imeEndedFrame = true; cancelClear();
-      const clear = () => { imeEndedFrame = false; clearFrame = null; };
-      clearFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(clear) : (setTimeout(clear, 0) as unknown as number);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      if (event.isComposing || event.keyCode === 229 || imeComposing || imeEndedFrame) return;
-      event.stopPropagation();
+    const stopEscape = listenForTableEscape(() => {
       setDraft(null); setColsOpen(false); setJumpOpen(false);
-    };
+    });
     document.addEventListener('pointerdown', onPointer);
-    document.addEventListener('compositionstart', onCompStart, true);
-    document.addEventListener('compositionend', onCompEnd, true);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      cancelClear();
-      document.removeEventListener('pointerdown', onPointer);
-      document.removeEventListener('compositionstart', onCompStart, true);
-      document.removeEventListener('compositionend', onCompEnd, true);
-      document.removeEventListener('keydown', onKey);
-    };
+    return () => { document.removeEventListener('pointerdown', onPointer); stopEscape(); };
   }, [!!draft, colsOpen, jumpOpen]);
   useEffect(() => () => clearTimeout(flashTimer.current), []);
 
@@ -329,16 +295,17 @@ export function FigureTableView({
   const submitDraft = () => {
     if (!draft) return;
     const col = columns.find(c => c.name === draft.column);
-    if (!col) return;
+    if (!col || !draftOps.includes(draft.op)) return;
     if (draft.op === 'isNull') { setFilter({ column: col.name, op: 'isNull' }); setDraft(null); return; }
-    const value = typedValue(col, draft.value);
+    const value = typedValue(col, draft.value, draft.op);
     if (value === undefined) return;
     setFilter({ column: col.name, op: draft.op, value });
     setDraft(null);
   };
 
   const draftColumn = draft ? columns.find(c => c.name === draft.column) ?? columns[0] : undefined;
-  const draftValid = !!draft && !!draftColumn && (draft.op === 'isNull' || typedValue(draftColumn, draft.value) !== undefined);
+  const draftOps = draftColumn ? filterOps(draftColumn.type, isNumericColumn(draftColumn, rows)) : [];
+  const draftValid = !!draft && !!draftColumn && draftOps.includes(draft.op) && (draft.op === 'isNull' || typedValue(draftColumn, draft.value, draft.op) !== undefined);
   const colsCount = columns.length;
   const visibleColsCount = colsCount - hiddenCols.size;
   const hasColCustomization = hiddenCols.size > 0 || pinnedCols !== null;
@@ -472,7 +439,7 @@ export function FigureTableView({
         <label className="rho-table-filter-field">
           <span>{uiText("Condition")}</span>
           <select aria-label={uiText("Condition")} value={draft.op} onChange={e => setDraft({ ...draft, op: e.target.value as TableFilter['op'] })}>
-            {(Object.keys(opLabel) as TableFilter['op'][]).filter(op => !(['lt', 'gt'].includes(op) && draftColumn.type === 'boolean')).map(op => <option key={op} value={op}>{opLabel[op]}</option>)}
+            {draftOps.map(op => <option key={op} value={op}>{opLabel[op]}</option>)}
           </select>
         </label>
         {draft.op !== 'isNull' && <label className="rho-table-filter-field">

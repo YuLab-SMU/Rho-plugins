@@ -8,7 +8,7 @@ import { CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowMode
 import { observeTableDom, canonicalDom, type TableRenderObservation } from './dom-observation.js';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { checkboxSelection, defaultColDef, estimateColWidth, isNumericColumn, opLabel, pageRows, readDensity, subscribeDensity, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
+import { checkboxSelection, defaultColDef, estimateColWidth, filterOps, listenForTableEscape, isNumericColumn, opLabel, pageRows, readDensity, subscribeDensity, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
 
 ModuleRegistry.registerModules([CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule]);
 
@@ -540,36 +540,11 @@ function BoundTable({
       if (openPlan && !target.closest('.rho-plan-pop, .rho-th-plan-chip')) setOpenPlan(null);
       if (ctxMenu && !target.closest('.rho-table-ctx-menu')) setCtxMenu(null);
     };
-    let imeComposing = false, imeEndedFrame = false, clearFrame: number | null = null;
-    const cancelClear = () => {
-      if (clearFrame === null) return;
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(clearFrame);
-      else clearTimeout(clearFrame);
-      clearFrame = null;
-    };
-    const onCompStart = () => { cancelClear(); imeComposing = true; imeEndedFrame = false; };
-    const onCompEnd = () => {
-      imeComposing = false; imeEndedFrame = true; cancelClear();
-      const clear = () => { imeEndedFrame = false; clearFrame = null; };
-      clearFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(clear) : (setTimeout(clear, 0) as unknown as number);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      if (event.isComposing || event.keyCode === 229 || imeComposing || imeEndedFrame) return;
-      event.stopPropagation();
+    const stopEscape = listenForTableEscape(() => {
       setDraft(null); setColsOpen(false); setJumpOpen(false); setOpenPlan(null); setCtxMenu(null);
-    };
+    });
     document.addEventListener('pointerdown', onPointer);
-    document.addEventListener('compositionstart', onCompStart, true);
-    document.addEventListener('compositionend', onCompEnd, true);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      cancelClear();
-      document.removeEventListener('pointerdown', onPointer);
-      document.removeEventListener('compositionstart', onCompStart, true);
-      document.removeEventListener('compositionend', onCompEnd, true);
-      document.removeEventListener('keydown', onKey);
-    };
+    return () => { document.removeEventListener('pointerdown', onPointer); stopEscape(); };
   }, [!!draft, colsOpen, jumpOpen, !!openPlan, !!ctxMenu]);
   useEffect(() => () => clearTimeout(flashTimer.current), []);
   const chooseDensity = (next: Density) => {
@@ -832,15 +807,7 @@ function BoundTable({
     if (column.type === 'string' && !isNumericColumn(column, sampleRows.current)) return 'contains';
     return 'eq';
   };
-  const allowedOpsFor = (column: Column): Filter['op'][] => {
-    const numericLike = isNumericColumn(column, sampleRows.current);
-    const ops = (Object.keys(opLabel) as Filter['op'][]).filter(op => {
-      if (op === 'contains') return column.type === 'string' && !numericLike;
-      if (op === 'lt' || op === 'gt') return numericLike;
-      return true;
-    });
-    return ops;
-  };
+  const allowedOpsFor = (column: Column) => filterOps(column.type, isNumericColumn(column, sampleRows.current));
   const submitDraft = () => {
     if (!draft || !meta || !draft.column.toLocaleLowerCase().includes(filterColQuery.trim().toLocaleLowerCase())) return;
     const column = meta.columns.find(c => c.name === draft.column)!;

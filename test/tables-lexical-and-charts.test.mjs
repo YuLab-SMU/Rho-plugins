@@ -237,3 +237,23 @@ test('document.undoOwn and undo clear dirty flag when content matches last disk 
   assert.equal(undone.content, 'Original line\n');
   assert.equal(undone.dirty, false);
 });
+
+test('figure and file filters preserve row identity and handle text, numeric strings and empty cells', async () => {
+  const { rowFilter } = await import('../plugins/tables/dist/filter.js');
+  const { filterOps, isNumericColumn } = await import('../plugins/tables/dist/ui-shared.js');
+  const rows = ['Alpha', 'Beta', 'Gamma', null].map((city, i) => ({ city, count: [12, '2', 3, ''][i], __marks: [i] }));
+  for (const source of ['figure', 'file']) {
+    const select = (column, op, value) => rows.filter(rowFilter({ column, op, value }, source));
+    assert.equal(select('city', 'contains', 'PH')[0], rows[0]);
+    assert.deepEqual(select('city', 'contains', 'ph'), [rows[0]]);
+    assert.deepEqual(select('count', 'gt', 2), [rows[0], rows[2]]);
+    assert.deepEqual(select('count', 'lt', 3), [rows[1]]);
+    assert.deepEqual(select('count', 'isNull'), [rows[3]]);
+    assert.deepEqual(select('count', 'eq', 2), source === 'figure' ? [rows[1]] : []);
+    assert.deepEqual(select('count', 'unknown', 1), []);
+  }
+  assert.deepEqual(filterOps('number', true), ['eq', 'lt', 'gt', 'isNull']);
+  assert.deepEqual(filterOps('boolean', false), ['eq', 'isNull']);
+  const id = { name: 'id', type: 'string' };
+  assert.deepEqual(filterOps('string', isNumericColumn(id, [{ id: '001' }])), ['contains', 'eq', 'isNull']);
+});

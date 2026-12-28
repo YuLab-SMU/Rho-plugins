@@ -9,7 +9,7 @@ import type { ColDef, GridApi, IDatasource, IHeaderParams } from 'ag-grid-commun
 import { cellSpan, TableGrid, useGridSizing, useGridViewport } from './ui-grid.js';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { defaultColDef, estimateColWidth, opLabel, pageRows, readDensity, subscribeDensity, themes, typedValue, writeDensity, type Density, type TableColumn, type TableFilter } from './ui-shared.js';
+import { defaultColDef, estimateColWidth, filterOps, listenForTableEscape, opLabel, pageRows, readDensity, subscribeDensity, themes, typedValue, writeDensity, type Density, type TableColumn, type TableFilter } from './ui-shared.js';
 
 export interface ObjectTableColumnMeta {
   name: string;
@@ -405,13 +405,12 @@ export function ObjectTableView({
       if (filterWrap.current?.contains(target) || colsWrap.current?.contains(target) || jumpWrap.current?.contains(target) || plotWrap.current?.contains(target)) return;
       setDraft(null); setColsOpen(false); setJumpOpen(false); setPlotOpen(false); setCtxMenu(null);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { setDraft(null); setColsOpen(false); setJumpOpen(false); setPlotOpen(false); setCtxMenu(null); }
-    };
+    const stopEscape = listenForTableEscape(() => {
+      setDraft(null); setColsOpen(false); setJumpOpen(false); setPlotOpen(false); setCtxMenu(null);
+    });
     document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('pointerdown', onPointerDown, true); document.removeEventListener('keydown', onKey); };
-  }, [draft, colsOpen, jumpOpen, plotOpen, ctxMenu]);
+    return () => { document.removeEventListener('pointerdown', onPointerDown, true); stopEscape(); };
+  }, [!!draft, colsOpen, jumpOpen, plotOpen, !!ctxMenu]);
 
   const datasource = useMemo<IDatasource>(() => ({
     rowCount: undefined,
@@ -543,11 +542,7 @@ export function ObjectTableView({
   };
 
   const defaultOpFor = (col: DisplayCol): TableFilter['op'] => col.numeric || col.tableType === 'boolean' ? 'eq' : 'contains';
-  const allowedOpsFor = (col: DisplayCol): TableFilter['op'][] => (Object.keys(opLabel) as TableFilter['op'][]).filter(op => {
-    if (op === 'contains') return !col.numeric && col.tableType !== 'boolean';
-    if (op === 'lt' || op === 'gt') return col.numeric;
-    return true;
-  });
+  const allowedOpsFor = (col: DisplayCol) => filterOps(col.tableType, col.numeric);
 
   const submitDraft = () => {
     if (!draft) return;

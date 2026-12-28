@@ -1,3 +1,4 @@
+import { rowFilter } from './filter.js';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
 import { skillPresentation, presentation, operationPresentation, viewPresentation } from './presentation.js';
@@ -486,27 +487,7 @@ export class Tables {
         rows = table.view.rows;
       } else {
         rows = table.rows;
-        if (filter) {
-          const name = filter.column;
-          const col = table.columns.find(c => c.name === name)!;
-          if (filter.op === 'isNull') {
-            rows = rows.filter(r => r[name] === null || r[name] === '');
-          } else if (filter.op === 'contains') {
-            const needle = String(filter.value ?? '').toLowerCase();
-            rows = rows.filter(r => typeof r[name] === 'string' && r[name].toLowerCase().includes(needle));
-          } else if (filter.op === 'eq') {
-            rows = rows.filter(r => r[name] === filter.value);
-          } else {
-            const target = typeof filter.value === 'number' ? filter.value : Number(filter.value);
-            rows = rows.filter(r => {
-              const raw = r[name];
-              if (raw === null || raw === undefined || raw === '') return false;
-              const num = col.type === 'number' ? raw : Number(String(raw).trim());
-              if (typeof num !== 'number' || !Number.isFinite(num)) return false;
-              return filter.op === 'lt' ? num < target : num > target;
-            });
-          }
-        }
+        if (filter) rows = rows.filter(rowFilter(filter, 'file'));
         if (sort) {
           const name = sort.column, dir = sort.direction === 'desc' ? -1 : 1, keyCol = table.entityKey;
           const col = table.columns.find(c => c.name === name);

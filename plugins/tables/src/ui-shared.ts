@@ -4,8 +4,8 @@ import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { themeQuartz } from 'ag-grid-community';
 import { formatCell } from './ui-card-model.js';
 
-export type TableColumn = { name: string; type: 'string' | 'number' | 'boolean' };
-export type TableFilter = { column: string; op: 'eq' | 'contains' | 'lt' | 'gt' | 'isNull'; value?: string | number | boolean | null };
+import type { TableColumn, TableFilter } from './filter.js';
+export type { TableColumn, TableFilter } from './filter.js';
 export type Density = 'compact' | 'comfortable';
 
 // AG Grid applies new object identities as option changes, even for equal values.
@@ -46,6 +46,46 @@ export function subscribeDensity(onChange: (next: Density) => void): () => void 
 }
 
 export const opLabel = { get contains() { return uiText("contains"); }, get eq() { return uiLocale() === 'zh-CN' ? uiText("equals") : 'is'; }, get lt() { return uiText("is below"); }, get gt() { return uiText("is above"); }, get isNull() { return uiText("is empty"); } } as const;
+
+export function filterOps(type: TableColumn['type'], numeric: boolean): TableFilter['op'][] {
+  return (Object.keys(opLabel) as TableFilter['op'][]).filter(op => {
+    if (op === 'contains') return type === 'string' && !numeric;
+    if (op === 'lt' || op === 'gt') return numeric;
+    return true;
+  });
+}
+
+// Listen only while a table popover is open. Escape may cancel an IME candidate.
+export function listenForTableEscape(close: () => void) {
+  let imeComposing = false, imeEndedFrame = false, clearFrame: number | null = null;
+  const cancelClear = () => {
+    if (clearFrame === null) return;
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(clearFrame);
+    else clearTimeout(clearFrame);
+    clearFrame = null;
+  };
+  const onCompStart = () => { cancelClear(); imeComposing = true; imeEndedFrame = false; };
+  const onCompEnd = () => {
+    imeComposing = false; imeEndedFrame = true; cancelClear();
+    const clear = () => { imeEndedFrame = false; clearFrame = null; };
+    clearFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(clear) : (setTimeout(clear, 0) as unknown as number);
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    if (event.isComposing || event.keyCode === 229 || imeComposing || imeEndedFrame) return;
+    event.stopPropagation();
+    close();
+  };
+  document.addEventListener('compositionstart', onCompStart, true);
+  document.addEventListener('compositionend', onCompEnd, true);
+  document.addEventListener('keydown', onKey);
+  return () => {
+    cancelClear();
+    document.removeEventListener('compositionstart', onCompStart, true);
+    document.removeEventListener('compositionend', onCompEnd, true);
+    document.removeEventListener('keydown', onKey);
+  };
+}
 
 const baseThemeParams = {
   fontFamily: 'var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)',
