@@ -57,7 +57,7 @@ const theme = EditorView.theme({
   '&': { height: '100%', fontSize: '13px', color: 'var(--color-ink, #202927)', backgroundColor: 'var(--color-surface, #fff)' },
   '.cm-scroller': { fontFamily: 'var(--font-mono, "JetBrains Mono", ui-monospace, monospace)', fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0', lineHeight: '20px' },
   '.cm-content': { padding: '8px 0', caretColor: 'var(--color-ink, #202927)' },
-  '.cm-lineWrapping': { overflowWrap: 'break-word', wordBreak: 'normal' },
+  '.cm-lineWrapping': { overflowWrap: 'anywhere', wordBreak: 'normal', minWidth: '0', flexShrink: 1 },
   '.cm-gutters': { backgroundColor: 'transparent', border: 'none', color: 'var(--color-meta, #68736f)' },
   '.cm-line': { padding: '0 12px', borderLeft: '2px solid transparent' },
   '.rho-doc-agent-line': { borderLeftColor: 'var(--color-accent, #1e6b52)', backgroundColor: 'color-mix(in srgb, var(--color-accent, #1e6b52) 7%, transparent)' },
@@ -65,9 +65,10 @@ const theme = EditorView.theme({
 });
 
 const styles = `
-.rho-doc{display:flex;flex-direction:column;height:100%;min-height:0}
-.rho-doc-editor{flex:1;min-height:0;overflow:hidden}
-.rho-doc-editor .cm-lineWrapping{overflow-wrap:break-word;word-break:normal}
+.rho-doc{display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;overflow:hidden}
+.rho-doc-editor{flex:1;min-height:0;min-width:0;overflow:hidden}
+.rho-doc-editor .cm-scroller{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-meta,#7a8580) 55%,transparent) transparent}
+.rho-doc-editor .cm-lineWrapping{overflow-wrap:anywhere;word-break:normal;min-width:0;flex-shrink:1}
 .rho-doc-message .cm-scroller{font-family:inherit;line-height:19px}
 .rho-doc-band{display:flex;gap:8px;align-items:center;padding:5px 12px;font-size:12px;border-bottom:1px solid var(--color-divider,#edf0ee);background:var(--color-well,#f3f5f5);color:var(--color-ink,#202927)}
 .rho-doc-band button,.rho-doc-changes button{font:inherit;font-size:12px;min-height:24px;border:1px solid var(--color-control-border,#cbd3ce);background:var(--color-surface,#fff);color:inherit;border-radius:6px;padding:2px 8px;cursor:pointer}
