@@ -12,9 +12,47 @@ import { type Place, checkCommand, type PlaceCheck, readCheck, listCommand, read
 import { FileConnection } from './file-connection.js';
 import { type ServerFolder, type ServerWrite, transferDocument } from './remote-document.js';
 
+type ResourcesPorts = Pick<KernelHostPorts,
+  | 'armSlurmSave' | 'changed' | 'closingFiles' | 'limits' | 'live'
+  | 'resourceReads' | 'touchPlaceHeartbeat' | 'transport'
+>;
+
+type SetPlacePorts = Pick<KernelHostPorts,
+  | 'afterSave' | 'checkpoints' | 'disconnectFiles' | 'endRunnerInput' | 'exclusive'
+  | 'finish' | 'hoploom' | 'limits' | 'live' | 'load'
+  | 'placeState' | 'receipts' | 'save' | 'savePlaces' | 'signal'
+  | 'stopSupervisor' | 'upsertReceipt'
+>;
+
+type CheckPorts = Pick<KernelHostPorts,
+  | 'limits' | 'placeOf' | 'placeState' | 'savePlaces' | 'transport'
+>;
+
+type BrowsePorts = Pick<KernelHostPorts,
+  | 'closingFiles' | 'fileLinks' | 'hoploom' | 'limits' | 'root'
+>;
+
+type ConnectFilesPorts = Pick<KernelHostPorts,
+  | 'browse' | 'closingFiles' | 'disconnectFiles' | 'fileLinks' | 'limits'
+  | 'placeState'
+>;
+
+type ListPorts = Pick<KernelHostPorts,
+  | 'browse' | 'limits' | 'placeOf' | 'touchPlaceHeartbeat' | 'transport'
+>;
+
+type ServerDocumentPorts = Pick<KernelHostPorts,
+  | 'browse' | 'exclusive' | 'limits' | 'placeOf' | 'transport'
+>;
+
+type CopyPorts = Pick<KernelHostPorts,
+  | 'exclusive' | 'limits' | 'placeOf' | 'placeState' | 'root'
+  | 'savePlaces' | 'transport'
+>;
+
 // The places a session can run in, where each language's next session starts (this machine
 // unless chosen), and the files copied from them.
-export function placeState(this: KernelHostPorts) {
+export function placeState(this: Pick<KernelHostPorts, 'folder' | 'options' | 'placesRead'>) {
   return this.placesRead ??= this.folder().then(async folder => {
     const state = await (this.options.metadata ?? fileMetadata).readJson<Partial<Places>>(path.join(folder, 'places.json'), {});
     // Places named before Hoploom was known are reached with ssh.
@@ -29,11 +67,11 @@ export function placeState(this: KernelHostPorts) {
     };
   });
 }
-export function savePlaces(this: KernelHostPorts, state: Places) {
+export function savePlaces(this: Pick<KernelHostPorts, 'folder' | 'options' | 'placesWriting'>, state: Places) {
   this.placesWriting = this.placesWriting.catch(() => {}).then(async () => (this.options.metadata ?? fileMetadata).atomicJson(path.join(await this.folder(), 'places.json'), state));
   return this.placesWriting.then(() => this.options.onChange?.());
 }
-export function touchPlaceHeartbeat(this: KernelHostPorts, placeId: string, at = now(), immediate = false) {
+export function touchPlaceHeartbeat(this: Pick<KernelHostPorts, 'placeState' | 'savePlaces'>, placeId: string, at = now(), immediate = false) {
   void this.placeState().then(state => {
     const current = state.places.find(p => p.placeId === placeId);
     if (!current) return;
@@ -42,12 +80,12 @@ export function touchPlaceHeartbeat(this: KernelHostPorts, placeId: string, at =
     return this.savePlaces(state);
   }).catch(() => {});
 }
-export async function placeOf(this: KernelHostPorts, placeId: string) {
+export async function placeOf(this: Pick<KernelHostPorts, 'placeState'>, placeId: string) {
   const place = (await this.placeState()).places.find(p => p.placeId === placeId);
   requireThat(place, 'not_found', `No place is named ${placeId}. Read kernel.places for the places there are.`);
   return structuredClone(place);
 }
-export async function resources(this: KernelHostPorts, sessionId: string) {
+export async function resources(this: ResourcesPorts, sessionId: string) {
   const live = [...this.live.values()].find(l => l.record.sessionId === sessionId);
   requireThat(live?.place && live.record.state !== 'ended' && !live.stopping, 'condition', 'This session has no live remote process.');
   const { pid, host } = live.record;
@@ -78,14 +116,14 @@ export async function resources(this: KernelHostPorts, sessionId: string) {
   return request;
 }
 
-export async function places(this: KernelHostPorts) { return structuredClone(await this.placeState()); }
+export async function places(this: Pick<KernelHostPorts, 'placeState'>) { return structuredClone(await this.placeState()); }
 
 // Naming a place, removing one, and choosing where each language's next session starts. A
 // place a live session runs in is not removed; changing where it is leaves that session there.
 // A server Hoploom manages is reached through it unless ssh is named: Hoploom holds its
 // login and settings, which ssh alone does not have. A place on such a server stays with
 // Hoploom when it is changed on the same server, even while Hoploom cannot be asked.
-export async function setPlace(this: KernelHostPorts, input: { place?: { placeId: string; label?: string; via?: Place['via']; destination: string; folder: string; setup?: string; slurm?: Place['slurm'] | null }; remove?: string; force?: boolean; use?: Partial<Record<Language, string>> }, by: string) {
+export async function setPlace(this: SetPlacePorts, input: { place?: { placeId: string; label?: string; via?: Place['via']; destination: string; folder: string; setup?: string; slurm?: Place['slurm'] | null }; remove?: string; force?: boolean; use?: Partial<Record<Language, string>> }, by: string) {
   await this.load();
   const was = input.place && input.place.via !== 'ssh' ? (await this.placeState()).places.find(x => x.placeId === input.place!.placeId) : undefined;
   const kept = was && was.via !== 'ssh' && was.destination.toLowerCase() === input.place!.destination.toLowerCase() ? was.destination : null;
@@ -199,7 +237,7 @@ export async function setPlace(this: KernelHostPorts, input: { place?: { placeId
 
 // Connecting to a place and looking: the system, the folder, R and Python. What it observed is
 // kept with the place while the place stays as it was checked.
-export async function check(this: KernelHostPorts, placeId: string, by: string) {
+export async function check(this: CheckPorts, placeId: string, by: string) {
   const place = await this.placeOf(placeId), started = Date.now();
   const run = await this.transport(place).run(place, checkCommand(place), { timeoutMs: this.limits.remoteCheckTimeoutMs, maxBytes: 65536 });
   const check: PlaceCheck = { at: now(), by, ms: Date.now() - started, ...readCheck(run) };
@@ -212,12 +250,12 @@ export async function check(this: KernelHostPorts, placeId: string, by: string) 
   return { placeId, check };
 }
 
-export function disconnectFiles(this: KernelHostPorts, id: string) {
+export function disconnectFiles(this: Pick<KernelHostPorts, 'fileLinks'>, id: string) {
   const lease = this.fileLinks.get(id);
   this.fileLinks.delete(id);
   lease?.link?.close();
 }
-export function browse(this: KernelHostPorts, place: Place) {
+export function browse(this: BrowsePorts, place: Place) {
   const lease = this.fileLinks.get(place.placeId);
   if (!lease || this.closingFiles) return;
   requireThat(lease.at === place.at, 'scope', 'This server location changed. Reopen Files.');
@@ -231,7 +269,7 @@ export function browse(this: KernelHostPorts, place: Place) {
   }
   return lease.link;
 }
-export async function connectFiles(this: KernelHostPorts, placeId: string, at: string, connected: boolean) {
+export async function connectFiles(this: ConnectFilesPorts, placeId: string, at: string, connected: boolean) {
   const place = (await this.placeState()).places.find(p => p.placeId === placeId);
   requireThat(place && place.at === at && place.via !== 'ssh', 'scope', 'Select the current Hoploom server in Files.');
   requireThat(!this.closingFiles, 'unavailable', 'The project is closing.');
@@ -253,7 +291,7 @@ export async function connectFiles(this: KernelHostPorts, placeId: string, at: s
 }
 
 // A folder within a place's folder, as the server lists it now.
-export async function list(this: KernelHostPorts, placeId: string, sub = '') {
+export async function list(this: ListPorts, placeId: string, sub = '') {
   requireThat(within(sub, true), 'scope', 'Name a folder within the place\'s folder, without parent steps.');
   const place = await this.placeOf(placeId);
   const link = this.browse(place);
@@ -272,7 +310,7 @@ export async function list(this: KernelHostPorts, placeId: string, sub = '') {
 
 // A direct document is scoped to the exact location selected in Files. It never
 // creates a project file or starts a kernel. Changing a place cannot redirect a save.
-export async function serverDocument(this: KernelHostPorts, server: ServerFolder, file: string, maxBytes: number, write?: ServerWrite) {
+export async function serverDocument(this: ServerDocumentPorts, server: ServerFolder, file: string, maxBytes: number, write?: ServerWrite) {
   requireThat(within(file, false) && !file.split('/').some(s => ['', '.', '.git', '.rho'].includes(s)), 'scope', 'Select a file inside the server folder.');
   requireThat(Number.isSafeInteger(maxBytes) && maxBytes > 0, 'invalid', 'A positive document byte limit is required.');
   if (write) {
@@ -292,7 +330,7 @@ export async function serverDocument(this: KernelHostPorts, server: ServerFolder
 
 // A copy of one file of a place in the project, at remote/<place>/<path>, with the size, time
 // and digest it had. A copy changed here since it was made is not replaced.
-export async function copy(this: KernelHostPorts, placeId: string, file: string, by: string, beforeWrite?: (path: string) => Promise<void>) {
+export async function copy(this: CopyPorts, placeId: string, file: string, by: string, beforeWrite?: (path: string) => Promise<void>) {
   requireThat(within(file, false), 'scope', 'Name a file within the place\'s folder, without parent steps.');
   const place = await this.placeOf(placeId), to = `remote/${placeId}/${file}`, max = this.limits.remoteCopyBytes;
   const state = await this.placeState(), last = [...state.copies].reverse().find(c => c.to === to);
@@ -327,5 +365,5 @@ export async function copy(this: KernelHostPorts, placeId: string, file: string,
 }
 
 // The servers the person manages with Hoploom and the skills bound to each; one skill's text.
-export function servers(this: KernelHostPorts) { return this.hoploom.servers(); }
-export function serverSkill(this: KernelHostPorts, server: string, name: string) { return this.hoploom.skill(server, name); }
+export function servers(this: Pick<KernelHostPorts, 'hoploom'>) { return this.hoploom.servers(); }
+export function serverSkill(this: Pick<KernelHostPorts, 'hoploom'>, server: string, name: string) { return this.hoploom.skill(server, name); }

@@ -13,10 +13,20 @@ import { spawn } from 'node:child_process';
 import { remoteShimStartCommand, sessionCommand } from './places.js';
 import { ownGroup } from './process-group.js';
 
+type EnsurePorts = Pick<KernelHostPorts,
+  | 'append' | 'cells' | 'changed' | 'checkpointOf' | 'checkpoints'
+  | 'connectSupervisor' | 'end' | 'hold' | 'leases' | 'limits'
+  | 'live' | 'marked' | 'notifyProcess' | 'options' | 'placeOf'
+  | 'placeState' | 'printed' | 'program' | 'programs' | 'reattachRemoteLive'
+  | 'receipts' | 'remoteLeases' | 'remoteRunner' | 'resume' | 'root'
+  | 'sessions' | 'signal' | 'soon' | 'stopSupervisor' | 'stopping'
+  | 'take' | 'transport' | 'unresolved' | 'wireRemoteShimChild' | 'wireSupervisorStreams'
+>;
+
 // The notebook's live session of the language, started for this caller when there is none: where
 // the cell names, else where the project runs that language (this machine unless chosen). A cell
 // that names another place than where the live session runs is refused; its values stay there.
-export async function ensure(this: KernelHostPorts, language: Language, by: string, placeId?: string, interpreter?: string, notebook?: string, restore?: boolean) {
+export async function ensure(this: EnsurePorts, language: Language, by: string, placeId?: string, interpreter?: string, notebook?: string, restore?: boolean) {
   const running = this.live.get(slot(language, notebook)), name = language === 'r' ? 'R' : 'Python', which = sessionName(language, notebook);
   const where = (live: Live) => live.place ? `on ${live.place.label}` : 'on this machine';
   requireThat(!interpreter || !placeId || placeId === 'local', 'invalid', 'An interpreter names a program in the project on this machine; a session on a server runs that server\'s.');

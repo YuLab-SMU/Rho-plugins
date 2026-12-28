@@ -11,7 +11,32 @@ import { slurmTiming } from './slurm-time.js';
 import { lineageLimits } from './kernel-limits.js';
 import { sessionSummarySnapshot } from './kernel-history.js';
 
-export function take(this: KernelHostPorts, live: Live, msg: unknown) {
+type TakePorts = Pick<KernelHostPorts,
+  | 'answer' | 'blockReplay' | 'resume' | 'touchPlaceHeartbeat'
+>;
+
+type PumpPorts = Pick<KernelHostPorts,
+  | 'cancelDispatch' | 'limits' | 'options' | 'plots' | 'save'
+  | 'upsertReceipt' | 'writeRunner'
+>;
+
+type CancelDispatchPorts = Pick<KernelHostPorts,
+  | 'changed' | 'clearCurrent' | 'finish' | 'pump' | 'upsertReceipt'
+>;
+
+type AnswerPorts = Pick<KernelHostPorts,
+  | 'append' | 'armSlurmSave' | 'changed' | 'clearCurrent' | 'commitAnswer'
+  | 'deliverInterrupt' | 'endRunnerInput' | 'finish' | 'limits' | 'named'
+  | 'options' | 'plots' | 'pump' | 'restoreInto' | 'root'
+  | 'signal' | 'soon' | 'stopSupervisor' | 'upsertReceipt'
+>;
+
+type EndPorts = Pick<KernelHostPorts,
+  | 'changed' | 'checkpointOf' | 'finish' | 'limits' | 'live'
+  | 'notifyProcess' | 'receipts' | 'upsertReceipt'
+>;
+
+export function take(this: TakePorts, live: Live, msg: unknown) {
   const seenAt = now();
   live.record.lastHeartbeatAt = seenAt;
   if (live.place) this.touchPlaceHeartbeat(live.place.placeId, seenAt);
@@ -32,12 +57,12 @@ export function take(this: KernelHostPorts, live: Live, msg: unknown) {
   live.answered = Math.max(live.answered, seq);
   if (live.awaiting && live.answered >= live.awaiting.seq) live.order = live.order.then(() => this.resume(live));
 }
-export function hold(this: KernelHostPorts, live: Live, seq: number, msg: unknown) {
+export function hold(this: Pick<KernelHostPorts, 'marked'>, live: Live, seq: number, msg: unknown) {
   live.held.push({ seq, msg });
   // A mark that never comes (the code redirected its output) lets the answers through after a second.
   live.release ??= setTimeout(() => { live.release = undefined; this.marked(live, Math.max(...live.held.map(h => h.seq))); }, 1000);
 }
-export function marked(this: KernelHostPorts, live: Live, mark: number) {
+export function marked(this: Pick<KernelHostPorts, 'take'>, live: Live, mark: number) {
   live.mark = Math.max(live.mark, mark);
   const ready = live.held.filter(h => h.seq <= live.mark).sort((a, b) => a.seq - b.seq);
   live.held = live.held.filter(h => h.seq > live.mark);
@@ -46,7 +71,7 @@ export function marked(this: KernelHostPorts, live: Live, mark: number) {
 }
 // Standard output in order: text before a mark belongs before the answer that mark names, and
 // text after it after that answer, which may come later on its own stream (a relay, ssh).
-export function printed(this: KernelHostPorts, live: Live, chunk: string, place: (text: string) => void) {
+export function printed(this: Pick<KernelHostPorts, 'marked' | 'resume'>, live: Live, chunk: string, place: (text: string) => void) {
   live.printed += chunk;
   if (live.awaiting) return;
   // Printed text joins the answers' queue, so it lands after an answer taken before it.
@@ -75,7 +100,7 @@ export function printed(this: KernelHostPorts, live: Live, chunk: string, place:
     if (live.answered < mark) { live.awaiting = { seq: mark, place, timer: setTimeout(() => this.resume(live), 1000) }; return; }
   }
 }
-export function resume(this: KernelHostPorts, live: Live) {
+export function resume(this: Pick<KernelHostPorts, 'printed'>, live: Live) {
   if (!live.awaiting) return;
   const { place, timer } = live.awaiting;
   clearTimeout(timer); live.awaiting = undefined;
@@ -86,7 +111,7 @@ export function resume(this: KernelHostPorts, live: Live) {
 // nothing is sent there: the id may since name another process. Windows reuses a process id
 // soon, so a session here that has ended is not signalled there either. There a Python session
 // is interrupted with Ctrl+C, which wakes it from a wait as SIGINT does; R takes Ctrl+Break.
-export function signal(this: KernelHostPorts, live: Live, name: GroupSignal) {
+export function signal(this: Pick<KernelHostPorts, 'limits' | 'options' | 'transport'>, live: Live, name: GroupSignal) {
   // The Windows supervisor handles stop for the whole tree. A concurrent Ctrl+Break
   // could end the runner before taskkill enumerates it. Python interrupts still use Ctrl+C.
   if (process.platform === 'win32' && name === 'SIGTERM' && live.supervised && !live.supervised.socket.destroyed) return;
@@ -112,7 +137,7 @@ export function signal(this: KernelHostPorts, live: Live, name: GroupSignal) {
 
 // Bundle only explicitly selected portable describers with the content-addressed runner.
 // Keep local extension paths and the rest of the desktop environment off the wire.
-export async function remoteRunner(this: KernelHostPorts, language: Language) {
+export async function remoteRunner(this: Pick<KernelHostPorts, 'options'>, language: Language) {
   const source = await fs.readFile(runners[language], 'utf8');
   const bundled = await Promise.all((this.options.remoteExtensions?.[language] ?? []).map(async file =>
     (await fs.readFile(file)).toString('base64')));
@@ -124,7 +149,7 @@ export async function remoteRunner(this: KernelHostPorts, language: Language) {
   return Buffer.from(code);
 }
 
-export async function pump(this: KernelHostPorts, live: Live) {
+export async function pump(this: PumpPorts, live: Live) {
   if (live.current || live.looking || live.blocked || live.unconfirmed || live.replayTo || live.signalling || live.record.state !== 'idle' || !live.queue.length ||
       live.detaching || live.stopping || live.processExited || live.remoteShim?.detached) return;
   const cell = live.queue.shift()!;
@@ -158,7 +183,7 @@ export async function pump(this: KernelHostPorts, live: Live) {
   this.options.onChange?.();
 }
 
-export function cancelDispatch(this: KernelHostPorts, live: Live, cell: CellRecord, problem: string) {
+export function cancelDispatch(this: CancelDispatchPorts, live: Live, cell: CellRecord, problem: string) {
   if (live.current !== cell || ended(cell.state)) return;
   Object.assign(cell, { state: 'not-run', endedAt: now(), problem });
   this.clearCurrent(live); live.record.state = 'idle';
@@ -168,7 +193,7 @@ export function cancelDispatch(this: KernelHostPorts, live: Live, cell: CellReco
   void this.pump(live);
 }
 
-export function append(this: KernelHostPorts, cell: CellRecord, kind: 'stdout' | 'stderr' | 'warning' | 'error', text: string) {
+export function append(this: Pick<KernelHostPorts, 'limits'>, cell: CellRecord, kind: 'stdout' | 'stderr' | 'warning' | 'error', text: string) {
   const bytes = Buffer.byteLength(text);
   cell.bytes += bytes;
   const room = this.limits.maxOutputBytes - cell.kept;
@@ -180,7 +205,7 @@ export function append(this: KernelHostPorts, cell: CellRecord, kind: 'stdout' |
   if (last && last.kind === kind) last.text += kept; else cell.outputs.push({ kind, text: kept });
 }
 
-export async function answer(this: KernelHostPorts, live: Live, msg: any, frame?: Frame) {
+export async function answer(this: AnswerPorts, live: Live, msg: any, frame?: Frame) {
   const record = live.record, cell = live.current;
   if (record.place?.slurm && msg.kind === 'allocation' && !record.jobId && record.state === 'starting' &&
       typeof msg.jobId === 'string' && /^\d{1,12}$/.test(msg.jobId) && typeof msg.host === 'string' &&
@@ -386,9 +411,9 @@ export async function answer(this: KernelHostPorts, live: Live, msg: any, frame?
     await this.pump(live);
   }
 }
-export function finish(this: KernelHostPorts, cell: CellRecord) { for (const resolve of this.waiters.get(cell.cellId) ?? []) resolve(); this.waiters.delete(cell.cellId); }
+export function finish(this: Pick<KernelHostPorts, 'waiters'>, cell: CellRecord) { for (const resolve of this.waiters.get(cell.cellId) ?? []) resolve(); this.waiters.delete(cell.cellId); }
 
-export function end(this: KernelHostPorts, live: Live, code: number | null) {
+export function end(this: EndPorts, live: Live, code: number | null) {
   clearTimeout(live.timer);
   clearTimeout(live.slurmTimer);
   live.resolveReady();

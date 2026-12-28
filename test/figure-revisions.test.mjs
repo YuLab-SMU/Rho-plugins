@@ -97,6 +97,37 @@ plt.close(fig)`);
   assert.equal((await figures.read({ revision: rev2, selection: secondSel.selection.selectionId })).rows[0].key.value, 'T0004');
 });
 
+test('cold reads keep path ambiguity and check the figure budget when bytes are requested', { skip: pySkip, timeout: 120000 }, async t => {
+  const { root, host } = await setup(t);
+  const { cell } = await host.run({ language: 'python', changeId: 'save-copies', by: 'browser:local', waitMs: 60000, code: `import matplotlib.pyplot as plt
+fig, ax = plt.subplots()
+ax.scatter([1, 2], [3, 4])
+fig.savefig('left.png')
+fig.savefig('right.png')
+plt.close(fig)` });
+  const { sha256 } = cell.saved.find(saved => saved.path === 'left.png');
+  const limits = {};
+  const events = [];
+  const cold = new KernelHost(root, { limits, onProcessChange: event => events.push(event) });
+  try {
+    const matches = await cold.savedFigureMatches({ sha256, cellId: cell.cellId });
+    assert.deepEqual(matches.map(m => m.output.path).sort(), ['left.png', 'right.png']);
+    const { byPath } = await cold.savedFigure(sha256);
+    await assert.rejects(byPath('other.png'), /original saved figure path/);
+    const record = await byPath(matches[0].output.path);
+    assert.deepEqual(await matches[0].readBytes(), record.bytes);
+    limits.maxFigureBytes = record.bytes.length - 1;
+    for (const read of [matches[0].readBytes, () => byPath(matches[0].output.path)]) {
+      await assert.rejects(read(), e => e.kind === 'not_found' && e.details?.saved === true);
+    }
+    limits.maxFigureBytes++;
+    assert.deepEqual(await matches[0].readBytes(), record.bytes);
+  } finally {
+    await cold.close();
+  }
+  assert.deepEqual(events, []);
+});
+
 test('replacing an external figure map sidecar invalidates its old revision rather than silently rebinding', { skip: pySkip }, async t => {
   const { root, figures } = await setup(t);
   const draw = rowsJson => `import runpy, sys, json

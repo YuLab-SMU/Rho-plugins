@@ -11,7 +11,39 @@ import { type Attachment, recoverDispatch } from './recovery.js';
 import type { ChildProcess } from 'node:child_process';
 import { unverifiedRemote } from './kernel-history.js';
 
-export function feedAnswers(this: KernelHostPorts, live: Live, chunk: string) {
+type WireSupervisorStreamsPorts = Pick<KernelHostPorts,
+  | 'append' | 'beginFrame' | 'end' | 'feedAnswers' | 'marked'
+  | 'printed' | 'rememberFrame' | 'resume' | 'soon' | 'supervisorSeqs'
+>;
+
+type AcceptAttachmentPorts = Pick<KernelHostPorts,
+  | 'blockReplay' | 'cells' | 'clearCurrent' | 'finish' | 'receipts'
+  | 'retiredCompletion' | 'save' | 'upsertReceipt'
+>;
+
+type ReattachSupervisedPorts = Pick<KernelHostPorts,
+  | 'acceptAttachment' | 'connectSupervisor' | 'limits' | 'live' | 'notifyProcess'
+  | 'recoveredSession' | 'unresolved' | 'wireSupervisorStreams'
+>;
+
+type WireRemoteShimChildPorts = Pick<KernelHostPorts,
+  | 'append' | 'beginFrame' | 'blockReplay' | 'changed' | 'end'
+  | 'feedAnswers' | 'hold' | 'marked' | 'printed' | 'rememberFrame'
+  | 'resume' | 'soon' | 'supervisorSeqs' | 'take' | 'transport'
+>;
+
+type ReattachRemoteLivePorts = Pick<KernelHostPorts,
+  | 'acceptAttachment' | 'armSlurmSave' | 'connectRemoteAttach' | 'durableSeqs' | 'end'
+  | 'limits' | 'live' | 'marked' | 'options' | 'pump'
+  | 'resume' | 'save' | 'supervisorSeqs' | 'wireRemoteShimChild'
+>;
+
+type ReattachRemoteFromLeasePorts = Pick<KernelHostPorts,
+  | 'acceptAttachment' | 'armSlurmSave' | 'connectRemoteAttach' | 'live' | 'recoveredSession'
+  | 'unresolved' | 'wireRemoteShimChild'
+>;
+
+export function feedAnswers(this: Pick<KernelHostPorts, 'blockReplay' | 'hold' | 'take'>, live: Live, chunk: string) {
   live.answers += chunk;
   for (let at = live.answers.indexOf('\n'); at >= 0; at = live.answers.indexOf('\n')) {
     const line = live.answers.slice(0, at); live.answers = live.answers.slice(at + 1);
@@ -26,7 +58,7 @@ export function feedAnswers(this: KernelHostPorts, live: Live, chunk: string) {
   }
 }
 
-export function wireSupervisorStreams(this: KernelHostPorts, live: Live, socket: net.Socket, programName: string) {
+export function wireSupervisorStreams(this: WireSupervisorStreamsPorts, live: Live, socket: net.Socket, programName: string) {
   const windows = process.platform === 'win32';
   const out = windows ? newlines() : (text: string) => text, err = windows ? newlines() : (text: string) => text;
   const raw = (kind: 'stdout' | 'stderr') => (text: string) => {
@@ -70,7 +102,7 @@ export function wireSupervisorStreams(this: KernelHostPorts, live: Live, socket:
   socket.on('error', () => {});
 }
 
-export function connectSupervisor(this: KernelHostPorts, lease: LeaseFile, fromSeq: number, timeoutMs = 2000): Promise<LocalAttachment | null> {
+export function connectSupervisor(this: unknown, lease: LeaseFile, fromSeq: number, timeoutMs = 2000): Promise<LocalAttachment | null> {
   return new Promise(resolve => {
     let settled = false, buf = '';
     const socket = net.createConnection(lease.socketPath);
@@ -102,7 +134,7 @@ export function connectSupervisor(this: KernelHostPorts, lease: LeaseFile, fromS
   });
 }
 
-export function recoveredSession(this: KernelHostPorts, record: SessionRecord, cells: CellRecord[], root: string, place: Place | null) {
+export function recoveredSession(this: Pick<KernelHostPorts, 'dispatchPhases' | 'upsertReceipt'>, record: SessionRecord, cells: CellRecord[], root: string, place: Place | null) {
   let settle = () => {}, resolveReady = () => {};
   const endedPromise = new Promise<void>(r => { settle = r; });
   const readySettled = new Promise<void>(r => { resolveReady = r; });
@@ -130,7 +162,7 @@ export function recoveredSession(this: KernelHostPorts, record: SessionRecord, c
   return live;
 }
 
-export function blockReplay(this: KernelHostPorts, live: Live, problem: string) {
+export function blockReplay(this: Pick<KernelHostPorts, 'finish' | 'upsertReceipt'>, live: Live, problem: string) {
   live.blocked = problem;
   live.record.problem = problem;
   if (live.current) { live.current.problem = problem; this.upsertReceipt(live.current); }
@@ -141,7 +173,7 @@ export function blockReplay(this: KernelHostPorts, live: Live, problem: string) 
   }
 }
 
-export function clearCurrent(this: KernelHostPorts, live: Live) {
+export function clearCurrent(this: unknown, live: Live) {
   live.current = null;
   live.pendingDispatch = undefined;
   live.awaitingStart = undefined;
@@ -151,14 +183,14 @@ export function clearCurrent(this: KernelHostPorts, live: Live) {
   live.unconfirmed = false;
 }
 
-export function retiredCompletion(this: KernelHostPorts, sessionId: string, cellId: string) {
+export function retiredCompletion(this: Pick<KernelHostPorts, 'retiredRuns'>, sessionId: string, cellId: string) {
   for (const run of this.retiredRuns.values()) {
     if (run.sessionId === sessionId && run.cellId === cellId && ended(run.state)) return true;
   }
   return false;
 }
 
-export async function acceptAttachment(this: KernelHostPorts, live: Live, hello: Attachment, fromSeq: number) {
+export async function acceptAttachment(this: AcceptAttachmentPorts, live: Live, hello: Attachment, fromSeq: number) {
   const { record, current } = live;
   const decision = recoverDispatch(record, current?.cellId, hello, fromSeq, id =>
     this.receipts.some(r => r.sessionId === record.sessionId && r.cellId === id && ended(r.state)) ||
@@ -184,7 +216,7 @@ export async function acceptAttachment(this: KernelHostPorts, live: Live, hello:
   return true;
 }
 
-export async function reattachSupervised(this: KernelHostPorts, record: SessionRecord, cells: CellRecord[], root: string, lease: LeaseFile, leaseFile: string, fromSeq: number): Promise<{ ok: boolean; changed: boolean }> {
+export async function reattachSupervised(this: ReattachSupervisedPorts, record: SessionRecord, cells: CellRecord[], root: string, lease: LeaseFile, leaseFile: string, fromSeq: number): Promise<{ ok: boolean; changed: boolean }> {
   const connected = await this.connectSupervisor(lease, fromSeq, 1500);
   if (!connected) return { ok: false, changed: false };
   const live = this.recoveredSession(record, cells, root, null);
@@ -214,7 +246,7 @@ export async function reattachSupervised(this: KernelHostPorts, record: SessionR
   return { ok: true, changed: true };
 }
 
-export function wireRemoteShimChild(this: KernelHostPorts, live: Live, child: ChildProcess, programName: string, preloadedLines: string[] = [], alreadyAttached = false) {
+export function wireRemoteShimChild(this: WireRemoteShimChildPorts, live: Live, child: ChildProcess, programName: string, preloadedLines: string[] = [], alreadyAttached = false) {
   const raw = (kind: 'stdout' | 'stderr') => (text: string) => {
     if (!text) return;
     if (live.current) { this.append(live.current, kind, text); this.soon(); }
@@ -352,7 +384,7 @@ export function wireRemoteShimChild(this: KernelHostPorts, live: Live, child: Ch
   });
 }
 
-export async function connectRemoteAttach(this: KernelHostPorts, place: Place, shimPath: string, sessionId: string, fromSeq: number, root: string, timeoutMs = 15000): Promise<RemoteAttachment> {
+export async function connectRemoteAttach(this: Pick<KernelHostPorts, 'transport'>, place: Place, shimPath: string, sessionId: string, fromSeq: number, root: string, timeoutMs = 15000): Promise<RemoteAttachment> {
   const child = await this.transport(place).spawn(place, remoteShimAttachCommand(place, shimPath, sessionId, fromSeq), root);
   return new Promise(resolve => {
     let done = false;
@@ -401,7 +433,7 @@ export async function connectRemoteAttach(this: KernelHostPorts, place: Place, s
   });
 }
 
-export async function reattachRemoteLive(this: KernelHostPorts, live: Live): Promise<boolean> {
+export async function reattachRemoteLive(this: ReattachRemoteLivePorts, live: Live): Promise<boolean> {
   const rs = live.remoteShim;
   if (!rs) return false;
   if (!rs.detached && live.child && live.child.exitCode === null && live.child.signalCode === null) return true;
@@ -440,7 +472,7 @@ export async function reattachRemoteLive(this: KernelHostPorts, live: Live): Pro
   finally { if (rs.reconnecting === job) rs.reconnecting = undefined; }
 }
 
-export async function reattachRemoteFromLease(this: KernelHostPorts, record: SessionRecord, cells: CellRecord[], root: string, place: Place, lease: RemoteLeaseFile, leaseFile: string, fromSeq: number): Promise<{ ok: boolean; changed: boolean; gone: boolean }> {
+export async function reattachRemoteFromLease(this: ReattachRemoteFromLeasePorts, record: SessionRecord, cells: CellRecord[], root: string, place: Place, lease: RemoteLeaseFile, leaseFile: string, fromSeq: number): Promise<{ ok: boolean; changed: boolean; gone: boolean }> {
   const res = await this.connectRemoteAttach(place, lease.shimPath, lease.sessionId, fromSeq, root, 10000);
   if (!res.ok && res.gone) return { ok: false, changed: false, gone: true };
   const live = this.recoveredSession(record, cells, root, place);
