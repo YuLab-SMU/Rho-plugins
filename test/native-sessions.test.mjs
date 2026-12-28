@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { isNativeProducer, listNativeSessions, listNativeSessionFiles, nativeSession, readNativeSession, readNativeSessionIncremental, redactSecrets, confineProjectPath } from '../plugins/agent/dist/native-sessions.js';
+import { isNativeProducer, nativeSessionLimits, listNativeSessions, listNativeSessionFiles, nativeSession, readNativeSession, readNativeSessionIncremental, redactSecrets, confineProjectPath } from '../plugins/agent/dist/native-sessions.js';
 
 function createAntigravityDb(dbFile, rows) {
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
@@ -505,4 +505,27 @@ test('WorkBuddy joins CLI Notebook receipts by call ID and keeps only the exact 
     assert.ok(tools.every(tool => !tool.output));
     assert.doesNotMatch(JSON.stringify(data), /PRIVATE|old service/);
   }
+});
+
+test('short JSONL records still report turns evicted before the byte limit', async t => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rho-turn-limit-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sources = { codexHome: dir, claudeConfigDir: dir, workbuddyDir: dir, antigravityDir: dir, opencodeDataDir: dir };
+  const day = path.join(dir, 'sessions/2026/11/11');
+  fs.mkdirSync(day, { recursive: true });
+  const id = '019a0000-0000-7000-8000-00000000000a';
+  const file = path.join(day, 'rollout-2026-11-11T01-00-00-' + id + '.jsonl');
+  const records = [{ type: 'session_meta', payload: { id, cwd: dir, originator: 'codex_cli_rs' } }];
+  for (let i = 0; i <= nativeSessionLimits.maxTurns; i++) {
+    records.push({ type: 'event_msg', payload: { type: 'user_message', message: 'prompt ' + i } });
+  }
+  fs.writeFileSync(file, records.map(r => JSON.stringify(r)).join('\n') + '\n');
+  assert.ok(fs.statSync(file).size < nativeSessionLimits.maxHeadBytes);
+  const { sessions } = listNativeSessions(dir, sources);
+  const page = await readNativeSession(dir, { session: id }, sources);
+  const observed = await readNativeSessionIncremental({ file, producer: 'codex', scope: { root: dir } });
+  assert.equal(observed.turns[0].prompt, 'prompt 1');
+  assert.equal(observed.truncated, true);
+  assert.ok(page.session.omittedTurns > 0);
+  assert.ok(sessions[0].omittedTurns > 0);
 });

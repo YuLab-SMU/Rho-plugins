@@ -20,8 +20,12 @@ test('package imports stay within their owner and declared dependencies; contrac
     for (const peer of peers) assert.equal(manifest.peerDependenciesMeta?.[peer]?.optional, true, owner + ': peer must stay optional: ' + peer);
     if (peers.length) assert.equal(manifest.exports['./ui'], './dist/ui.js', owner);
     assert.ok(dependencies.every(d => d === '@rho-workspace/plugin-contracts' || !d.startsWith('@rho-workspace/')), owner);
-    for (const name of await fs.readdir(path.join(folder, 'src'))) {
-      const file = path.join(folder, 'src', name);
+    const src = path.join(folder, 'src');
+    for (const entry of await fs.readdir(src, { recursive: true, withFileTypes: true })) {
+      if (entry.isDirectory()) continue;
+      assert.ok(entry.isFile(), 'Expected a regular source file: ' + entry.name);
+      const file = path.join(entry.parentPath, entry.name);
+      const name = path.relative(src, file);
       // Browser entry files (ui.tsx and its ui-*.ts/.tsx parts) may use the optional UI peers.
       const browser = name.startsWith('ui') && (name.endsWith('.tsx') || name.endsWith('.ts'));
       // This selected reader mounts only the installed dsh persistence services.
@@ -38,8 +42,9 @@ test('package imports stay within their owner and declared dependencies; contrac
           const spec = specifier.text;
           if (name === 'contract.ts') assert.equal(spec, '@rho-workspace/plugin-contracts', 'Pure contract entries cannot load owner implementations or native/parser dependencies: ' + file);
           if (spec.startsWith('.')) {
-            assert.ok(path.resolve(path.dirname(file), spec).startsWith(folder + path.sep), file + ': ' + spec);
-            if (!name.startsWith('ui')) assert.ok(!/^\.\/ui(-|\.|$)/.test(spec), 'Headless entries cannot load the browser entry: ' + file);
+            const target = path.resolve(path.dirname(file), spec);
+            assert.ok(target.startsWith(folder + path.sep), file + ': ' + spec);
+            if (!browser) assert.ok(!/^ui(-|\.|$)/.test(path.basename(target)), 'Headless entries cannot load the browser entry: ' + file);
           }
           else if (spec.startsWith('node:')) {
             if (owner === 'packages/contracts') assert.ok(['node:fs/promises', 'node:path', 'node:crypto'].includes(spec), 'Contracts cannot execute native processes: ' + spec);
