@@ -1,5 +1,5 @@
 import { objectSchema as obj, timelineContract } from '@rho-workspace/plugin-contracts';
-import { cellId, cellSchema, changeId, checkpointId, checkpointSchema, notebookId, completeStates, completionSchema, copySchema, inspectStates, language, objectSchema, placeCheckSchema, placeId, placeInput, placeRef, placesSchema, resourcesSchema, remoteEntrySchema, server, serverSkillTextSchema, serversSchema, sessionId, sessionSchema, sortInput } from './contract.js';
+import { cellId, cellSchema, changeId, checkpointId, checkpointSchema, filterInput, notebookId, completeStates, completionSchema, copySchema, inspectStates, language, objectSchema, placeCheckSchema, placeId, placeInput, placeRef, placesSchema, resourcesSchema, remoteEntrySchema, server, serverSkillTextSchema, serversSchema, sessionId, sessionSchema, sortInput } from './contract.js';
 
 // Owner business contracts. Application project/authentication fields are separate.
 export const operationContracts = {
@@ -34,7 +34,7 @@ export const operationContracts = {
   // parts a reading listed; offset, limit and sort choose the page of rows, elements or parts.
   // picture asks for what an R value draws when it is printed, as a PNG beside its description.
   'kernel.inspect': {
-    inputSchema: obj({ language, notebook: notebookId, name: { type: 'string', minLength: 1, maxLength: 256 }, path: { type: 'array', items: { type: 'integer', minimum: 0 }, maxItems: 16 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 }, sort: sortInput, picture: { type: 'boolean' }, snapshot: { type: 'boolean' } }, ['language', 'name']),
+    inputSchema: obj({ language, notebook: notebookId, name: { type: 'string', minLength: 1, maxLength: 256 }, path: { type: 'array', items: { type: 'integer', minimum: 0 }, maxItems: 16 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 }, sort: sortInput, filter: filterInput, picture: { type: 'boolean' }, snapshot: { type: 'boolean' } }, ['language', 'name']),
     outputSchema: obj({ state: { enum: [...inspectStates] }, sessionId: { anyOf: [sessionId, { type: 'null' }] }, afterCell: { type: 'integer', minimum: 0 }, runningCell: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }] }, readAt: { type: 'string', minLength: 1 }, problem: { anyOf: [{ type: 'string' }, { type: 'null' }] }, object: { anyOf: [objectSchema, { type: 'null' }] } }),
     requires: [] as string[], effect: 'read' as const,
   },

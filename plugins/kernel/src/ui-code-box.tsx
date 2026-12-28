@@ -33,8 +33,8 @@ function Inked({ code, language, box }: { code: string; language: Language; box:
 // the names the live session offers as they are typed. Elsewhere, and if that editor cannot be
 // made, it is a plain text box with the page's highlighting under it. Shift+Enter, or Enter with
 // Ctrl or Cmd, runs what is written; Escape leaves it where the notebook gives a way to.
-export function CodeBox({ handle, value, onChange, language, label, placeholder, wrap, lines, onRun, onCancel, onEnter, onHistory, onClear, complete, onReady, focusAt }: {
-  handle?: Ref<CodeBoxHandle>; value: string; onChange: (text: string) => void; language: Language; label: string; placeholder?: string; wrap?: boolean; lines?: number;
+export function CodeBox({ handle, value, onChange, language, label, placeholder, wrap, lineNumbers, highlightActiveLine, lines, onRun, onCancel, onEnter, onHistory, onClear, complete, onReady, focusAt }: {
+  handle?: Ref<CodeBoxHandle>; value: string; onChange: (text: string) => void; language: Language; label: string; placeholder?: string; wrap?: boolean; lineNumbers?: boolean; highlightActiveLine?: boolean; lines?: number;
   onRun?: () => void; onCancel?: () => boolean | void;
   onEnter?: (value: string, cursor: number) => boolean;
   onHistory?: (direction: 'up' | 'down', value: string, cursor: number) => boolean;
@@ -57,7 +57,7 @@ export function CodeBox({ handle, value, onChange, language, label, placeholder,
   useEffect(() => {
     if (!editor || plain || !host.current) return;
     let gone = false, made: PageBox | null = null;
-    editor(host.current, { language, value: written.current, label, placeholder, wrap: !!wrap,
+    editor(host.current, { language, value: written.current, label, placeholder, wrap: !!wrap, lineNumbers: !!lineNumbers, highlightActiveLine: !!highlightActiveLine,
       onChange: text => { written.current = text; now.current.onChange(text); },
       onRun: () => now.current.onRun?.(),
       ...(onCancel ? { onCancel: () => now.current.onCancel?.() } : {}),
@@ -75,8 +75,8 @@ export function CodeBox({ handle, value, onChange, language, label, placeholder,
     }, () => { if (!gone) setPlain(true); });
     return () => { gone = true; made?.destroy(); box.current = null; setReady(false); };
   }, [editor, plain]);
-  // The language, its example and the box's name follow the notebook.
-  useEffect(() => { box.current?.update({ language, label, placeholder }); }, [ready, language, label, placeholder]);
+  // The language, its example, wrap mode and the box's name follow the notebook.
+  useEffect(() => { box.current?.update({ language, label, placeholder, wrap: !!wrap }); }, [ready, language, label, placeholder, wrap]);
   // Text set from outside (the box cleared after a run, code another view put here) replaces
   // what is written; what the person types is already there.
   useEffect(() => { if (box.current && value !== written.current) box.current.setValue(value); written.current = value; }, [ready, value]);

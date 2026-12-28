@@ -23,6 +23,26 @@ export function readDensity(): Density {
 
 export function writeDensity(next: Density) {
   try { localStorage.setItem(densityKey, next); } catch { /* preference only */ }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<Density>('rho-table-density', { detail: next }));
+  }
+}
+
+export function subscribeDensity(onChange: (next: Density) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const onCustom = (e: Event) => {
+    const next = (e as CustomEvent<Density>).detail;
+    if (next === 'compact' || next === 'comfortable') onChange(next);
+  };
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === densityKey) onChange(readDensity());
+  };
+  window.addEventListener('rho-table-density', onCustom);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener('rho-table-density', onCustom);
+    window.removeEventListener('storage', onStorage);
+  };
 }
 
 export const opLabel = { get contains() { return uiText("contains"); }, get eq() { return uiLocale() === 'zh-CN' ? uiText("equals") : 'is'; }, get lt() { return uiText("is below"); }, get gt() { return uiText("is above"); }, get isNull() { return uiText("is empty"); } } as const;

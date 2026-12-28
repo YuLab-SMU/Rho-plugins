@@ -8,7 +8,7 @@ import { CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowMode
 import { observeTableDom, canonicalDom, type TableRenderObservation } from './dom-observation.js';
 import { formatCell } from './ui-card-model.js';
 import { ensureTableStyles } from './ui-styles.js';
-import { checkboxSelection, defaultColDef, estimateColWidth, isNumericColumn, opLabel, pageRows, readDensity, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
+import { checkboxSelection, defaultColDef, estimateColWidth, isNumericColumn, opLabel, pageRows, readDensity, subscribeDensity, themes, typedValue, writeDensity, type Density, type TableColumn as Column, type TableFilter as Filter } from './ui-shared.js';
 
 ModuleRegistry.registerModules([CellStyleModule, ColumnApiModule, ColumnAutoSizeModule, InfiniteRowModelModule, RenderApiModule, RowApiModule, RowSelectionModule, RowStyleModule, ScrollApiModule]);
 
@@ -342,6 +342,7 @@ function BoundTable({
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpDraft, setJumpDraft] = useState('');
   const [density, setDensity] = useState<Density>(readDensity);
+  useEffect(() => subscribeDensity(setDensity), []);
   const [rawPrecision, setRawPrecision] = useState(false);
   const [failure, setFailure] = useState('');
   const [failureInfo, setFailureInfo] = useState<TableLoadErrorInfo | null>(null);
@@ -1360,3 +1361,5 @@ export { TableCardBody, tableForms, type TableCardProps } from './ui-card.js';
 export { TableComparison } from './ui-compare.js';
 
 export { FigureTableView, type FigureTableViewProps, type FigureTableRow } from './ui-figure.js';
+
+export { ObjectTableView, type ObjectTableViewProps, type ObjectTablePage, type ObjectTableFilter, type ObjectTableSort, type ObjectTableColumnMeta } from './ui-object-table.js';

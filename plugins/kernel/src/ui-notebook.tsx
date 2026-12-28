@@ -1,4 +1,4 @@
-import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
+import { uiLocale, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { statements, unfinished } from './statements.js';
 import { cellRelations, type CellRelations, type LineageCell } from './lineage.js';
@@ -10,7 +10,8 @@ import { PlotIssue, PlotSessions } from './ui-plot-install.js';
 import { notebookName, NotebookPick } from './ui-notebook-pick.js';
 import { scopedCells } from './session-scope.js';
 import { CodeBox, type CodeBoxHandle } from './ui-code-box.js';
-import { call, refused, agentName, agentNames, clock, durationText, useShell, withShell, versionOf, type Completions, type KernelShell, type SessionScope, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
+import { CodeWorkbenchModal, type CodeModalRequest } from './ui-code-modal.js';
+import { call, refused, agentName, agentNames, clock, durationText, useShell, withShell, versionOf, type CodeSuggestionItem, type Completions, type KernelShell, type SessionScope, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
 export { versionOf };
 
 // The project's live R and Python sessions, which the person shares with their Agent. Cells
@@ -26,8 +27,10 @@ type Output = { kind: Cell['outputs'][number]['kind']; text?: string; plot?: num
 type Language = Cell['language'];
 export const languages: Language[] = ['r', 'python'];
 export const languageName: Record<Language, string> = { r: 'R', python: 'Python' };
-// A Notebook view at least this wide shows the sessions beside the cells.
-export const notebookViewLimits = { cells: 500, codeLines: 14, outputLines: 12, railPlots: 12, cachedPlots: 64, wideViewPx: 840, helpCodeChars: 2400, helpOutputChars: 2000 };
+// A Notebook view at least wideViewPx shows the sessions beside the cells; narrower than tightViewPx
+// switches cells into a dedicated compact summary card that guides detailed reading/editing to a
+// pop-out code workbench or maximized pane.
+export const notebookViewLimits = { cells: 500, codeLines: 14, tightCodeLines: 5, outputLines: 12, railPlots: 12, cachedPlots: 64, wideViewPx: 840, tightViewPx: 400, helpCodeChars: 2400, helpOutputChars: 2000 };
 const me = 'browser:local';
 const failure = (error: unknown) => error instanceof Error ? error.message : uiText("The live session could not be reached.");
 export const at = (iso: string) => clock(Date.parse(iso));
@@ -158,23 +161,154 @@ function PlotLink({ client, projectId, cell, output, number, onPlot }: { client:
   </button>{output.figureProblem && <PlotIssue client={client} projectId={projectId} cell={cell} problem={output.figureProblem} />}</>;
 }
 
-// onPress: the code can be written over where it stands; a press that selects nothing asks for
-// that, at the point pressed.
-export function Code({ code, language, onPress }: { code: string; language: Language; onPress?: (at: { x: number; y: number }) => void }) {
+// onPress: in normal/wide panes, clicking code edits in place; in tight panes (< 400px), code
+// shows a crisp compact preview card whose click opens the spacious Large Code Workbench modal.
+// For 1-line untitled cells in wide panes, metadata & actions sit inline beside the code so a
+// simple command never wastes an entire empty header row.
+export function Code({
+  code, language, cellNumber, tight = false, editable = false, sending = false,
+  headerLead, statusSlot, inlineMeta = false,
+  onPress, onExpand, onEdit, onRerun,
+}: {
+  code: string;
+  language: Language;
+  cellNumber?: number;
+  tight?: boolean;
+  editable?: boolean;
+  sending?: boolean;
+  headerLead?: ReactNode;
+  statusSlot?: ReactNode;
+  inlineMeta?: boolean;
+  onPress?: (at: { x: number; y: number }) => void;
+  onExpand?: () => void;
+  onEdit?: () => void;
+  onRerun?: () => void;
+}) {
   const lines = code.replace(/\n+$/, '').split('\n');
   const [whole, setWhole] = useState(false);
-  const long = lines.length > notebookViewLimits.codeLines + 2;
-  const shown = long && !whole ? lines.slice(0, notebookViewLimits.codeLines).join('\n') : lines.join('\n');
+  const [wrap, setWrap] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
+
+  const previewCap = tight ? notebookViewLimits.tightCodeLines : notebookViewLimits.codeLines;
+  const long = lines.length > previewCap + (tight ? 1 : 2);
+  const shownLines = long && !whole ? lines.slice(0, previewCap) : lines;
+  const shown = shownLines.join('\n');
   const ref = useRef<HTMLElement>(null), { highlight } = useShell();
+  const copyCode = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(code).then(() => {
+        setCopied(true);
+        clearTimeout(copyTimer.current);
+        copyTimer.current = setTimeout(() => setCopied(false), 1400);
+      }, () => {});
+    }
+  };
+
+  const oneLineInline = inlineMeta && !tight && !headerLead && lines.length === 1;
+  const showGutter = !tight && !wrap && shownLines.length > 1;
+  const interactive = (tight && !!onExpand) || (!tight && !!onPress);
+  const lineCountLabel = lines.length === 1 ? uiText("1 line") : uiText("{0} lines", lines.length);
+
   useEffect(() => {
     let live = true;
     if (ref.current) ref.current.textContent = shown;
     highlight?.(shown, language).then(fragment => { if (live && fragment && ref.current) ref.current.replaceChildren(fragment); }, () => {});
     return () => { live = false; };
-  }, [shown, language, highlight]);
-  return <div className="nb-code">
-    <pre className={onPress ? 'editable' : undefined} onClick={onPress && (event => { if (window.getSelection()?.isCollapsed !== false) onPress({ x: event.clientX, y: event.clientY }); })}><code ref={ref}>{shown}</code></pre>
-    {long && <button className="text-button nb-more" onClick={() => setWhole(!whole)}>{whole ? uiText("Show less") : uiText("Show all {0} lines", lines.length)}</button>}
+  }, [shown, language, highlight, oneLineInline]);
+
+  const actionButtons = (
+    <div className="nb-code-bar-actions">
+      <button type="button" className={'nb-code-icon-btn' + (copied ? ' copied' : '')} aria-label={copied ? uiText("Copied") : uiText("Copy code")} title={copied ? uiText("Copied") : uiText("Copy code")} onClick={copyCode}>
+        <Icon name={copied ? 'check' : 'copy'} size={13} />
+      </button>
+      {!tight && !oneLineInline && (
+        <button type="button" className={'nb-code-icon-btn' + (wrap ? ' active' : '')} aria-pressed={wrap} aria-label={uiText("Wrap lines")} title={uiText("Toggle word wrap")} onClick={() => setWrap(v => !v)}>
+          <Icon name="wrap" size={13} />
+        </button>
+      )}
+      {onExpand && (
+        <button type="button" className="nb-code-icon-btn" aria-label={editable ? uiText("Open in large editor") : uiText("Inspect in large window")} title={uiText("Open in large code window")} onClick={onExpand}>
+          <Icon name="expand" size={13} />
+        </button>
+      )}
+      {!tight && editable && onEdit && (
+        <button type="button" className="nb-code-icon-btn" aria-label={uiText("Edit")} title={uiText("Edit its code here")} onClick={onEdit}>
+          <Icon name="pencil" size={13} />
+        </button>
+      )}
+      {editable && onRerun && (
+        <button type="button" className="nb-code-icon-btn run" aria-label={uiText("Run again")} title={uiText("Run again, here")} disabled={sending} onClick={onRerun}>
+          <Icon name="run" size={13} />
+        </button>
+      )}
+    </div>
+  );
+
+  if (oneLineInline) {
+    return <div className="nb-code nb-code-card one-line">
+      <div className="nb-code-inline-row">
+        <div
+          className={'nb-code-body' + (interactive ? ' interactive' : '')}
+          onClick={interactive ? (event => {
+            if (window.getSelection()?.isCollapsed === false) return;
+            onPress?.({ x: event.clientX, y: event.clientY });
+          }) : undefined}
+        >
+          {cellNumber !== undefined && <span className="nb-code-num" aria-hidden="true">#{cellNumber}</span>}
+          <pre className={interactive ? 'editable' : undefined}><code ref={ref}>{shown}</code></pre>
+        </div>
+        <div className="nb-code-inline-trail">
+          {statusSlot && <div className="nb-bar-status">{statusSlot}</div>}
+          {actionButtons}
+        </div>
+      </div>
+    </div>;
+  }
+
+  return <div className={'nb-code nb-code-card' + (tight ? ' tight' : '') + (wrap && !tight ? ' wrap' : '') + (long && !whole ? ' clipped' : '')}>
+    <div className="nb-code-bar">
+      <div className="nb-code-bar-meta">
+        {cellNumber !== undefined && <span className="nb-code-num" aria-hidden="true">#{cellNumber}</span>}
+        <span className={'nb-code-lang ' + language}>{languageName[language]}</span>
+        {headerLead}
+        <span className="nb-code-lines">{lineCountLabel}</span>
+        {!tight && statusSlot && <div className="nb-bar-status">{statusSlot}</div>}
+      </div>
+      {actionButtons}
+    </div>
+    <div
+      className={'nb-code-body' + (interactive ? ' interactive' : '') + (tight && !whole ? ' faded' : '')}
+      title={tight && onExpand ? uiText("Open in large code window") : undefined}
+      onClick={interactive ? (event => {
+        if (window.getSelection()?.isCollapsed === false) return;
+        if (tight && onExpand) onExpand();
+        else onPress?.({ x: event.clientX, y: event.clientY });
+      }) : undefined}
+    >
+      {showGutter && (
+        <div className="nb-code-gutter" aria-hidden="true">
+          {shownLines.map((_, idx) => <span key={idx}>{idx + 1}</span>)}
+        </div>
+      )}
+      <pre className={interactive ? 'editable' : undefined}><code ref={ref}>{shown}</code></pre>
+    </div>
+    {(long || (tight && onExpand)) && (
+      <div className="nb-code-foot">
+        {long ? (
+          <button type="button" className="text-button nb-more" onClick={() => setWhole(!whole)}>
+            {whole ? uiText("Collapse") : uiText("Show all {0} lines", lines.length)}
+          </button>
+        ) : <span className="nb-code-foot-spacer" />}
+        {tight && onExpand && (
+          <button type="button" className="nb-code-expand-pill" onClick={onExpand}>
+            <Icon name="expand" size={11.5} stroke={2} />
+            <span>{editable ? uiText("Open in large editor") : uiText("Inspect in large window")}</span>
+          </button>
+        )}
+      </div>
+    )}
   </div>;
 }
 
@@ -303,13 +437,14 @@ export function useRelations(cells: Cell[], sessions?: readonly Session[]) {
 // Its code is written over where it stands: pressing the code, or Edit, makes it a box to type in,
 // and running it there runs a new cell in this one's place. The runs it took the place of stay in
 // the record and are listed under it (`earlier`).
-function CellView({ cell, earlier = [], reveal, author, who, client, projectId, now, onRun, complete, onConversation, onObject, relations, onCell, elsewhere, onPlot, plotNumber, mixed }: {
+function CellView({ cell, earlier = [], reveal, author, who, client, projectId, now, onRun, complete, onConversation, onObject, relations, onCell, elsewhere, onPlot, plotNumber, mixed, tight = false, onOpenModal }: {
   elsewhere?: string; onPlot?: (cellId: string, plot: number) => void; plotNumber?: (cellId: string, plot: number) => number | undefined; mixed?: boolean; earlier?: Cell[]; reveal?: { cellId: string };
   cell: Cell; author: Author; who: (by: string) => Author; client: UiClient; projectId: string; now: number;
   // Runs code in this cell's place and answers why it could not be sent, or nothing.
   onRun?: (cell: Cell, code: string) => Promise<string>; complete?: (cell: Cell) => (line: string) => Promise<Completions | null>;
   onConversation: (id: string) => void; onObject?: (language: Language, name: string) => void;
   relations?: CellRelations; onCell?: (cellId: string) => void;
+  tight?: boolean; onOpenModal?: (cell: Cell, authorName: string, editable: boolean, initialDraft?: string) => void;
 }) {
   const settled = !['queued', 'running'].includes(cell.state);
   const reads = relations?.reads.get(cell.cellId) ?? [], readers = relations?.readers.get(cell.cellId);
@@ -321,14 +456,20 @@ function CellView({ cell, earlier = [], reveal, author, who, client, projectId, 
   // The code being written over this cell: where the keyboard goes once the box is there (the
   // point pressed, or its end), and whether the box has taken the code's place yet.
   const [edit, setEdit] = useState<{ draft: string; at: { x: number; y: number } | true; ready: boolean } | null>(null);
+  const [editWrap, setEditWrap] = useState(false);
   const [sending, setSending] = useState(false), [refusal, setRefusal] = useState(''), [history, setHistory] = useState(false);
   useLayoutEffect(() => {
     if (reveal && earlier.some(run => run.cellId === reveal.cellId)) setHistory(true);
   }, [reveal]);
-  const editButton = useRef<HTMLButtonElement>(null);
   const editable = !!onRun && settled;
-  const begin = (at: { x: number; y: number } | true) => { if (editable && !edit) { setRefusal(''); setEdit({ draft: cell.code, at, ready: false }); } };
-  const leave = (toButton = false) => { setEdit(null); setRefusal(''); if (toButton) requestAnimationFrame(() => editButton.current?.focus()); };
+  const openModal = (initialDraft?: string) => onOpenModal?.(cell, author.name, editable, initialDraft);
+  const begin = (at: { x: number; y: number } | true) => {
+    if (!editable || edit) return;
+    if (tight && onOpenModal) { openModal(); return; }
+    setRefusal('');
+    setEdit({ draft: cell.code, at, ready: false });
+  };
+  const leave = () => { setEdit(null); setRefusal(''); };
   const send = async (code: string) => {
     if (!onRun || sending || !code.trim()) return;
     setSending(true); setRefusal('');
@@ -336,55 +477,95 @@ function CellView({ cell, earlier = [], reveal, author, who, client, projectId, 
     setSending(false);
     if (why) setRefusal(why); else setEdit(null);
   };
-  return <li className={'nb-cell ' + cell.state + ' ' + cell.language + (cell.by === me ? ' mine' : '') + (edit ? ' editing' : '')} id={'cell-' + cell.cellId}>
+  const statusContent = <>
+    <span className="visually-hidden">{name}{titled ? '' : uiText(", run by you")}.</span>
+    <Ending cell={cell} now={now} />
+    <time dateTime={cell.queuedAt}>{at(cell.queuedAt)}</time>
+    {elsewhere && <span className="nb-elsewhere" title={(uiText("Run in") + " ") + elsewhere + uiText(", in the same session")}>{elsewhere}</span>}
+    {earlier.length > 0 && <button type="button" className="text-button nb-earlier-toggle" aria-expanded={history} onClick={() => setHistory(!history)}>{earlier.length} {uiText("earlier")} {earlier.length === 1 ? uiText("run") : uiText("runs")}</button>}
+    {mixed && <span className="nb-cell-lang" aria-hidden="true">{languageName[cell.language]}</span>}
+  </>;
+  const headerLead = titled ? <>
+    <span className="nb-who">{author.conversationId
+      ? <button className="text-button" title={author.title ? (uiText("Open") + " ") + author.title : undefined} onClick={() => onConversation(author.conversationId!)}>{author.name}</button>
+      : author.name}</span>
+    {cell.purpose && <span className="nb-purpose" title={cell.purpose}>{cell.purpose}</span>}
+  </> : undefined;
+  const hasValues = settled && (reads.length > 0 || (cell.defined?.length ?? 0) > 0 || (cell.removed?.length ?? 0) > 0);
+  const hasProblem = !!(interrupted || (cell.problem && cell.state !== 'interrupted'));
+  const hasOutputs = cell.outputs.length > 0 || (cell.saved?.length ?? 0) > 0 || !!cell.cut;
+  const hasHelp = ['error', 'unknown', 'not-run'].includes(cell.state);
+  const hasResult = hasOutputs || hasValues || hasProblem || hasHelp;
+
+  return <li className={'nb-cell ' + cell.state + ' ' + cell.language + (cell.by === me ? ' mine' : '') + (edit ? ' editing' : '') + (tight ? ' tight' : '')} id={'cell-' + cell.cellId}>
     <div className="nb-body">
-      {titled && <header className="nb-head">
-        <span className="nb-who">{author.conversationId
-          ? <button className="text-button" title={author.title ? (uiText("Open") + " ") + author.title : undefined} onClick={() => onConversation(author.conversationId!)}>{author.name}</button>
-          : author.name}</span>
-        {cell.purpose && <span className="nb-purpose">{cell.purpose}</span>}
+      {tight && titled && <header className="nb-head">
+        {headerLead}
       </header>}
-      {/* Code left as it was is a cell again once the keyboard leaves it. */}
-      <div className="nb-input" onBlur={event => { if (edit && !sending && edit.draft === cell.code && !event.currentTarget.contains(event.relatedTarget as Node | null)) leave(); }}>
-        <div className="nb-gutter" aria-hidden="true"><span className="nb-number" title={name}>{cell.state === 'running' ? '*' : cell.state === 'queued' ? ' ' : cell.number}</span></div>
-        {!edit?.ready && <Code code={cell.code} language={cell.language} onPress={editable ? begin : undefined} />}
-        {edit && <div className={'nb-edit' + (edit.ready ? '' : ' waiting')}>
-          <CodeBox value={edit.draft} onChange={draft => setEdit(was => was && { ...was, draft })} language={cell.language} label={name + uiText(", edited where it stands")} focusAt={edit.at}
-            onRun={() => void send(edit.draft)} onCancel={() => leave(true)} complete={complete?.(cell)} onReady={() => setEdit(was => was && { ...was, ready: true })} />
-          <div className="nb-edit-foot">
-            <small>{uiText("Shift+Enter runs it here · Esc leaves it as it was")}</small>
-            <button type="button" className="secondary" disabled={sending} onClick={() => leave(true)}>{uiText("Cancel")}</button>
-            <button type="button" className="primary" disabled={sending || !edit.draft.trim()} onClick={() => void send(edit.draft)}><Icon name="run" size={12} stroke={2} />{sending ? uiText("Sending…") : uiText("Run")}</button>
-          </div>
-        </div>}
-        {editable && !edit && <div className="nb-actions" role="group" aria-label={(uiText("Change or run") + " ") + name}>
-          <button ref={editButton} type="button" aria-label={uiText("Edit")} title={uiText("Edit its code here")} onClick={() => begin(true)}><Icon name="pencil" size={14} /></button>
-          <button type="button" aria-label={uiText("Run again")} title={uiText("Run again, here")} disabled={sending} onClick={() => void send(cell.code)}><Icon name="run" size={14} /></button>
+      {/* Unified framed cell card: code + docked outputs share one crisp surface without empty bands. */}
+      <div className={'nb-cell-frame' + (edit ? ' editing' : '') + (hasResult ? ' has-result' : '')}>
+        <div className="nb-input" onBlur={event => { if (edit && !sending && edit.draft === cell.code && !event.currentTarget.contains(event.relatedTarget as Node | null)) leave(); }}>
+          <div className="nb-gutter" aria-hidden="true"><span className="nb-number" title={name}>{cell.state === 'running' ? '*' : cell.state === 'queued' ? ' ' : cell.number}</span></div>
+          {!edit?.ready && (
+            <Code
+              code={cell.code}
+              language={cell.language}
+              cellNumber={cell.number}
+              tight={tight}
+              editable={editable}
+              sending={sending}
+              headerLead={!tight ? headerLead : undefined}
+              statusSlot={!tight ? statusContent : undefined}
+              inlineMeta={!tight}
+              onPress={editable ? begin : undefined}
+              onExpand={onOpenModal ? () => openModal() : undefined}
+              onEdit={editable ? () => begin(true) : undefined}
+              onRerun={editable ? () => void send(cell.code) : undefined}
+            />
+          )}
+          {edit && <div className={'nb-edit' + (edit.ready ? '' : ' waiting')}>
+            <div className="nb-edit-head">
+              <span className={'nb-code-lang ' + cell.language}>{languageName[cell.language]}</span>
+              {headerLead ?? <span className="nb-code-lines">{name}</span>}
+              <div className="nb-code-bar-actions">
+                <button type="button" className={'nb-code-icon-btn' + (editWrap ? ' active' : '')} aria-pressed={editWrap} aria-label={uiText("Wrap lines")} title={uiText("Toggle word wrap")} onClick={() => setEditWrap(v => !v)}>
+                  <Icon name="wrap" size={13} />
+                </button>
+                {onOpenModal && (
+                  <button type="button" className="nb-code-icon-btn" aria-label={uiText("Open in large editor")} title={uiText("Open in large code window")} onClick={() => { const draftNow = edit.draft; setEdit(null); openModal(draftNow); }}>
+                    <Icon name="expand" size={13} />
+                  </button>
+                )}
+              </div>
+            </div>
+            <CodeBox value={edit.draft} onChange={draft => setEdit(was => was && { ...was, draft })} language={cell.language} label={name + uiText(", edited where it stands")} wrap={editWrap} lineNumbers highlightActiveLine focusAt={edit.at}
+              onRun={() => void send(edit.draft)} onCancel={() => leave()} complete={complete?.(cell)} onReady={() => setEdit(was => was && { ...was, ready: true })} />
+            <div className="nb-edit-foot">
+              <small>{uiText("Shift+Enter runs it here · Esc leaves it as it was")}</small>
+              <button type="button" className="secondary" disabled={sending} onClick={() => leave()}>{uiText("Cancel")}</button>
+              <button type="button" className="primary" disabled={sending || !edit.draft.trim()} onClick={() => void send(edit.draft)}><Icon name="run" size={12} stroke={2} />{sending ? uiText("Sending…") : uiText("Run")}</button>
+            </div>
+          </div>}
+        </div>
+        {refusal && <p className="inline-error nb-cell-refusal" role="alert">{refusal}</p>}
+        {hasResult && <div className="nb-cell-result">
+          <Outputs cell={cell} client={client} projectId={projectId} onPlot={onPlot} plotNumber={plotNumber} />
+          {hasValues && <p className="nb-values">
+            {reads.length > 0 && <><span>{uiText("Read")}</span>{reads.map(({ name, from }) => <span key={name} className="nb-rel">{value(name)}{from && <>{uiText("from")} <CellLink cell={from} language={cell.language} onCell={onCell} what={uiText("made it")} /></>}</span>)}</>}
+            {(cell.defined?.length ?? 0) > 0 && <><span>{uiText("Made or changed")}</span>{cell.defined!.map(name => {
+              const by = readers?.get(name) ?? [];
+              return <span key={name} className="nb-rel">{value(name)}{by.length > 0 && <>{uiText("read in")} <CellLinks cells={by} language={cell.language} onCell={onCell} /></>}</span>;
+            })}</>}
+            {(cell.removed?.length ?? 0) > 0 && <><span>{uiText("Removed")}</span>{cell.removed!.map(name => <code key={name} className="nb-value gone">{name}</code>)}</>}
+          </p>}
+          {hasProblem && <p className="nb-problem">{interrupted ?? cell.problem}</p>}
+          <CellHelp cell={cell} projectId={projectId} />
         </div>}
       </div>
-      {refusal && <p className="inline-error" role="alert">{refusal}</p>}
-      <p className="nb-status">
-        <span className="visually-hidden">{name}{titled ? '' : uiText(", run by you")}.</span>
-        <Ending cell={cell} now={now} />
-        <time dateTime={cell.queuedAt}>{at(cell.queuedAt)}</time>
-        {elsewhere && <span className="nb-elsewhere" title={(uiText("Run in") + " ") + elsewhere + uiText(", in the same session")}>{elsewhere}</span>}
-        {earlier.length > 0 && <button type="button" className="text-button nb-earlier-toggle" aria-expanded={history} onClick={() => setHistory(!history)}>{earlier.length} {uiText("earlier")} {earlier.length === 1 ? uiText("run") : uiText("runs")}</button>}
-        {mixed && <span className="nb-cell-lang" aria-hidden="true">{languageName[cell.language]}</span>}
-      </p>
-      <Outputs cell={cell} client={client} projectId={projectId} onPlot={onPlot} plotNumber={plotNumber} />
-      {settled && (reads.length > 0 || (cell.defined?.length ?? 0) > 0 || (cell.removed?.length ?? 0) > 0) && <p className="nb-values">
-        {reads.length > 0 && <><span>{uiText("Read")}</span>{reads.map(({ name, from }) => <span key={name} className="nb-rel">{value(name)}{from && <>{uiText("from")} <CellLink cell={from} language={cell.language} onCell={onCell} what={uiText("made it")} /></>}</span>)}</>}
-        {(cell.defined?.length ?? 0) > 0 && <><span>{uiText("Made or changed")}</span>{cell.defined!.map(name => {
-          const by = readers?.get(name) ?? [];
-          return <span key={name} className="nb-rel">{value(name)}{by.length > 0 && <>{uiText("read in")} <CellLinks cells={by} language={cell.language} onCell={onCell} /></>}</span>;
-        })}</>}
-        {(cell.removed?.length ?? 0) > 0 && <><span>{uiText("Removed")}</span>{cell.removed!.map(name => <code key={name} className="nb-value gone">{name}</code>)}</>}
-      </p>}
+      {tight && <p className="nb-status">{statusContent}</p>}
       {settled && <CellScriptFlow code={cell.code} language={cell.language} />}
-      {(interrupted || (cell.problem && cell.state !== 'interrupted')) && <p className="nb-problem">{interrupted ?? cell.problem}</p>}
-      <CellHelp cell={cell} projectId={projectId} />
       {history && earlier.length > 0 && <ol className="nb-earlier" aria-label={(uiText("Earlier runs in the place of") + " ") + name}>{earlier.map(run => <CellView key={run.cellId} cell={run} author={who(run.by)} who={who} client={client} projectId={projectId} now={now}
-        onConversation={onConversation} relations={relations} onCell={onCell} mixed={mixed} />)}</ol>}
+        onConversation={onConversation} relations={relations} onCell={onCell} mixed={mixed} tight={tight} onOpenModal={onOpenModal} />)}</ol>}
     </div>
   </li>;
 }
@@ -475,14 +656,96 @@ function RailPlot({ client, projectId, cell, output, onShow }: { client: UiClien
   return <button className="nb-thumb" title={(uiText("Show") + " ") + label} onClick={onShow}>{src ? <img src={src} alt="" /> : <span className="nb-plot-wait" />}<span>{label}</span></button>;
 }
 
-// The person's own cell: the language it runs in and its code. A failed request keeps its
-// identity, so pressing Run again for the same code never runs it twice.
-// An example from what the session holds, so the hint names a value that is there.
-function example(language: Language, session: Session | undefined, checkpoint?: Checkpoint) {
-  const live = session && session.state !== 'ended' ? session.variables : checkpoint?.variables ?? [];
-  const table = live.filter(v => /^(data\.frame|tbl_df|data\.table|DataFrame)$/.test(v.type)).sort((a, b) => b.bytes - a.bytes)[0];
-  if (language === 'r') return table ? `summary(${table.name})` : live.length ? 'ls()' : 'x <- 1:10';
-  return table ? `${table.name}.describe()` : live.length ? 'dir()' : 'x = list(range(10))';
+// Natural-language placeholder for the Notebook composer: calm, clear, and never pretends
+// to be pre-filled runnable code.
+function composerPlaceholder(language: Language, canAi: boolean, tight: boolean) {
+  const name = languageName[language];
+  if (tight || !canAi) return uiText("Write {0} code…", name);
+  return uiText("Write {0} code, or switch to AI to describe what you want…", name);
+}
+
+// Detects when a person typed natural-language intent directly into Code mode (outside strings
+// and comments), so we can offer a 1-click "Generate with AI" shortcut without getting in the way.
+function looksLikeNaturalLanguage(raw: string): boolean {
+  const text = raw.trim();
+  if (!text) return false;
+  if (/^(?:\/ai\b|[?？]\s*\S)/i.test(text)) return true;
+  // Strip quoted strings and `#` comments before inspecting bare text.
+  const bare = text
+    .replace(/#[^\n]*/g, '')
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '');
+  if (/[\u4e00-\u9fff]/.test(bare)) return true;
+  if (!/[=<>()\[\]{}$;]/.test(bare) && /^(?:plot|draw|show|check|filter|compute|calculate|summarize|summarise|compare|group|sort|merge|save|fix|make|create|find|list|count|run|fit|test)\s+\S+(?:\s+\S+){2,}/i.test(bare.trim())) {
+    return true;
+  }
+  return false;
+}
+
+function stripAiPrefix(raw: string): string {
+  return raw.trim().replace(/^(?:\/ai\s+|[?？]\s*)/i, '').trim();
+}
+
+interface QuickIntentChip {
+  label: string;
+  intent: string;
+  code?: string;
+  fromAi?: boolean;
+}
+
+// Zero-latency context-aware starter intents grounded in actual live session variables and recent
+// errors. Clicking one asks the user's configured AI Agent to write tailored runnable code.
+function buildQuickIntentChips(
+  language: Language,
+  session: Session | undefined,
+  checkpoint: Checkpoint | undefined,
+  latestCell: Cell | undefined,
+): QuickIntentChip[] {
+  const chips: QuickIntentChip[] = [];
+  if (latestCell && ['error', 'unknown'].includes(latestCell.state)) {
+    chips.push({
+      label: uiText("Fix latest error"),
+      intent: uiText("Fix latest error"),
+    });
+  }
+  const vars = session && session.state !== 'ended' ? session.variables : checkpoint?.variables ?? [];
+  const bySize = [...vars].sort((a, b) => b.bytes - a.bytes);
+  const matrix = bySize.find(v => /^(matrix|array|ndarray)$/i.test(v.type));
+  const table = bySize.find(v => /^(data\.frame|tbl_df|data\.table|DataFrame)$/i.test(v.type));
+  const model = bySize.find(v => /^(lm|glm|htest|nls|aov|coxph|gam)$/i.test(v.type));
+
+  if (matrix) {
+    chips.push({
+      label: uiText("Plot {0} heatmap", matrix.name),
+      intent: `Plot a clean clustered heatmap of ${matrix.name} with readable labels.`,
+    });
+  }
+  if (table) {
+    chips.push({
+      label: uiText("Check {0} summary & missing", table.name),
+      intent: `Summarize key numeric columns and missing value counts in ${table.name}.`,
+    });
+    if (chips.length < 3) {
+      chips.push({
+        label: uiText("Visualize {0}", table.name),
+        intent: `Create an informative publication-quality visualization for ${table.name} using its main columns.`,
+      });
+    }
+  }
+  if (model && chips.length < 3) {
+    chips.push({
+      label: uiText("Inspect model summary & diagnostics"),
+      intent: `Extract a tidy coefficient summary table and diagnostic plot for ${model.name}.`,
+    });
+  }
+  if (!chips.length) {
+    chips.push({
+      label: uiText("Preview project data"),
+      intent: language === 'r'
+        ? 'List data files in the current project folder and load a preview of the first table.'
+        : 'List data files in the current project folder and load a preview of the first table with pandas.',
+    });
+  }
+  return chips.slice(0, 3);
 }
 
 // The session a notebook's cell runs in: the project's, shared with the Agent, or a notebook's own.
@@ -552,30 +815,299 @@ function SessionChip({ language, session, checkpoint, sessions, names, linked, o
   </>;
 }
 
-// The new cell is drawn as a cell: the gutter's empty count, then the code to run. Under the code,
-// Run sits at the end; language, compute target and session state live unified in the top toolbar
-// whenever the page provides one (`showLanguage === false`), or inline here when standalone.
-function Composer({ language, setLanguage, showLanguage = true, jobNotice, draft, setDraft, busy, problem, note, onRun, onInterrupt, running, input, placeholder, small, kernel, own, complete }: {
-  jobNotice?: ReactNode; own?: boolean; language: Language; setLanguage: (l: Language) => void; showLanguage?: boolean; draft: string; setDraft: (t: string) => void; busy: boolean; problem: string; note?: string; placeholder: string; small?: boolean;
-  onRun: () => void; onInterrupt: () => void; running: boolean; input: React.RefObject<CodeBoxHandle | null>; kernel?: ReactNode; complete?: (line: string) => Promise<Completions | null>;
+// Dual-mode Notebook composer: write R/Python directly in Code mode, or switch to AI mode to
+// describe your intent in natural language and have your configured Agent draft runnable code
+// grounded in live session variables and recent cells. Generated code is always reviewable and
+// editable before running.
+function Composer({
+  projectId, notebook, language, setLanguage, showLanguage = true, jobNotice, draft, setDraft,
+  busy, problem, note, onRun, onInterrupt, running, input, placeholder, small, tight = false,
+  kernel, own, complete, onExpand, quickChips,
+}: {
+  projectId: string; notebook?: string | null;
+  jobNotice?: ReactNode; own?: boolean; language: Language; setLanguage: (l: Language) => void;
+  showLanguage?: boolean; draft: string; setDraft: (t: string) => void; busy: boolean; problem: string;
+  note?: string; placeholder: string; small?: boolean; tight?: boolean;
+  onRun: () => void; onInterrupt: () => void; running: boolean; input: React.RefObject<CodeBoxHandle | null>;
+  kernel?: ReactNode; complete?: (line: string) => Promise<Completions | null>; onExpand?: () => void;
+  quickChips: QuickIntentChip[];
 }) {
+  const shell = useShell();
+  const canAi = !!shell.codeAssist;
+  const [mode, setMode] = useState<'code' | 'ai'>('code');
+  const [aiIntent, setAiIntent] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [suggestBusy, setSuggestBusy] = useState(false);
+  const [aiProblem, setAiProblem] = useState('');
+  const [aiNote, setAiNote] = useState<{ explanation: string; by: string } | null>(null);
+  const [aiSuggestions, setAiSuggestions] = useState<CodeSuggestionItem[] | null>(null);
+  const aiInput = useRef<HTMLTextAreaElement>(null);
+  const aiComposing = useRef(false);
+
+  // Clear stale AI suggestions if the user switches language.
+  useEffect(() => { setAiSuggestions(null); }, [language, notebook]);
+
+  const switchToAi = (prefill?: string) => {
+    if (!canAi) return;
+    setAiProblem('');
+    if (prefill !== undefined) setAiIntent(prefill);
+    setMode('ai');
+    requestAnimationFrame(() => aiInput.current?.focus());
+  };
+
+  const switchToCode = () => {
+    setAiProblem('');
+    setMode('code');
+    requestAnimationFrame(() => input.current?.focus());
+  };
+
+  const generateWithAi = async (intentText: string, baseCode?: string) => {
+    const cleaned = intentText.trim();
+    if (!shell.codeAssist || !cleaned || aiBusy) return;
+    setAiBusy(true);
+    setAiProblem('');
+    try {
+      const res = await shell.codeAssist({
+        projectId,
+        mode: 'generate',
+        language,
+        intent: cleaned,
+        ...(baseCode?.trim() ? { currentCode: baseCode } : {}),
+        ...(notebook ? { notebook } : {}),
+        locale: uiLocale(),
+      });
+      if (res.code?.trim()) {
+        setDraft(res.code);
+        setAiNote({
+          explanation: res.explanation || cleaned,
+          by: res.model ? `${res.backendName} · ${res.model}` : res.backendName,
+        });
+        setAiIntent('');
+        setMode('code');
+        requestAnimationFrame(() => input.current?.focus());
+      } else {
+        setAiProblem(uiText("The live session could not be reached."));
+      }
+    } catch (err) {
+      setAiProblem(err instanceof Error ? err.message : uiText("The live session could not be reached."));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const fetchAiSuggestions = async () => {
+    if (!shell.codeAssist || suggestBusy) return;
+    setSuggestBusy(true);
+    setAiProblem('');
+    try {
+      const res = await shell.codeAssist({
+        projectId,
+        mode: 'suggest',
+        language,
+        ...(draft.trim() ? { currentCode: draft } : {}),
+        ...(notebook ? { notebook } : {}),
+        locale: uiLocale(),
+      });
+      if (res.suggestions?.length) {
+        setAiSuggestions(res.suggestions);
+      }
+    } catch (err) {
+      setAiProblem(err instanceof Error ? err.message : uiText("The live session could not be reached."));
+    } finally {
+      setSuggestBusy(false);
+    }
+  };
+
+  const applyAiSuggestion = (item: CodeSuggestionItem) => {
+    setDraft(item.code);
+    setAiNote({ explanation: item.intent || item.label, by: uiText("AI next steps") });
+    setMode('code');
+    requestAnimationFrame(() => input.current?.focus());
+  };
+
+  const nlDetected = canAi && mode === 'code' && looksLikeNaturalLanguage(draft);
   const lines = Math.min(small ? 8 : 14, draft.split('\n').length);
   const cleanBar = !showLanguage && !kernel;
-  return <form className={'nb-composer' + (small ? ' small' : '')} onSubmit={event => { event.preventDefault(); onRun(); }}>
+  const shownChips: QuickIntentChip[] = aiSuggestions
+    ? aiSuggestions.map(s => ({ label: s.label, intent: s.intent, code: s.code, fromAi: true }))
+    : quickChips;
+  const activeError = aiProblem || problem;
+
+  const modeSwitch = canAi && (
+    <div className="nb-compose-modes" role="tablist" aria-label={uiText("AI")}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={mode === 'code'}
+        title={uiText("Switch to Code mode")}
+        onClick={switchToCode}
+      >
+        <Icon name="code" size={12} />
+        {!tight && <span>{uiText("Code")}</span>}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={mode === 'ai'}
+        title={uiText("Switch to AI natural-language mode")}
+        onClick={() => switchToAi()}
+      >
+        <Icon name="spark" size={12} />
+        <span>{uiText("AI")}</span>
+      </button>
+    </div>
+  );
+
+  return <form
+    className={'nb-composer' + (small ? ' small' : '')}
+    onSubmit={event => {
+      event.preventDefault();
+      if (mode === 'ai') void generateWithAi(aiIntent, draft);
+      else onRun();
+    }}
+    onKeyDown={event => {
+      if (canAi && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'i') {
+        event.preventDefault();
+        if (mode === 'code') switchToAi(nlDetected ? stripAiPrefix(draft) : undefined);
+        else switchToCode();
+      }
+    }}
+  >
     {jobNotice}
-    <div className={'nb-new' + (cleanBar ? ' clean' : '')}>
+    <div className={'nb-new' + (cleanBar ? ' clean' : '') + (mode === 'ai' ? ' ai-mode' : '')}>
       <div className="nb-gutter" aria-hidden="true"><span className="nb-number"> </span></div>
       {note && <p className="nb-compose-note">{note}</p>}
-      <CodeBox handle={input} value={draft} onChange={setDraft} language={language} wrap lines={lines} label={uiText("New {0} cell, run in {1}", languageName[language], runsIn(language, own))} placeholder={placeholder} onRun={onRun} complete={complete} />
+
+      {mode === 'code' && aiNote && draft.trim() && (
+        <div className="nb-ai-banner">
+          <Icon name="spark" size={12.5} />
+          <strong>{uiText("AI generated")}</strong>
+          <span className="nb-ai-banner-by">{aiNote.by}</span>
+          <span className="nb-ai-banner-text" title={aiNote.explanation}>{aiNote.explanation}</span>
+          {canAi && (
+            <button type="button" className="nb-ai-banner-btn" onClick={() => switchToAi('')}>
+              {uiText("Refine with AI")}
+            </button>
+          )}
+          <button type="button" className="nb-ai-banner-x" aria-label={uiText("Dismiss")} onClick={() => setAiNote(null)}>×</button>
+        </div>
+      )}
+
+      {mode === 'ai' ? (
+        <div className="nb-ai-pane">
+          <div className="nb-ai-chips" role="group" aria-label={uiText("AI next steps")}>
+            {shownChips.map((chip, idx) => (
+              <button
+                key={idx}
+                type="button"
+                className={'nb-ai-chip' + (chip.fromAi ? ' llm' : '')}
+                disabled={aiBusy}
+                title={chip.intent}
+                onClick={() => {
+                  if (chip.code) applyAiSuggestion({ label: chip.label, intent: chip.intent, code: chip.code });
+                  else {
+                    setAiIntent(chip.intent);
+                    void generateWithAi(chip.intent, draft);
+                  }
+                }}
+              >
+                {chip.fromAi && <Icon name="spark" size={11} />}
+                <span>{chip.label}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              className="nb-ai-chip refresh"
+              disabled={suggestBusy || aiBusy}
+              onClick={() => void fetchAiSuggestions()}
+            >
+              <Icon name="spark" size={11} />
+              <span>{suggestBusy ? uiText("Thinking…") : uiText("AI next steps")}</span>
+            </button>
+          </div>
+          <textarea
+            ref={aiInput}
+            className="nb-ai-input"
+            rows={Math.min(4, Math.max(1, aiIntent.split('\n').length))}
+            value={aiIntent}
+            disabled={aiBusy}
+            aria-label={uiText("Switch to AI natural-language mode")}
+            placeholder={uiText("Describe the analysis or chart you want — AI writes runnable {0} code…", languageName[language])}
+            onChange={e => setAiIntent(e.target.value)}
+            onCompositionStart={() => { aiComposing.current = true; }}
+            onCompositionEnd={() => { aiComposing.current = false; }}
+            onKeyDown={e => {
+              if (aiComposing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void generateWithAi(aiIntent, draft);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                switchToCode();
+              }
+            }}
+          />
+        </div>
+      ) : (
+        <CodeBox
+          handle={input}
+          value={draft}
+          onChange={text => { setDraft(text); if (!text.trim()) setAiNote(null); }}
+          language={language}
+          wrap
+          lines={lines}
+          label={uiText("New {0} cell, run in {1}", languageName[language], runsIn(language, own))}
+          placeholder={placeholder}
+          onRun={onRun}
+          complete={complete}
+        />
+      )}
+
       <div className="nb-compose-foot">
+        {modeSwitch}
         {showLanguage && <LanguageChip language={language} own={own} onLanguage={l => { setLanguage(l); input.current?.focus(); }} />}
         {kernel}
-        <small>{uiText("Shift+Enter to run")}</small>
+        {nlDetected && (
+          <button
+            type="button"
+            className="nb-ai-detect-btn"
+            disabled={aiBusy}
+            onClick={() => void generateWithAi(stripAiPrefix(draft))}
+          >
+            <Icon name="spark" size={12} />
+            <span>{aiBusy ? uiText("Generating…") : uiText("Generate {0} with AI", languageName[language])}</span>
+          </button>
+        )}
+        {mode === 'ai' && shell.draftAgent && !tight && (
+          <button
+            type="button"
+            className="text-button nb-ai-agent-link"
+            onClick={() => shell.draftAgent?.(projectId, aiIntent.trim() || uiText("Help with the next analysis step in this {0} notebook.", languageName[language]))}
+          >
+            {uiText("Ask Agent panel")} ↗
+          </button>
+        )}
+        {mode === 'code' && !nlDetected && <small>{uiText("Shift+Enter to run")}</small>}
+        {onExpand && mode === 'code' && (
+          <button type="button" className="nb-compose-expand" aria-label={uiText("Write code in large editor")} title={uiText("Write code in large editor")} onClick={onExpand}>
+            <Icon name="expand" size={13} />
+          </button>
+        )}
         {running && <button type="button" className="secondary" onClick={onInterrupt}>{uiText("Interrupt")}</button>}
-        <button type="submit" className="primary" disabled={busy || !draft.trim()}><Icon name="run" size={12} stroke={2} />{busy ? uiText("Sending…") : uiText("Run")}</button>
+        {mode === 'ai' ? (
+          <button type="submit" className="primary nb-ai-go-btn" disabled={aiBusy || !aiIntent.trim()}>
+            <Icon name="spark" size={12} stroke={2} />
+            <span>{aiBusy ? uiText("Generating…") : uiText("Generate")}</span>
+          </button>
+        ) : (
+          <button type="submit" className="primary" disabled={busy || aiBusy || !draft.trim()}>
+            <Icon name="run" size={12} stroke={2} />
+            {busy ? uiText("Sending…") : uiText("Run")}
+          </button>
+        )}
       </div>
     </div>
-    {problem && <p className="inline-error" role="alert">{problem}</p>}
+    {activeError && <p className="inline-error" role="alert">{activeError}</p>}
   </form>;
 }
 
@@ -831,22 +1363,28 @@ export type Toolbar = (controls: ReactNode) => ReactNode;
 export type NotebookNames = Readonly<Record<string, string>>;
 export function SessionPane({ client, snapshot, prepared, onTaken, onConversation, onObject, beside, linked, toolbar, form, scope, shell, notebook, notebooks }: { toolbar?: Toolbar; client: UiClient; snapshot: UiSnapshot; prepared?: Prepared | null; onTaken?: () => void; onConversation?: (id: string) => void; onObject?: (language: Language, name: string, notebook?: string) => void; scope?: SessionScope; shell?: KernelShell; beside?: Beside; linked?: Linked; form?: NotebookForm; notebook?: string | null; notebooks?: NotebookNames }) {
   const box = useRef<HTMLDivElement>(null);
-  const [wide, setWide] = useState(false), [shown, setShown] = useState(0);
+  const [wide, setWide] = useState(false), [tight, setTight] = useState(false), [shown, setShown] = useState(0);
   // A view the shell hides or moves leaves the page and loses its scroll; each time it shows at
   // a new size it counts, so a reader who was at the newest cell returns there.
   useLayoutEffect(() => {
     const element = box.current;
     if (!element) return;
+    let lastWidth = 0;
     const observer = new ResizeObserver(([entry]) => {
       const width = entry?.contentRect.width;
       if (!width) return;
-      setShown(n => n + 1); setWide(width >= notebookViewLimits.wideViewPx);
+      if (Math.abs(width - lastWidth) > 1) {
+        lastWidth = width;
+        setShown(n => n + 1);
+      }
+      setWide(width >= notebookViewLimits.wideViewPx);
+      setTight(width < notebookViewLimits.tightViewPx);
     });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
   return withShell(shell, <WithFacts snapshot={snapshot}><div className="nb-view" ref={box}>
-    <NotebookBody client={client} snapshot={snapshot} onConversation={onConversation ?? (() => {})} compact={!wide} inView shown={shown} prepared={prepared} onTaken={onTaken} onObject={onObject} beside={beside} linked={linked} toolbar={toolbar} form={form} scope={scope} notebook={notebook} notebooks={notebooks} />
+    <NotebookBody client={client} snapshot={snapshot} onConversation={onConversation ?? (() => {})} compact={!wide} tight={tight} inView shown={shown} prepared={prepared} onTaken={onTaken} onObject={onObject} beside={beside} linked={linked} toolbar={toolbar} form={form} scope={scope} notebook={notebook} notebooks={notebooks} />
   </div></WithFacts>);
 }
 
@@ -855,13 +1393,15 @@ export function SessionPane({ client, snapshot, prepared, onTaken, onConversatio
 export function NotebookPage({ shell, ...props }: Parameters<typeof NotebookBody>[0] & { shell?: KernelShell }) {
   return withShell(shell, <WithFacts snapshot={props.snapshot}><NotebookBody {...props} /></WithFacts>);
 }
-function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks, scope, compact: narrow = false, inView = false, shown = 0, prepared, onTaken, beside = {}, linked, toolbar, form = 'notebook', notebook, notebooks }: {
+function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks, scope, compact: narrow = false, tight = false, inView = false, shown = 0, prepared, onTaken, beside = {}, linked, toolbar, form = 'notebook', notebook, notebooks }: {
   sessionLinks?: Pick<Linked, 'openSession' | 'sessions'>;
-  toolbar?: Toolbar; client: UiClient; snapshot: UiSnapshot; onConversation: (id: string) => void; onObject?: (language: Language, name: string, notebook?: string) => void; compact?: boolean; inView?: boolean; shown?: number; prepared?: Prepared | null; onTaken?: () => void; beside?: Beside; linked?: Linked; form?: NotebookForm;
+  toolbar?: Toolbar; client: UiClient; snapshot: UiSnapshot; onConversation: (id: string) => void; onObject?: (language: Language, name: string, notebook?: string) => void; compact?: boolean; tight?: boolean; inView?: boolean; shown?: number; prepared?: Prepared | null; onTaken?: () => void; beside?: Beside; linked?: Linked; form?: NotebookForm;
   scope?: SessionScope; notebook?: string | null; notebooks?: NotebookNames }) {
+  const shell = useShell();
   const projectId = snapshot.project.id;
   // Linked to the other views, the cells take the whole view at any width.
   const compact = narrow || !!linked;
+  const [modal, setModal] = useState<CodeModalRequest | null>(null);
   const { read, off, problem, again } = useKernel(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
   const { places, setPlaces } = usePlaces(client, projectId, (snapshot.kernelCursor ?? snapshot.cursor));
   const who = useAuthors(snapshot);
@@ -1002,14 +1542,19 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
     return () => observer.disconnect();
   }, [!!read, compact, form]);
 
-  async function run(code: string, lang: Language) {
-    if (!code.trim() || busy) return;
+  async function run(code: string, lang: Language): Promise<string> {
+    if (!code.trim() || busy) return '';
     if (pending.current?.code !== code || pending.current.language !== lang) pending.current = { code, language: lang, changeId: 'notebook-' + crypto.randomUUID() };
     setBusy(true); setRunProblem(''); mark();
     try {
       await call(client, 'kernel.run', { projectId, language: lang, code, changeId: pending.current.changeId, ...(notebook ? { notebook } : {}) });
       pending.current = null; setDraft(''); setNote(''); atEnd.current = true; void again();
-    } catch (error) { setRunProblem(failure(error)); }
+      return '';
+    } catch (error) {
+      const msg = failure(error);
+      setRunProblem(msg);
+      return msg;
+    }
     finally { setBusy(false); }
   }
   // A cell run where it stands: a new cell in the same notebook and language, in that one's place.
@@ -1139,8 +1684,44 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
     {placeChip}
   </div>) : null;
   const kernel = toolbar ? undefined : <>{sessionChip}{placeChip}</>;
-  const composer = (small: boolean) => composing && <Composer own={!!notebook} small={small} showLanguage={!toolbar} jobNotice={jobNotice} language={shownLanguage} setLanguage={chooseLanguage} draft={draft} setDraft={updateDraft} busy={busy} problem={runProblem} note={note} onRun={() => void run(draft, shownLanguage)}
-    running={latest[shownLanguage]?.state === 'busy'} onInterrupt={() => void interrupt(shownLanguage)} input={newCell} placeholder={example(shownLanguage, latest[shownLanguage], checkpoints[shownLanguage])} kernel={kernel} complete={completeIn(shownLanguage, notebook ?? undefined)} />;
+  const openCellModal = (cell: Cell, authorName: string, editable: boolean, initialDraft?: string) => {
+    setModal({ mode: 'cell', cell, authorName, editable, initialDraft });
+  };
+  const openComposerModal = () => {
+    setModal({ mode: 'composer', language: shownLanguage, initialDraft: draft });
+  };
+  const narrowGuide = (tight && shell.maximizePane && !shell.paneMaximized) ? (
+    <div className="nb-narrow-guide" role="status">
+      <span className="nb-narrow-guide-copy">
+        <strong>{uiText("Compact view")}</strong>
+        <span>· {uiText("Click code to open in large editor")}</span>
+      </span>
+      <button type="button" className="nb-guide-btn" onClick={() => shell.maximizePane?.()}>
+        <Icon name="expand" size={12} stroke={2} />
+        <span>{uiText("Maximize pane")}</span>
+      </button>
+    </div>
+  ) : null;
+  const quickChips = useMemo(
+    () => buildQuickIntentChips(shownLanguage, latest[shownLanguage], checkpoints[shownLanguage], cells.at(-1)),
+    [shownLanguage, latest, checkpoints, cells],
+  );
+  const composer = (small: boolean) => composing && <Composer projectId={projectId} notebook={notebook} own={!!notebook} small={small} tight={tight} showLanguage={!toolbar} jobNotice={jobNotice} language={shownLanguage} setLanguage={chooseLanguage} draft={draft} setDraft={updateDraft} busy={busy} problem={runProblem} note={note} onRun={() => void run(draft, shownLanguage)}
+    running={latest[shownLanguage]?.state === 'busy'} onInterrupt={() => void interrupt(shownLanguage)} input={newCell} placeholder={composerPlaceholder(shownLanguage, !!shell.codeAssist, tight)} kernel={kernel} complete={completeIn(shownLanguage, notebook ?? undefined)} onExpand={openComposerModal} quickChips={quickChips} />;
+  const codeModal = modal && (
+    <CodeWorkbenchModal
+      request={modal}
+      projectId={projectId}
+      notebook={notebook}
+      onClose={() => setModal(null)}
+      onSyncComposerDraft={updateDraft}
+      onChangeComposerLanguage={l => chooseLanguage(l)}
+      onRunCell={composing ? runInPlace : undefined}
+      onRunNew={composing ? run : undefined}
+      complete={completeIn}
+      onObject={openObject}
+    />
+  );
   const nothing = scope?.at != null ? uiText("No cells by then.")
     : !scope && currentSession && currentSession.state !== 'ended'
       ? [languageName[shownLanguage], currentSession.state === 'starting' ? uiText("is starting") : currentSession.state === 'busy' ? uiText("is busy") : uiText("is ready"),
@@ -1181,9 +1762,10 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
         running={latest[shownLanguage]?.state === 'busy'} onRun={code => void run(code, shownLanguage)} onInterrupt={() => void interrupt(shownLanguage)} onClear={() => setCleared(rows.at(-1)?.at ?? Date.now())} complete={completeIn(shownLanguage, notebook ?? undefined)} />}
     </div>;
   }
-  if (compact) return <div className={'nb-page compact' + (linked ? ' linked' : '') + (narrow ? '' : ' roomy')} data-rho-view-state={paneState} ref={page} onPointerDownCapture={mark} onFocusCapture={mark}>
+  if (compact) return <div className={'nb-page compact' + (linked ? ' linked' : '') + (narrow ? '' : ' roomy') + (tight ? ' tight' : '')} data-rho-view-state={paneState} ref={page} onPointerDownCapture={mark} onFocusCapture={mark}>
     {barred}
     <div className="nb-main">
+      {narrowGuide}
       {problem && <p className="inline-error" role="alert">{problem}</p>}
       {live.length > 0 && !beside.variables && !linked && <details className="nb-strip">
         <summary>{live.map(l => <span key={l} className={'nb-strip-session ' + latest[l]!.state}><span className="nb-dot" aria-hidden="true" />{versionOf(latest[l]!)} · {latest[l]!.state === 'busy' ? uiText("running") : latest[l]!.state} · {latest[l]!.variables.length} {latest[l]!.variables.length === 1 ? uiText("value") : uiText("values")}</span>)}</summary>
@@ -1192,16 +1774,18 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
       {!read ? <p className="nb-empty-line">{uiText("Reading the live sessions…")}</p>
         : !cells.length ? <p className="nb-empty-line">{nothing}</p>
         : <ol className="nb-cells" ref={list}><PlotSessions.Provider value={composing ? read : null}>{rows.map(row => 'cell' in row
-          ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} reveal={reveal} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} onPlot={linked && current.has(row.cell.sessionId) ? linked.plot : undefined} plotNumber={plotNumber} mixed={mixed} />
+          ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} reveal={reveal} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} onPlot={linked && current.has(row.cell.sessionId) ? linked.plot : undefined} plotNumber={plotNumber} mixed={mixed} tight={tight} onOpenModal={openCellModal} />
           : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider></ol>}
       {read && read.omitted > 0 && linked && <p className="nb-note">{read.omitted} {uiText("earlier")} {read.omitted === 1 ? uiText("cell is") : uiText("cells are")} {uiText("kept but not shown.")}</p>}
       {askProblem && <p className="inline-error" role="alert">{askProblem}</p>}
       {composer(!narrow ? false : true)}
     </div>
+    {codeModal}
   </div>;
   return <div className={'nb-page' + (inView ? ' in-view' : '')} data-rho-view-state={paneState} ref={page} onPointerDownCapture={mark} onFocusCapture={mark}>
     {barred}
     <div className="nb-main">
+      {narrowGuide}
       {problem && <p className="inline-error" role="alert">{problem}</p>}
       {!read ? <p className="nb-empty-line">{uiText("Reading the live sessions…")}</p>
         : !cells.length ? inView ? <p className="nb-empty-line">{nothing}</p> : <div className="nb-empty">
@@ -1209,11 +1793,12 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
           <p>{uiText("When the Agent runs R or Python in this project's live sessions, each cell shows here with its purpose, its code, what it printed, its plots and the values it left. Your own cells run in the same sessions, so you can look at what the Agent made.")}</p>
         </div>
         : <ol className="nb-cells" ref={list}><PlotSessions.Provider value={composing ? read : null}>{rows.map(row => 'cell' in row
-          ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} reveal={reveal} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} mixed={mixed} />
+          ? <CellView key={row.key} cell={row.cell} earlier={row.earlier} reveal={reveal} elsewhere={elsewhere(row.cell)} author={who(row.cell.by)} who={who} client={client} projectId={projectId} now={now} onRun={composing ? runInPlace : undefined} complete={completeCell} onConversation={onConversation} onObject={current.has(row.cell.sessionId) ? openObject : undefined} relations={relations.bySession.get(row.cell.sessionId)} onCell={show} mixed={mixed} tight={tight} onOpenModal={openCellModal} />
           : <Mark key={row.key} session={row.session} edge={row.edge} who={who} checkpoint={checkpoints[row.session.language]} />)}</PlotSessions.Provider></ol>}
       {read && read.omitted > 0 && <p className="nb-note">{read.omitted} {uiText("earlier")} {read.omitted === 1 ? uiText("cell is") : uiText("cells are")} {uiText("kept but not shown.")}</p>}
       {composer(false)}
     </div>
+    {codeModal}
     <aside className="nb-rail" aria-label={uiText("Live sessions")}>
       <section className="nb-rail-section" aria-labelledby="nb-sessions">
         <header><h2 id="nb-sessions">{uiText("Sessions")}</h2></header>

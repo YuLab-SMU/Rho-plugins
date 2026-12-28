@@ -1343,6 +1343,120 @@ const styles = `/* Rho table view: crisp data density, aligned toolbar controls,
   box-shadow: inset 3px 0 0 #d97706;
   transition: background-color 0.35s ease;
 }
+
+.rho-obj-table.stale .rho-table-stage {
+  opacity: 0.62;
+}
+
+.rho-obj-meta-extra {
+  font-size: 11.5px;
+  color: var(--color-meta, #68736f);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 480px) {
+  .rho-obj-meta-extra {
+    display: none;
+  }
+}
+
+.rho-obj-use-btn {
+  order: 2;
+}
+
+@container (max-width: 420px) {
+  .rho-obj-action-btn > span {
+    display: none;
+  }
+  .rho-obj-action-btn {
+    padding-inline: 5px;
+  }
+}
+
+.rho-obj-trail {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rho-obj-crumb {
+  min-height: 0;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--color-accent-strong, #164e3c);
+  font: inherit;
+  cursor: pointer;
+}
+
+.rho-obj-crumb:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.rho-obj-crumb:disabled {
+  color: var(--color-ink, #202927);
+  cursor: default;
+}
+
+.rho-obj-sep {
+  padding: 0 2px;
+  color: var(--color-meta, #68736f);
+  font-weight: 400;
+}
+
+.rho-obj-col-jump {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+.rho-obj-col-jump-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.rho-obj-col-jump-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rho-table-col-meta {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--color-meta, #68736f);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.rho-col-rowlabel {
+  color: var(--color-muted, #596560);
+  font-weight: 500;
+}
+
+.rho-table-copied-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--color-accent-soft, #e5f1e9);
+  color: var(--color-accent-strong, #164e3c);
+  font-size: 11px;
+  font-weight: 600;
+}
 `;
 
 let added = false;

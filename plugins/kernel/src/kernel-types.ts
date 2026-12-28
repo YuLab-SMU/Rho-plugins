@@ -119,7 +119,8 @@ export interface KernelRunReceipt {
   session?: SessionRecord;
 }
 export type Completion = { label: string; type: typeof completionTypes[number] };
-export type InspectInput = { language: Language; notebook?: string; name: string; path?: number[]; offset?: number; limit?: number; sort?: { column: number; descending: boolean }; picture?: boolean; snapshot?: boolean };
+export type InspectFilter = { column: number; op: 'eq' | 'contains' | 'lt' | 'gt' | 'isNull'; value?: string | number | boolean | null };
+export type InspectInput = { language: Language; notebook?: string; name: string; path?: number[]; offset?: number; limit?: number; sort?: { column: number; descending: boolean }; filter?: InspectFilter; picture?: boolean; snapshot?: boolean };
 
 export interface LeaseFile {
   sessionId: string;

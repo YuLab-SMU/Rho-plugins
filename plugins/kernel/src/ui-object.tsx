@@ -1,5 +1,5 @@
 import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { languageNames, type Language } from './explore-code.js';
 import { Icon, type IconName } from './ui-icons.js';
 import { call, clock, type KernelShell, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
@@ -21,7 +21,7 @@ const kinds: Record<Described['kind'], { icon: IconName; name: string }> = {
 const when = (iso: string) => clock(Date.parse(iso));
 
 // A value of a notebook's session (notebook: its identity; none for the project's notebook).
-export function ObjectView({ client, snapshot, language, name, notebook, shell, toolbar, onUse }: { client: UiClient; snapshot: UiSnapshot; language: Language; name: string; notebook?: string | null; shell?: KernelShell; toolbar?: (controls: ReactNode) => ReactNode; onUse?: (expression: string) => void }) {
+export function ObjectView({ viewId, active = true, client, snapshot, language, name, notebook, shell, toolbar, onUse }: { viewId?: string; active?: boolean; client: UiClient; snapshot: UiSnapshot; language: Language; name: string; notebook?: string | null; shell?: KernelShell; toolbar?: (controls: ReactNode) => ReactNode; onUse?: (expression: string) => void }) {
   const projectId = snapshot.project.id, session = languageNames[language];
   const [path, setPath] = useState<number[]>([]);
   const [offset, setOffset] = useState(0);
@@ -40,22 +40,45 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
-    const observer = new ResizeObserver(([entry]) => setVisible((entry?.contentRect.width ?? 0) > 0));
+    let shown = true;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = (entry?.contentRect.width ?? 0) > 0;
+      if (next !== shown) { shown = next; setVisible(next); }
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  const hasRichTable = !!shell?.objectTable;
+  const initialLimit = hasRichTable ? 200 : objectViewLimits.rows;
   // The sessions changed (a cell ran, a session ended): read again. A reading answered while
   // the view moved on is dropped.
   useEffect(() => {
     if (!visible) return;
     let live = true;
-    call(client, 'kernel.inspect', { projectId, snapshot: true, language, ...(notebook ? { notebook } : {}), name, path, offset, limit: objectViewLimits.rows, picture: true, ...(sort ? { sort } : {}) }).then(answer => {
+    call(client, 'kernel.inspect', { projectId, snapshot: true, language, ...(notebook ? { notebook } : {}), name, path, offset, limit: initialLimit, picture: true, ...(sort ? { sort } : {}) }).then(answer => {
       if (!live) return;
       setReading(answer); setProblem('');
       if (answer.state === 'shown') setKept({ key, reading: answer });
     }, error => { if (live) setProblem(error instanceof Error ? error.message : uiText("The value could not be read.")); });
     return () => { live = false; };
-  }, [key, (snapshot.kernelCursor ?? snapshot.cursor), again, visible]);
+  }, [key, (snapshot.kernelCursor ?? snapshot.cursor), again, visible, initialLimit]);
+  const readTablePage = useCallback(async (req: {
+    offset: number;
+    limit: number;
+    sort: { column: number; descending: boolean } | null;
+    filter: { column: number; op: 'eq' | 'contains' | 'lt' | 'gt' | 'isNull'; value?: string | number | boolean | null } | null;
+  }) => {
+    const answer = await call(client, 'kernel.inspect', {
+      projectId, snapshot: true, language, ...(notebook ? { notebook } : {}), name, path,
+      offset: req.offset, limit: Math.min(200, Math.max(1, req.limit)), picture: false,
+      ...(req.sort ? { sort: req.sort } : {}),
+      ...(req.filter ? { filter: req.filter } : {}),
+    });
+    setReading(prev => prev && prev.state === 'shown' && answer.state === 'shown' ? answer : answer);
+    if (answer.state === 'shown' && answer.object?.table) return answer.object.table;
+    if (answer.problem) throw new Error(answer.problem);
+    return null;
+  }, [client, projectId, language, notebook, name, at]);
   useEffect(() => {
     if ((reading?.state !== 'busy' && !reading?.runningCell) || !visible) { setBusyCell(null); return; }
     let live = true;
@@ -114,8 +137,12 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
     {onUse && (reading?.state === 'shown' || reading?.state === 'busy') && <button className="ov-use-btn" onClick={() => onUse(object.expression)}>{uiText("Use in Notebook")}</button>}
   </div>}</>;
   const isTable = object?.kind === 'table';
-  return <div className={'ov' + (isTable ? ' ov-is-table' : '') + (note && object && reading?.state !== 'shown' ? ' stale' : '')} ref={root}>
-    {toolbar ? toolbar(barControls) : <header className="ov-head">
+  const useRichTable = isTable && !!object?.table && !!shell?.objectTable;
+  const stale = !!(note && object && reading?.state !== 'shown');
+  const allowUse = !!(onUse && (reading?.state === 'shown' || reading?.state === 'busy'));
+  const tableRevision = shown ? `${shown.sessionId ?? ''}:${shown.afterCell}:${shown.readAt}:${at}` : at;
+  return <div className={'ov' + (isTable ? ' ov-is-table' : '') + (stale ? ' stale' : '')} ref={root}>
+    {!useRichTable && (toolbar ? toolbar(barControls) : <header className="ov-head">
       <nav className="ov-trail" aria-label={uiText("Where in the value")}>
         <button className="ov-crumb" disabled={!path.length} onClick={() => go([])}>{name}</button>
         {trail.map((step, i) => <span key={i}><span className="ov-sep" aria-hidden="true">›</span><button className="ov-crumb" disabled={i === trail.length - 1} onClick={() => go(path.slice(0, i + 1))}>{step.name}</button></span>)}
@@ -123,13 +150,37 @@ export function ObjectView({ client, snapshot, language, name, notebook, shell, 
       {object && <p className="ov-meta"><Icon name={kinds[object.kind].icon} size={13} stroke={2} /><span>{kinds[object.kind].name}</span><span>{object.type}{object.size && object.kind !== 'model' ? ' · ' + object.size : ''}</span>
         <span title={(uiText("Read") + " ") + new Date(shown!.readAt).toLocaleString()}>{session} {uiText("· after cell")} {shown!.afterCell} · {when(shown!.readAt)}</span></p>}
       {object && <div className="ov-actions"><code className="ov-expression" title={uiText("The code that reaches this value")}>{object.expression}</code>
-        {onUse && (reading?.state === 'shown' || reading?.state === 'busy') && <button className="secondary" onClick={() => onUse(object.expression)}>{uiText("Use in Notebook")}</button>}</div>}
-    </header>}
+        {allowUse && <button className="secondary" onClick={() => onUse!(object.expression)}>{uiText("Use in Notebook")}</button>}</div>}
+    </header>)}
     {(note || problem) && <p className={'ov-note' + (!problem && (reading?.state === 'busy' || reading?.state === 'shown') ? '' : ' problem')} role="status">{problem || note}
       {busyCell && <button type="button" className="secondary" disabled={interrupting} onClick={() => void interruptBusy()}>{interrupting ? uiText("Interrupting…") : uiText("Interrupt")}</button>}
       {reading?.state === 'none' && <button className="secondary" disabled={restoring} onClick={() => void restore()}>{restoring ? uiText("Restoring…") : uiText("Restore {0} session", session)}</button>}
       {(problem || ['timeout', 'failed', 'ended'].includes(reading?.state ?? '')) && <button className="text-button" onClick={() => setAgain(n => n + 1)}>{uiText("Read again")}</button>}</p>}
-    {!object ? (!reading && !problem ? <p className="ov-empty">{uiText("Reading")} {name}…</p> : null) : <Body object={object} client={client} projectId={projectId} cursor={(snapshot.kernelCursor ?? snapshot.cursor)} shell={shell} compactTable={!!toolbar} sort={sort} onSort={column => { setSort(s => s?.column !== column ? { column, descending: false } : !s.descending ? { column, descending: true } : null); setOffset(0); }} onPage={setOffset} onPart={index => go([...path, index])} />}
+    {!object ? (!reading && !problem ? <p className="ov-empty">{uiText("Reading")} {name}…</p> : null) : useRichTable ? (
+      <div className="ov-rich-table">
+        {shell!.objectTable!({
+          viewId,
+          active: active && visible,
+          language,
+          name,
+          expression: object.expression,
+          type: object.type,
+          size: object.size,
+          path,
+          trail,
+          afterCell: shown!.afterCell,
+          readAt: shown!.readAt,
+          missingSummary: missingFact?.value,
+          initialTable: object.table!,
+          revision: tableRevision,
+          readPage: readTablePage,
+          toolbar,
+          onTrail: go,
+          onUse: allowUse ? onUse : undefined,
+          stale,
+        })}
+      </div>
+    ) : <Body object={object} client={client} projectId={projectId} cursor={(snapshot.kernelCursor ?? snapshot.cursor)} shell={shell} compactTable={!!toolbar} sort={sort} onSort={column => { setSort(s => s?.column !== column ? { column, descending: false } : !s.descending ? { column, descending: true } : null); setOffset(0); }} onPage={setOffset} onPart={index => go([...path, index])} />}
   </div>;
 }
 

@@ -540,6 +540,7 @@ size_of <- function(x) { d <- dim(primed(x)); if (!is.null(d)) paste(d, collapse
 # A page of values as R prints them in a table, each cut to a cell's width.
 # A column of results (coefficients) has each value at its own precision, without padding.
 cells <- function(v, width, each = FALSE) {
+  if (length(v) == 0) return(character(0))
   out <- if (is.factor(v)) as.character(v)
     else if (is.list(v)) vapply(v, function(e) paste0("<", class(e)[1], if (length(e) != 1) paste0(" ", length(e)) else "", ">"), "")
     else if (is.double(v)) if (each) vapply(v, function(e) format(e, digits = 6), "") else format(v, digits = 6, trim = TRUE)
@@ -558,19 +559,56 @@ column_summary <- function(v, limits) {
   if (is.character(v) && n <= limits$maxSortRows) return(paste(length(unique(v)), "distinct"))
   ""
 }
-# One page of a table's rows, in the order asked for; the row labels name the rows as they are.
+# One page of a table's rows, optionally filtered and ordered; the row labels name the rows as they are.
 table_page <- function(df, msg, labels = NULL, each = FALSE) {
   limits <- msg$limits
   n <- nrow(df); total <- ncol(df); shown <- seq_len(min(total, limits$maxColumns))
-  ordering <- seq_len(n); sorted <- NULL; refused <- NULL
-  if (!is.null(msg$sort) && msg$sort$column + 1 <= total) {
-    if (n > limits$maxSortRows) refused <- paste("Sorting takes at most", limits$maxSortRows, "rows.")
-    else { ordering <- order(df[[msg$sort$column + 1]], decreasing = isTRUE(msg$sort$descending), na.last = TRUE); sorted <- msg$sort }
-  }
-  offset <- min(msg$offset, max(0, n - 1)); rows <- if (n) ordering[seq(offset + 1, min(n, offset + msg$limit))] else integer(0)
   if (is.null(labels)) labels <- if (.row_names_info(df) > 0) rownames(df) else as.character(seq_len(n))
+  matched <- seq_len(n); filtered_by <- NULL; filter_refused <- NULL
+  if (!is.null(msg$filter)) {
+    fcol <- msg$filter$column; fop <- msg$filter$op; fval <- msg$filter$value
+    if (n > limits$maxSortRows) filter_refused <- paste("Filtering takes at most", limits$maxSortRows, "rows.")
+    else if (is.numeric(fcol) && length(fcol) == 1 && (fcol == -1 || (fcol >= 0 && fcol + 1 <= total))) {
+      vec <- if (fcol < 0) as.character(labels) else df[[fcol + 1]]
+      keep <- if (identical(fop, "isNull")) {
+        if (is.list(vec)) vapply(vec, is.null, logical(1))
+        else is.na(vec) | (!is.numeric(vec) & !is.logical(vec) & !nzchar(trimws(as.character(vec))))
+      } else if (identical(fop, "contains")) {
+        needle <- tolower(as.character(if (is.null(fval)) "" else fval))
+        !is.na(vec) & grepl(needle, tolower(as.character(vec)), fixed = TRUE)
+      } else if (identical(fop, "eq")) {
+        if (is.numeric(vec)) {
+          target <- suppressWarnings(as.numeric(fval))
+          if (is.na(target)) rep(FALSE, n) else !is.na(vec) & vec == target
+        } else if (is.logical(vec)) {
+          target <- if (is.logical(fval)) fval else identical(tolower(as.character(fval)), "true")
+          !is.na(vec) & vec == target
+        } else {
+          !is.na(vec) & as.character(vec) == as.character(if (is.null(fval)) "" else fval)
+        }
+      } else if (identical(fop, "lt") || identical(fop, "gt")) {
+        numv <- if (is.numeric(vec)) vec else suppressWarnings(as.numeric(as.character(vec)))
+        target <- suppressWarnings(as.numeric(fval))
+        if (is.na(target)) rep(FALSE, n) else !is.na(numv) & (if (identical(fop, "lt")) numv < target else numv > target)
+      } else rep(TRUE, n)
+      matched <- which(!is.na(keep) & keep)
+      filtered_by <- msg$filter
+    }
+  }
+  m <- length(matched)
+  ordering <- matched; sorted <- NULL; refused <- NULL
+  if (!is.null(msg$sort) && (msg$sort$column == -1 || (msg$sort$column >= 0 && msg$sort$column + 1 <= total))) {
+    if (n > limits$maxSortRows) refused <- paste("Sorting takes at most", limits$maxSortRows, "rows.")
+    else if (m > 0) {
+      key <- if (msg$sort$column < 0) as.character(labels[matched]) else df[[msg$sort$column + 1]][matched]
+      ordering <- matched[order(key, decreasing = isTRUE(msg$sort$descending), na.last = TRUE)]
+      sorted <- msg$sort
+    } else sorted <- msg$sort
+  }
+  offset <- if (m > 0) min(msg$offset, max(0, m - 1)) else 0
+  rows <- if (m > 0) ordering[seq(offset + 1, min(m, offset + msg$limit))] else integer(0)
   names_ <- names(df); if (is.null(names_)) names_ <- paste0("V", seq_len(total))
-  list(rows = n, columnsTotal = total, offset = offset, rowLabels = strings(labels[rows]), sort = sorted, sortRefused = refused,
+  list(rows = n, filtered = m, columnsTotal = total, offset = offset, rowLabels = strings(labels[rows]), sort = sorted, sortRefused = refused, filter = filtered_by, filterRefused = filter_refused,
        columns = lapply(shown, function(j) { v <- df[[j]]
          list(name = names_[j], type = class(v)[1], numeric = is.numeric(v), missing = sum(is.na(v)), summary = column_summary(v, limits), values = strings(cells(v[rows], limits$maxCellChars, each))) }))
 }
@@ -656,7 +694,7 @@ describe_value <- function(x, msg, name, code, trail) {
       counts <- sort(table(v, useNA = "ifany"), decreasing = TRUE)
       df <- data.frame(value = names(counts), count = as.integer(counts), check.names = FALSE, stringsAsFactors = FALSE)
       fact("Distinct", nrow(df))
-      first <- msg; first$offset <- 0; first$sort <- NULL
+      first <- msg; first$offset <- 0; first$sort <- NULL; first$filter <- NULL
       out$table <- table_page(df, first)
     }
     total <- length(v); offset <- min(msg$offset, max(0, total - 1)); at <- if (total) seq(offset + 1, min(total, offset + msg$limit)) else integer(0)

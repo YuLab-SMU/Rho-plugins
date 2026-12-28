@@ -29,8 +29,10 @@ export interface Inspected {
     children?: { items: { expression: string; index: number; name: string; size: string; summary: string; type: string }[]; offset: number; total: number };
     table?: {
       columns: { missing: number; name: string; numeric: boolean; summary: string; type: string; values: string[] }[];
-      columnsTotal: number; offset: number; rowLabels: string[]; rows: number;
+      columnsTotal: number; offset: number; rowLabels: string[]; rows: number; filtered?: number;
       sort?: { column: number; descending: boolean } | null; sortRefused?: string | null;
+      filter?: { column: number; op: 'eq' | 'contains' | 'lt' | 'gt' | 'isNull'; value?: string | number | boolean | null } | null;
+      filterRefused?: string | null;
     };
     text?: { cut: boolean; label: string; text: string };
     values?: { items: { name: string | null; value: string }[]; offset: number; total: number };
@@ -79,7 +81,7 @@ export interface Completions { from: number; items: ReadonlyArray<{ label: strin
 // cursor. It tells each change, runs on Shift+Enter (or Enter with Ctrl or Cmd) and leaves on
 // Escape when given onCancel. The page owns how it looks and its keys beyond those.
 export interface CodeBoxOptions {
-  language: string; value: string; label: string; placeholder?: string; wrap?: boolean;
+  language: string; value: string; label: string; placeholder?: string; wrap?: boolean; lineNumbers?: boolean; highlightActiveLine?: boolean;
   onChange(value: string): void; onRun?(): void; onCancel?(): boolean | void;
   onEnter?(value: string, cursor: number): boolean;
   onHistory?(direction: 'up' | 'down', value: string, cursor: number): boolean;
@@ -87,19 +89,74 @@ export interface CodeBoxOptions {
   complete?(line: string): Promise<Completions | null>;
 }
 export interface CodeBox {
-  setValue(value: string): void; update(now: { language?: string; label?: string; placeholder?: string }): void;
+  setValue(value: string): void; update(now: { language?: string; label?: string; placeholder?: string; wrap?: boolean }): void;
   // Takes the keyboard, at the end of the code or at a point of the page.
   focus(at?: { x: number; y: number }): void; destroy(): void;
 }
+export interface ObjectTableSlot {
+  viewId?: string;
+  active?: boolean;
+  language: 'r' | 'python';
+  name: string;
+  expression: string;
+  type: string;
+  size: string;
+  path: number[];
+  trail: { index: number; name: string }[];
+  afterCell: number;
+  readAt: string;
+  missingSummary?: string;
+  initialTable: NonNullable<NonNullable<Inspected['object']>['table']>;
+  revision: string;
+  readPage: (req: {
+    offset: number;
+    limit: number;
+    sort: { column: number; descending: boolean } | null;
+    filter: { column: number; op: 'eq' | 'contains' | 'lt' | 'gt' | 'isNull'; value?: string | number | boolean | null } | null;
+  }) => Promise<NonNullable<NonNullable<Inspected['object']>['table']> | null>;
+  toolbar?: (controls: ReactNode) => ReactNode;
+  onTrail?: (nextPath: number[]) => void;
+  onUse?: (expression: string) => void;
+  stale?: boolean;
+}
+export interface CodeSuggestionItem {
+  label: string;
+  intent: string;
+  code: string;
+}
+export interface CodeAssistRequest {
+  projectId: string;
+  mode: 'generate' | 'suggest';
+  language: 'r' | 'python';
+  intent?: string;
+  currentCode?: string;
+  notebook?: string;
+  locale?: string;
+}
+export interface CodeAssistResult {
+  mode: 'generate' | 'suggest';
+  code?: string;
+  explanation?: string;
+  suggestions?: CodeSuggestionItem[];
+  backend: string;
+  backendName: string;
+  model: string | null;
+  durationMs: number;
+}
 export interface KernelShell {
   draftAgent?(projectId: string, message: string): void;
+  codeAssist?(request: CodeAssistRequest): Promise<CodeAssistResult>;
   highlight?(code: string, language: string): Promise<DocumentFragment | null>;
   codeBox?(parent: HTMLElement, options: CodeBoxOptions): Promise<CodeBox>;
   openPath?(path: string): void;
   markdown?(text: string): ReactNode;
   figure?(slot: FigureSlot): ReactNode;
+  objectTable?(slot: ObjectTableSlot): ReactNode;
   // A project image file as a URL this page can show, or null when it cannot be read.
   imageUrl?(path: string): Promise<string | null>;
+  // Optional workspace-level pane maximize toggle for narrow Notebook panes.
+  maximizePane?(): void;
+  paneMaximized?: boolean;
 }
 const Shell = createContext<KernelShell>({});
 export const ShellProvider = Shell.Provider;

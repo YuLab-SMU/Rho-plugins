@@ -594,26 +594,72 @@ def table_page(frame, msg, labels=None):
     limits = msg['limits']
     if not isinstance(frame, pd.DataFrame): frame = pd.DataFrame(frame)
     n, total = frame.shape
+    if labels is None: labels = [str(label) for label in frame.index]
+    matched = list(range(n))
+    filtered_by, filter_refused = None, None
+    flt = msg.get('filter')
+    if flt and isinstance(flt, dict):
+        fcol = flt.get('column')
+        fop = flt.get('op')
+        fval = flt.get('value')
+        if n > limits['maxSortRows']:
+            filter_refused = f"Filtering takes at most {limits['maxSortRows']} rows."
+        elif isinstance(fcol, int) and -1 <= fcol < total:
+            series = pd.Series(labels) if fcol < 0 else frame.iloc[:, fcol].reset_index(drop=True)
+            is_num = bool(pd.api.types.is_numeric_dtype(series)) and not pd.api.types.is_bool_dtype(series)
+            is_bool = bool(pd.api.types.is_bool_dtype(series))
+            if fop == 'isNull':
+                if is_num or is_bool: mask = series.isna()
+                else: mask = series.isna() | (series.astype(str).str.strip() == '')
+            elif fop == 'contains':
+                needle = '' if fval is None else str(fval).lower()
+                mask = series.notna() & series.astype(str).str.lower().str.contains(needle, regex=False)
+            elif fop == 'eq':
+                if is_num:
+                    try: target = float(fval)
+                    except (TypeError, ValueError): target = None
+                    mask = pd.Series([False] * n) if target is None else (series.notna() & (series == target))
+                elif is_bool:
+                    target = fval if isinstance(fval, bool) else str(fval).lower() == 'true'
+                    mask = series.notna() & (series == target)
+                else:
+                    mask = series.notna() & (series.astype(str) == ('' if fval is None else str(fval)))
+            elif fop in ('lt', 'gt'):
+                numv = series if is_num else pd.to_numeric(series, errors='coerce')
+                try: target = float(fval)
+                except (TypeError, ValueError): target = None
+                if target is None: mask = pd.Series([False] * n)
+                else: mask = numv.notna() & ((numv < target) if fop == 'lt' else (numv > target))
+            else:
+                mask = pd.Series([True] * n)
+            matched = [i for i, keep in enumerate(mask.tolist()) if bool(keep)]
+            filtered_by = flt
+    m = len(matched)
     order, sorted_, refused = None, None, None
     sort = msg.get('sort')
-    if sort and sort.get('column', -1) < total:
+    if sort and isinstance(sort.get('column'), int) and -1 <= sort['column'] < total:
         if n > limits['maxSortRows']: refused = f"Sorting takes at most {limits['maxSortRows']} rows."
-        else:
-            column = frame.iloc[:, sort['column']].reset_index(drop=True)
-            order = list(column.sort_values(ascending=not sort.get('descending'), na_position='last', kind='mergesort').index)
+        elif m > 0:
+            if sort['column'] < 0:
+                order = sorted(matched, key=lambda idx: labels[idx], reverse=bool(sort.get('descending')))
+            else:
+                sub = frame.iloc[matched, sort['column']].reset_index(drop=True)
+                rel = list(sub.sort_values(ascending=not sort.get('descending'), na_position='last', kind='mergesort').index)
+                order = [matched[r] for r in rel]
             sorted_ = sort
-    offset = min(msg['offset'], max(0, n - 1))
-    positions = (order if order is not None else range(n))[offset:offset + msg['limit']]
+        else:
+            sorted_ = sort
+    offset = min(msg['offset'], max(0, m - 1)) if m > 0 else 0
+    positions = (order if order is not None else matched)[offset:offset + msg['limit']] if m > 0 else []
     positions = list(positions)
     page = frame.iloc[positions]
-    if labels is None: labels = [str(label) for label in frame.index]
     columns = []
     for j in range(min(total, limits['maxColumns'])):
         column = frame.iloc[:, j]
         numeric = bool(pd.api.types.is_numeric_dtype(column)) and not pd.api.types.is_bool_dtype(column)
         values = ['NaN' if numeric and pd.isna(v) else cell_text(v, limits['maxCellChars']) for v in page.iloc[:, j].tolist()]
         columns.append({'name': str(frame.columns[j]), 'type': str(column.dtype), 'numeric': numeric, 'missing': int(column.isna().sum()), 'summary': column_summary(column, limits), 'values': values})
-    return {'rows': n, 'columnsTotal': total, 'offset': offset, 'rowLabels': [labels[p] for p in positions], 'sort': sorted_, 'sortRefused': refused, 'columns': columns}
+    return {'rows': n, 'filtered': m, 'columnsTotal': total, 'offset': offset, 'rowLabels': [labels[p] for p in positions], 'sort': sorted_, 'sortRefused': refused, 'filter': filtered_by, 'filterRefused': filter_refused, 'columns': columns}
 
 def parts(value):
     """The parts a value is made of, and how code reaches each: (names, get(i), code(expr, i))."""
@@ -703,7 +749,7 @@ def describe_value(value, msg, name, code, trail):
         elif total > 1 and total <= limits['maxSortRows']:
             counts = series.astype(str).value_counts(dropna=False)
             fact('Distinct', len(counts))
-            first = dict(msg, offset=0, sort=None)
+            first = dict(msg, offset=0, sort=None, filter=None)
             out['table'] = table_page((pd or __import__('pandas')).DataFrame({'value': counts.index.astype(str), 'count': counts.values}), first, [str(i + 1) for i in range(len(counts))])
         offset = min(msg['offset'], max(0, total - 1))
         labelled = not isinstance(series.index, (pd or __import__('pandas')).RangeIndex)

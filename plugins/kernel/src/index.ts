@@ -1025,7 +1025,7 @@ export class KernelHost {
       const cached = live.previews?.get(page);
       if (cached) return show(JSON.parse(cached.toString()), 'Cached preview');
       const v = live.record.variables.find(v => v.name === input.name);
-      if (v && !input.path?.length && !input.offset && !input.sort) {
+      if (v && !input.path?.length && !input.offset && !input.sort && !input.filter) {
         const drawing = input.picture && live.drawings?.get(v.name);
         const png = drawing && drawing.number === afterCell && await this.plot(drawing.cellId, drawing.plot).catch(() => null);
         const picture = png && Buffer.byteLength(png.data, 'base64') <= this.limits.inspectPictureBytes ?
@@ -1120,7 +1120,7 @@ export class KernelHost {
   // What a reading asks its session, or the session's fork.
   private question(input: InspectInput, skipFigure = false) {
     const limits = this.limits;
-    return { name: input.name, path: input.path ?? [], offset: input.offset ?? 0, limit: Math.min(input.limit ?? limits.inspectRows, 200), sort: input.sort ?? null, picture: !!input.picture, ...(skipFigure ? { skipFigure: true } : {}),
+    return { name: input.name, path: input.path ?? [], offset: input.offset ?? 0, limit: Math.min(input.limit ?? limits.inspectRows, 200), sort: input.sort ?? null, filter: input.filter ?? null, picture: !!input.picture, ...(skipFigure ? { skipFigure: true } : {}),
       limits: { maxColumns: limits.inspectColumns, maxChildren: limits.inspectChildren, maxCellChars: limits.inspectCellChars, maxText: limits.inspectTextBytes, maxSortRows: limits.inspectSortRows, maxPicture: limits.inspectPictureBytes } };
   }
   private async attachInspectedFigure(live: Live, input: InspectInput, cacheKey: string, object: Record<string, any>) {

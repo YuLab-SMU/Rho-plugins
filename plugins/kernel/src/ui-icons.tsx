@@ -1,5 +1,5 @@
 // The icons these views draw, in the same 24-pixel stroke style as the application's.
-export type IconName = 'back' | 'book' | 'braces' | 'chart' | 'chat' | 'check' | 'chevron' | 'clock' | 'code' | 'download' | 'file' | 'folder' | 'grid' | 'link' | 'list' | 'monitor' | 'offline' | 'pencil' | 'plus' | 'refresh' | 'run' | 'search' | 'server' | 'signal' | 'stop' | 'table' | 'terminal' | 'updown';
+export type IconName = 'back' | 'book' | 'braces' | 'chart' | 'chat' | 'check' | 'chevron' | 'clock' | 'close' | 'code' | 'copy' | 'download' | 'expand' | 'file' | 'folder' | 'grid' | 'link' | 'list' | 'monitor' | 'offline' | 'pencil' | 'plus' | 'refresh' | 'run' | 'search' | 'server' | 'shrink' | 'signal' | 'spark' | 'stop' | 'table' | 'terminal' | 'updown' | 'wrap';
 export function Icon({ name, size = 20, stroke = 1.6 }: { name: IconName; size?: number; stroke?: number }) {
   const paths: Record<IconName, string> = {
     download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
@@ -11,7 +11,10 @@ export function Icon({ name, size = 20, stroke = 1.6 }: { name: IconName; size?:
     check: 'M5.1 12.3 9.9 17.1 18.9 7.5',
     chevron: 'M9 5.25 15.75 12 9 18.75',
     clock: 'M12 6.5v5.5l3.5 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
+    close: 'M6 6l12 12M18 6 6 18',
     code: 'M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5',
+    copy: 'M9 9h10a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 21H9a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 9 9zM5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5',
+    expand: 'M15 4h5v5M20 4l-6.5 6.5M9 20H4v-5M4 20l6.5-6.5',
     file: 'M6 3h8l4 4v14H6z',
     folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
     grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
@@ -25,11 +28,14 @@ export function Icon({ name, size = 20, stroke = 1.6 }: { name: IconName; size?:
     run: 'M7 4.5v15l12-7.5z',
     search: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.25 15.25 20 20',
     server: 'M5 4h14a1.5 1.5 0 0 1 1.5 1.5v3A1.5 1.5 0 0 1 19 10H5a1.5 1.5 0 0 1-1.5-1.5v-3A1.5 1.5 0 0 1 5 4zM5 14h14a1.5 1.5 0 0 1 1.5 1.5v3A1.5 1.5 0 0 1 19 20H5a1.5 1.5 0 0 1-1.5-1.5v-3A1.5 1.5 0 0 1 5 14zM7.5 7h.01M7.5 17h.01',
+    shrink: 'M4 14h6v6M10 14l-6.5 6.5M20 10h-6V4M14 10l6.5-6.5',
     signal: 'M3 9.3a12.75 12.75 0 0 1 18 0M6.3 12.9a7.95 7.95 0 0 1 11.4 0M9.6 16.5a3.3 3.3 0 0 1 4.8 0M12 19.75h.01',
+    spark: 'M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6-5.6-1.9 5.6-1.9L12 3zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z',
     stop: 'M7 7h10v10H7z',
     table: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 10h18M9 10v10',
     terminal: 'M4.5 5.5h15a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM7.5 9.5 10 12l-2.5 2.5M12 14.5h4.5',
     updown: 'm8 9.5 4-4 4 4M8 14.5l4 4 4-4',
+    wrap: 'M4 6h16M4 12h13a3 3 0 1 1 0 6h-5m2-2-2 2 2 2M4 18h5',
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinejoin="round" strokeLinecap="round"><path d={paths[name]} /></svg>;
 }

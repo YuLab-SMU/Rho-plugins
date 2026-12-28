@@ -18,7 +18,7 @@ export { FlowPane, ScriptFlowView, lineageViewLimits, innerFlowLimits } from './
 export { ObjectView, objectViewLimits } from './ui-object.js';
 export { NotebookWorkSection, useNotebookWork, notebookWorkLimits, type NotebookWork } from './ui-notebook-work.js';
 export { useLiveValues, liveValueLimits, type LiveSession, type LiveValues, type ValueLanguage } from './ui-values.js';
-export type { KernelShell, SessionScope, UiClient, UiSnapshot } from './ui-base.js';
+export type { KernelShell, ObjectTableSlot, SessionScope, UiClient, UiSnapshot } from './ui-base.js';
 
 // What a page needs to place each view: its identity, what it calls to be readable, and its name.
 // Running a cell, stopping a session or naming a place are checked when the person does them.
