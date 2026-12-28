@@ -1,6 +1,6 @@
 import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { showNotebook } from './ui-notebook-target.js';
-import type { Checkpoint, NotebookNames, Session } from './ui-notebook.js';
+import type { Checkpoint, NotebookNames, Session } from './ui-kernel-read.js';
 
 // A notebook by the name its view has on the page. The project's own sessions, which no notebook
 // names, are the Project notebook: an Agent's cells run there unless it names a notebook. A

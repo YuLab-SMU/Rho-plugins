@@ -1,6 +1,6 @@
 import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { endedHow, languageName, languages, latestCheckpoints, latestSessions, useAuthors, useKernel, type Cell, type NotebookNames, type Session } from './ui-notebook.js';
+import { endedHow, languageName, languages, latestCheckpoints, latestSessions, useAuthors, useKernel, type Cell, type NotebookNames, type Session } from './ui-kernel-read.js';
 import { showNotebook, useShownNotebook } from './ui-notebook-target.js';
 import { notebookName } from './ui-notebook-pick.js';
 import { slurmSummary, PlaceChip, usePlaces, HostRecoveryBar, formatHeartbeatAge } from './ui-servers.js';

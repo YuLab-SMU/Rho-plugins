@@ -52,7 +52,7 @@ test('package imports stay within their owner and declared dependencies; contrac
   }
   const manifest = JSON.parse(await fs.readFile(path.join(root, 'packages/contracts/package.json'), 'utf8'));
   assert.deepEqual(manifest.exports, {
-    '.': './dist/index.js', './ui-language': './dist/ui-language.js', './zh-CN': './dist/zh-CN.js',
+    '.': './dist/index.js', './skill-file': './dist/skill-file.js', './ui-language': './dist/ui-language.js', './zh-CN': './dist/zh-CN.js',
   });
   assert.deepEqual(manifest.dependencies ?? {}, {});
   // This is the deliberately bounded runtime surface, not an expanding catalog

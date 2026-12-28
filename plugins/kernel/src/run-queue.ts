@@ -7,7 +7,17 @@ import { runRequestDigest } from './kernel-history.js';
 import { requireThat, now } from '@rho-workspace/plugin-contracts';
 import { notebookPattern } from './contract.js';
 
-export async function run(this: KernelHostPorts, input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; waitMs?: number; place?: string; interpreter?: string; restore?: boolean }) {
+type RunPorts = Pick<KernelHostPorts,
+  | 'cells' | 'exclusive' | 'limits' | 'load' | 'queue'
+  | 'receipts' | 'save' | 'sessionFor' | 'waiters' | 'writing'
+>;
+
+type QueuePorts = Pick<KernelHostPorts,
+  | 'cells' | 'ensure' | 'limits' | 'options' | 'plots'
+  | 'pump' | 'receipts' | 'retiredRuns' | 'save' | 'upsertReceipt'
+>;
+
+export async function run(this: RunPorts, input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; waitMs?: number; place?: string; interpreter?: string; restore?: boolean }) {
   await this.load();
   const queued = await this.exclusive(() => this.queue(input));
   // Waiting for the cell holds nothing: other requests, an interrupt among them, go on.
@@ -24,7 +34,7 @@ export async function run(this: KernelHostPorts, input: { language: Language; co
   return result;
 }
 
-export async function queue(this: KernelHostPorts, input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; place?: string; interpreter?: string; restore?: boolean }): Promise<{ cell: CellRecord; evicted?: boolean }> {
+export async function queue(this: QueuePorts, input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; place?: string; interpreter?: string; restore?: boolean }): Promise<{ cell: CellRecord; evicted?: boolean }> {
   const reqDigest = runRequestDigest(input);
   const known = this.cells.find(c => c.changeId === input.changeId && c.by === input.by);
   const knownReceipt = this.receipts.find(r => r.changeId === input.changeId && r.by === input.by);

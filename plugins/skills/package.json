@@ -23,6 +23,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@rho-workspace/plugin-contracts": "0.4.0"
+    "@rho-workspace/plugin-contracts": "0.4.0",
+    "diff": "9.0.0"
   }
 }

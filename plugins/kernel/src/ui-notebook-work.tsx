@@ -4,7 +4,7 @@ import { Icon } from './ui-icons.js';
 import { askCell } from './ui-notebook-target.js';
 import { notebookName } from './ui-notebook-pick.js';
 import { call, agentNames, when, versionOf, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
-import type { NotebookNames } from './ui-notebook.js';
+import type { NotebookNames } from './ui-kernel-read.js';
 
 // What was done in the project's live sessions, for the Overview: where each session with cells
 // runs and what it holds, and the newest cells by their purpose. Work done only in the Notebook,

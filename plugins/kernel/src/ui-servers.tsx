@@ -1,10 +1,10 @@
 import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { createContext, useContext, type ComponentType, type ReactNode, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from './ui-icons.js';
-import { at, languageName, languages, latestSessions, useAuthors, useKernel, versionOf, type Session } from './ui-notebook.js';
+import { at, languageName, languages, latestSessions, useAuthors, useKernel, type Session } from './ui-kernel-read.js';
 import { bytesText } from './ui-variables.js';
 import { formatMiB } from './ui-session-resources.js';
-import { call, useShell, withShell, type KernelShell, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
+import { versionOf, call, useShell, withShell, type KernelShell, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';
 
 // Where the live sessions run: this machine, or a folder on one of the person's servers, reached
 // through Hoploom when Hoploom manages it and with ssh otherwise. Each place says what a

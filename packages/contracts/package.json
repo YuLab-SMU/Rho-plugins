@@ -9,6 +9,7 @@
   },
   "exports": {
     ".": "./dist/index.js",
+    "./skill-file": "./dist/skill-file.js",
     "./ui-language": "./dist/ui-language.js",
     "./zh-CN": "./dist/zh-CN.js"
   },

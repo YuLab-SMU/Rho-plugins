@@ -155,3 +155,46 @@ test('skills.review records an explicit review without altering SKILL.md, notice
   await fs.appendFile(file(root, 'cohort-rule'), '- Extra line.\n');
   assert.equal((await host.list()).skills[0].outside, true);
 });
+
+test('project writing, local discovery and published skills agree on quotes and Unicode', async () => {
+  const { parseSkillFile } = await import('@rho-workspace/plugin-contracts');
+  const { parseSkillFrontmatter } = await import('@rho-workspace/plugin-agent/local-skills');
+  const { composeSkill } = await import('@rho-workspace/plugin-skills');
+  const description = 'Build "daily" charts for 样本 in C:\\data';
+  const text = composeSkill('daily', description, '# Daily\n\nRun it.');
+  for (const parsed of [parseSkill(text), parseSkillFrontmatter(text, 'backup'), parseSkillFile('test', text)]) {
+    assert.equal(parsed.description, description);
+    assert.equal(parsed.name, 'daily');
+  }
+  const block = "\uFEFF---\r\nname: daily\r\ndescription: >-\r\n  Two\r\n  lines\r\n---\r\n\r\n# Daily\r\n";
+  assert.equal(parseSkillFrontmatter(block, 'backup').description, 'Two lines');
+  assert.equal(parseSkill(block).description, 'Two lines');
+  assert.equal(parseSkill("---\nname: a\ndescription: 'one''s'\n---\n").description, "one's");
+  assert.equal(parseSkillFrontmatter('# Local\nfallback text', 'local').description, 'fallback text');
+  assert.throws(() => parseSkillFile('published', '---\nname: bad\ndescription: x\nmalformed\n---\n# Test'));
+  assert.throws(() => parseSkillFile('published', '---\nname: bad\ndescription: x\n---\nNo title'));
+  assert.throws(() => parseSkillFile('published', '---\nname: bad\ndescription: "a\\nb"\n---\n# Test'));
+});
+
+test('a one-line change in 2100 lines keeps exact counts, nearby lines, undo and the retained version', async t => {
+  const root = await project(), host = new SkillsHost(root);
+  t.after(async () => { await host.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const body = Array.from({ length: 2100 }, (_, i) => 'row' + i).join('\n');
+  const first = await host.change({ name: 'example', description: 'Inspect charts', body, reason: 'baseline', changeId: 'first', expectedVersion: null }, agent);
+  const next = await host.change({ name: 'example', body: body.replace('row1020', 'word1020'), reason: 'edit', changeId: 'next', expectedVersion: first.skill.version }, agent);
+  const entry = (await host.read('example')).changes[0];
+  assert.deepEqual([entry.added, entry.removed, entry.diff.cut], [1, 1, false]);
+  assert.deepEqual(entry.diff.lines.filter(l => l.op === ' ').map(l => l.text), ['row1018', 'row1019', 'row1021', 'row1022']);
+  const back = await host.undo({ name: 'example', change: next.change.id, changeId: 'undo' }, person);
+  assert.equal(back.skill.version, first.skill.version);
+});
+
+test('diff limits distinguish folded context, large replacements and missing files', async () => {
+  const { lineDiff } = await import('@rho-workspace/plugin-skills');
+  const huge = 'old\n'.repeat(2100), updated = 'new\n'.repeat(2100);
+  assert.equal(lineDiff(huge, huge, 3).cut, false);
+  assert.equal(lineDiff(huge, updated, 5).cut, true);
+  assert.equal(lineDiff(huge, updated, 5).lines.length, 5);
+  assert.deepEqual(lineDiff(null, 'x\n', 1), { added: 1, removed: 0, cut: false, lines: [{ op: '+', text: 'x' }] });
+  assert.deepEqual(lineDiff('x\n', null, 0), { added: 0, removed: 1, cut: true, lines: [] });
+});

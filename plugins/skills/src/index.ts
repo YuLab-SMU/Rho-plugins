@@ -1,3 +1,5 @@
+import { readSkillMetadata as parseSkill } from '@rho-workspace/plugin-contracts/skill-file';
+import { diffArrays } from 'diff';
 import { fileMetadata } from '@rho-workspace/plugin-contracts';
 import { readFileSync } from 'node:fs';
 import { parseSkillFile } from '@rho-workspace/plugin-contracts';
@@ -44,46 +46,37 @@ const projectSkillIdentity = (name: string): ProjectSkillIdentity => ({
   access: { list: ['skills.list'], read: ['skills.read'], write: ['skills.change', 'skills.undo'] },
 });
 
-// The frontmatter's name and description, as a skill file states them. A description may be one
-// line or a folded or literal block (description: > and indented lines).
-export function parseSkill(content: string): { name: string | null; description: string | null; body: string } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(content);
-  if (!match) return { name: null, description: null, body: content };
-  const fields = new Map<string, string>(), lines = match[1]!.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const field = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[i]!);
-    if (!field) continue;
-    let value = field[2]!.trim();
-    if (/^[>|][-+]?$/.test(value)) {
-      const block: string[] = [];
-      while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]!) || lines[i + 1] === '')) block.push(lines[++i]!.trim());
-      value = value.startsWith('>') ? block.join(' ').replace(/\s+/g, ' ').trim() : block.join('\n').trim();
-    } else if (/^".*"$/.test(value)) { try { value = JSON.parse(value); } catch { /* kept as written */ } }
-    else if (/^'.*'$/.test(value)) value = value.slice(1, -1).replace(/''/g, "'");
-    fields.set(field[1]!, value);
-  }
-  return { name: fields.get('name') ?? null, description: fields.get('description') ?? null, body: content.slice(match[0].length).replace(/^\r?\n/, '') };
-}
+export { parseSkill };
 // A skill file as Agents read it; the description is a double-quoted YAML string, so any text is safe.
 export const composeSkill = (name: string, description: string, body: string) => `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${body.trim()}\n`;
 
-// Lines added and removed between two texts (a longest common subsequence of lines), with two
-// lines of context around each change. Texts too long to compare line by line read as replaced.
+// Only the changed middle consumes the edit-distance budget. Very different
+// middles are reported as a replacement with the incomplete flag set.
 export function lineDiff(before: string | null, after: string | null, maxLines: number): Diff & { added: number; removed: number } {
-  const a = before === null ? [] : before.replace(/\n$/, '').split('\n'), b = after === null ? [] : after.replace(/\n$/, '').split('\n');
+  const split = (text: string | null) => text === null ? [] : text.replace(/\n$/, '').split('\n');
+  const a = split(before), b = split(after);
+  let start = 0, endA = a.length, endB = b.length;
+  while (start < endA && start < endB && a[start] === b[start]) start++;
+  while (start < endA && start < endB && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
   const ops: DiffLine[] = [];
-  if (a.length * b.length > 4_000_000) { for (const t of a) ops.push({ op: '-', text: t }); for (const t of b) ops.push({ op: '+', text: t }); }
-  else {
-    const n = a.length, m = b.length, table = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
-    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) table[i]![j] = a[i] === b[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!);
-    let i = 0, j = 0;
-    while (i < n || j < m) {
-      if (i < n && j < m && a[i] === b[j]) { ops.push({ op: ' ', text: a[i]! }); i++; j++; }
-      else if (j < m && (i === n || table[i]![j + 1]! >= table[i + 1]![j]!)) ops.push({ op: '+', text: b[j++]! });
-      else ops.push({ op: '-', text: a[i++]! });
-    }
+  let added = 0, removed = 0, incomplete = false;
+  const append = (op: DiffLine['op'], values: string[]) => {
+    if (op === '+') added += values.length;
+    if (op === '-') removed += values.length;
+    if (maxLines > 0) for (const text of values) ops.push({ op, text });
+  };
+  append(' ', a.slice(0, start));
+  const left = a.slice(start, endA), right = b.slice(start, endB);
+  const edits = left.length && right.length ? diffArrays(left, right, { maxEditLength: 2000 }) : undefined;
+  if (edits) {
+    for (const edit of edits) append(edit.added ? '+' : edit.removed ? '-' : ' ', edit.value);
+  } else {
+    incomplete = !!left.length && !!right.length;
+    append('-', left);
+    append('+', right);
   }
-  const added = ops.filter(o => o.op === '+').length, removed = ops.filter(o => o.op === '-').length;
+  append(' ', a.slice(endA));
+  if (maxLines === 0) return { lines: [], cut: !!(a.length || b.length), added, removed };
   // Context: kept lines within two of a change stay; a longer kept run becomes one folded line.
   const near = ops.map((o, k) => o.op !== ' ' || ops.slice(Math.max(0, k - 2), k + 3).some(x => x.op !== ' '));
   const lines: DiffLine[] = [];
@@ -92,7 +85,7 @@ export function lineDiff(before: string | null, after: string | null, maxLines: 
     let run = 0; while (k < ops.length && !near[k]) { run++; k++; }
     lines.push({ op: '…', text: String(run) });
   }
-  return { lines: lines.slice(0, maxLines), cut: lines.length > maxLines, added, removed };
+  return { lines: lines.slice(0, maxLines), cut: incomplete || lines.length > maxLines, added, removed };
 }
 
 // The skills of one project: SKILL.md files under .claude/skills, each change written through

@@ -1,7 +1,7 @@
 import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './ui-icons.js';
-import { languageName, languages, latestCheckpoints, latestSessions, useKernel, useRelations, type Cell, type NotebookNames, type Session } from './ui-notebook.js';
+import { languageName, languages, latestCheckpoints, latestSessions, useKernel, useRelations, type Cell, type NotebookNames, type Session } from './ui-kernel-read.js';
 import { useShownNotebook } from './ui-notebook-target.js';
 import { NotebookPick, notebookName } from './ui-notebook-pick.js';
 import { call, clock, versionOf, type UiClient, type UiSnapshot, type KernelOutputs } from './ui-base.js';

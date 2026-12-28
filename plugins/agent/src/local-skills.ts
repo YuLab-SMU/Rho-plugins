@@ -1,3 +1,4 @@
+import { readSkillMetadata } from '@rho-workspace/plugin-contracts/skill-file';
 import * as fs from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -164,55 +165,9 @@ function cleanDescription(value: string): string {
 }
 
 export function parseSkillFrontmatter(text: string, fallbackName: string): { name: string; description: string } {
-  const normalized = text.replace(/^\uFEFF/, '');
-  const fm = normalized.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  let name = '';
-  let description = '';
-  let body = normalized;
-  if (fm) {
-    body = normalized.slice(fm[0].length);
-    const lines = fm[1]!.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!;
-      const match = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-      if (!match) continue;
-      const key = match[1]!.toLowerCase();
-      const rest = match[2]!.trim();
-      if (key !== 'name' && key !== 'description') continue;
-      if (rest === '|' || rest === '>' || rest === '|-' || rest === '>-' || rest === '|+' || rest === '>+' || rest === '') {
-        const blockLines: string[] = [];
-        let baseIndent: number | null = null;
-        while (i + 1 < lines.length) {
-          const next = lines[i + 1]!;
-          if (next.trim() === '') {
-            blockLines.push('');
-            i++;
-            continue;
-          }
-          const indentMatch = next.match(/^(\s+)(.*)$/);
-          if (!indentMatch) break;
-          if (baseIndent === null) baseIndent = indentMatch[1]!.length;
-          if (indentMatch[1]!.length < baseIndent) break;
-          blockLines.push(next.slice(baseIndent).trim());
-          i++;
-        }
-        const joined = blockLines.filter(Boolean).join(' ').trim();
-        if (key === 'name' && joined) name = stripQuotes(joined);
-        if (key === 'description' && joined) description = stripQuotes(joined);
-      } else {
-        // Also collect YAML indented continuation lines for wrapped scalars.
-        const cont: string[] = [rest];
-        while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1]!)) {
-          cont.push(lines[i + 1]!.trim());
-          i++;
-        }
-        const value = stripQuotes(cont.join(' '));
-        if (key === 'name' && value) name = value;
-        if (key === 'description' && value) description = value;
-      }
-    }
-  }
-  if (!name) name = fallbackName;
+  const { name: declared, description: summary, body } = readSkillMetadata(text);
+  const name = declared?.trim() || fallbackName;
+  let description = summary?.trim() || '';
   if (!description) {
     for (const rawLine of body.split(/\r?\n/)) {
       const line = rawLine.trim();

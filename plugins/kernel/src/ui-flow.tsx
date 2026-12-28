@@ -3,11 +3,12 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { scriptFlow, scriptFlowLimits } from './script-flow.js';
 import { graphPath, graphRows, scriptGraph, sessionGraph, type GraphNode, type Making, type ValueGraph } from './value-graph.js';
 import { Icon } from './ui-icons.js';
-import { at, Code, languageName, languages, latestCheckpoints, latestSessions, sessionChainCells, useAuthors, useKernel, usePlot, versionOf, type Cell, type NotebookNames, type Session } from './ui-notebook.js';
+import { Code } from './ui-cell-code.js';
+import { at, languageName, languages, latestCheckpoints, latestSessions, sessionChainCells, useAuthors, useKernel, usePlot, type Cell, type NotebookNames } from './ui-kernel-read.js';
 import { useShownNotebook } from './ui-notebook-target.js';
 import { NotebookPick } from './ui-notebook-pick.js';
 import { whereOf } from './ui-servers.js';
-import { withShell, type KernelShell, type UiClient, type UiSnapshot } from './ui-base.js';
+import { versionOf, withShell, type KernelShell, type UiClient, type UiSnapshot } from './ui-base.js';
 
 type Language = Cell['language'];
 // The protected resource is the reader's page: at most `nodes` values and files are drawn at once
