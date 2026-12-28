@@ -6,7 +6,7 @@ import ts from 'typescript';
 
 test('Kernel operations declare exactly the host members they use', () => {
   const root = fileURLToPath(new URL('../plugins/kernel/src/', import.meta.url));
-  const files = ['run-queue', 'runner-output', 'remote-places', 'session-attachment', 'session-launch']
+  const files = ['run-queue', 'runner-output', 'remote-places', 'session-attachment', 'session-launch', 'session-control']
     .map(name => path.join(root, name + '.ts'));
   const program = ts.createProgram(files, { module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2023, strict: true });
   const checker = program.getTypeChecker();

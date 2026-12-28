@@ -2,7 +2,8 @@ import path from 'node:path';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import type { KernelHostPorts } from './index.js';
-import type { Language, Live, CheckpointRecord, SessionRecord, LeaseFile, RemoteLeaseFile } from './kernel-types.js';
+import { selectRestore } from './checkpoints.js';
+import type { Language, Live, SessionRecord, LeaseFile, RemoteLeaseFile } from './kernel-types.js';
 import { slot, sessionName, languageNames, id, windowsEnvironment, runners, supervisorRunner, remoteShimRunner, answerPipe, newlines } from './runner-io.js';
 import { requireThat, now, atomicJson, readJson, digest } from '@rho-workspace/plugin-contracts';
 import { sessionSummarySnapshot } from './kernel-history.js';
@@ -14,7 +15,7 @@ import { remoteShimStartCommand, sessionCommand } from './places.js';
 import { ownGroup } from './process-group.js';
 
 type EnsurePorts = Pick<KernelHostPorts,
-  | 'append' | 'cells' | 'changed' | 'checkpointOf' | 'checkpoints'
+  | 'append' | 'cells' | 'changed' | 'checkpoints'
   | 'connectSupervisor' | 'end' | 'hold' | 'leases' | 'limits'
   | 'live' | 'marked' | 'notifyProcess' | 'options' | 'placeOf'
   | 'placeState' | 'printed' | 'program' | 'programs' | 'reattachRemoteLive'
@@ -66,19 +67,7 @@ export async function ensure(this: EnsurePorts, language: Language, by: string, 
   const place = chosen === 'local' ? null : (await this.placeState()).places.find(p => p.placeId === chosen) ?? null;
   requireThat(chosen === 'local' || place, 'not_found', `No place is named ${chosen}. Read kernel.places for the places there are.`);
   requireThat(!place?.check?.hasSlurm || place.slurm, 'condition', 'Slurm detected. Choose a compute partition in Servers → Edit before starting a session.');
-  const existingCkpt = this.checkpointOf(language, notebook, chosen);
-  if (!existingCkpt && !placeId && restore !== false) {
-    const branch = this.checkpoints.find(c => c.forkedFrom && c.autoRestore && c.language === language && c.notebook === notebook);
-    requireThat(!branch, 'conflict', 'Select ' + (branch?.place?.placeId ?? 'local') + ' before starting this fork.');
-  }
-  requireThat(restore !== true || existingCkpt, 'not_found', 'There is no checkpoint for this notebook at the selected place.');
-  let pendingRestore: CheckpointRecord | null = null;
-  if (restore === false) {
-    if (existingCkpt && existingCkpt.autoRestore) existingCkpt.autoRestore = false;
-  } else if (existingCkpt && (restore === true || existingCkpt.autoRestore)) {
-    existingCkpt.autoRestore = true;
-    pendingRestore = existingCkpt;
-  }
+  const pendingRestore = selectRestore(this.checkpoints, language, notebook, chosen, !!placeId, restore);
   const record: SessionRecord = { sessionId: id('s-'), language, state: 'starting', version: null, pid: null, startedAt: now(), startedBy: by, endedAt: null, ending: null, stop: null, problem: null, variables: [], variablesOmitted: 0, variablesAt: null, cells: 0,
     place: place ? { placeId: place.placeId, label: place.label, destination: place.destination, folder: place.folder, ...(place.slurm ? { slurm: place.slurm } : {}) } : null, host: null, ...(notebook ? { notebook } : {}) };
   this.sessions!.push(record);
