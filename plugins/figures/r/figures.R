@@ -117,6 +117,7 @@ page_object <- function() {
 # own plot object stays as it was.
 tag_layer <- function(layer, plot, index) {
   force(plot); force(index); original <- layer$geom
+  geom_cls <- sub("^Geom", "", class(original)[1])
   geom <- ggplot2::ggproto(NULL, original,
     handle_na = function(self, data, params) {
       data$.rho_mark <- seq_len(nrow(data))
@@ -128,7 +129,7 @@ tag_layer <- function(layer, plot, index) {
       for (k in seq_along(grobs)) {
         d <- panels[[k]]
         if (is.null(d) || !nrow(d) || is.null(grobs[[k]]) || inherits(grobs[[k]], "zeroGrob") || is.null(d$.rho_mark)) next
-        grobs[[k]]$rho_tag <- list(plot = plot, layer = index, panel = as.integer(as.character(d$PANEL[1])), mark = d$.rho_mark, group = d$group %||% rep(-1L, nrow(d)),
+        grobs[[k]]$rho_tag <- list(plot = plot, layer = index, geom = geom_cls, panel = as.integer(as.character(d$PANEL[1])), mark = d$.rho_mark, group = d$group %||% rep(-1L, nrow(d)),
           label = if (!is.null(d$label) && !is.list(d$label)) as.character(d$label) else NULL)
       }
       grobs
@@ -214,6 +215,11 @@ primitive_count <- function(x) {
 texts_in <- function(g) if (inherits(g, "text")) as.character(g$label) else if (inherits(g, "gTree")) unlist(lapply(g$children, texts_in), use.names = FALSE) else character()
 units_of <- function(grob) {
   tag <- grob$rho_tag
+  # Embedded insets / custom annotations (e.g. annotation_custom(ggplotGrob(...))) are composite
+  # decorative grobs with a dummy 1-row layer table; leave them drawn intact without binding slots.
+  if (inherits(grob, "gtable") || identical(tag$geom, "CustomAnn")) {
+    return(list(list(grob = grob, reason = "draws a custom annotation")))
+  }
   groups <- sort(unique(tag$group)); n <- length(tag$mark)
   of_group <- function(g) tag$mark[tag$group == g]
   k <- primitive_count(grob)
@@ -239,7 +245,11 @@ units_of <- function(grob) {
     if (kids == n && length(groups) != n) return(lapply(seq_len(kids), function(j) list(grob = grob$children[[j]], marks = list(tag$mark[j]), each = TRUE, child = TRUE)))
     if (kids %% length(groups) == 0L) {
       per <- kids / length(groups)
-      return(lapply(seq_len(kids), function(j) list(grob = grob$children[[j]], marks = list(of_group(groups[(j - 1L) %/% per + 1L])), each = TRUE, child = TRUE)))
+      return(lapply(seq_len(kids), function(j) {
+        ch <- grob$children[[j]]
+        if (inherits(ch, "zeroGrob")) return(list(grob = ch, quiet = TRUE, child = TRUE))
+        list(grob = ch, marks = list(of_group(groups[(j - 1L) %/% per + 1L])), each = TRUE, child = TRUE)
+      }))
     }
     return(list(list(grob = grob, reason = sprintf("draws %d parts for %d groups", kids, length(groups)))))
   }
@@ -309,6 +319,13 @@ bind <- function(svg, units) {
   xml2::xml_remove(defs)
   # Namespaces were stripped to search the document; the picture is SVG again.
   xml2::xml_set_attr(xml2::xml_root(doc), "xmlns", "http://www.w3.org/2000/svg")
+  if (length(problems) > 1L) {
+    uniq <- unique(problems)
+    problems <- vapply(uniq, function(msg) {
+      cnt <- sum(problems == msg)
+      if (cnt > 1L) sprintf("%s (×%d)", msg, cnt) else msg
+    }, "", USE.NAMES = FALSE)
+  }
   list(svg = as.character(doc), kept = kept, problems = problems)
 }
 

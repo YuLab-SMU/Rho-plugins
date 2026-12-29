@@ -561,7 +561,11 @@ const quoteSchema = obj({
 const bboxSchema = obj({ x: unitCoord, y: unitCoord, width: unitCoord, height: unitCoord }, ['x', 'y', 'width', 'height']);
 
 annotationSchemas.message.properties.resources = replyResources;
+annotationSchemas.message.properties.workspaceId = changeId;
+annotationSchemas.message.properties.sessionId = changeId;
 annotationSchemas.thread.properties.messages.items.properties.resources = replyResources;
+annotationSchemas.thread.properties.messages.items.properties.workspaceId = changeId;
+annotationSchemas.thread.properties.messages.items.properties.sessionId = changeId;
 
 export const draftSchema = obj({ documentId: text, version });
 
@@ -654,6 +658,8 @@ const handoffSchema = obj({
 const claimSchema = obj({
   principal: text,
   label: { type: 'string', minLength: 1, maxLength: 128 },
+  workspaceId: changeId,
+  sessionId: changeId,
   claimedAt: { type: 'string', format: 'date-time' },
   expiresAt: { type: 'string', format: 'date-time' },
   ttlMs: { type: 'integer', minimum: 1000, maximum: 900000 },
@@ -669,6 +675,7 @@ tp.pinned = { type: 'boolean' };
 tp.handoff = { anyOf: [handoffSchema, { type: 'null' }] };
 tp.lastHandoffEpoch = version;
 tp.claim = { anyOf: [claimSchema, { type: 'null' }] };
+tp.expiredClaim = { anyOf: [claimSchema, { type: 'null' }] };
 tp.reads = { type: 'array', maxItems: 128, items: readReceipt };
 
 export const inputs = {
@@ -699,6 +706,8 @@ export const inputs = {
       text: noteText,
       intent: intentText,
       resources: replyResources,
+      workspaceId: changeId,
+      sessionId: changeId,
       resolve: { type: 'boolean' },
     }, ['annotationId', 'expectedVersion', 'changeId']),
     anyOf: [{ required: ['draft'] }, { required: ['text'] }],
@@ -722,7 +731,7 @@ export const inputs = {
         { type: 'null' },
       ],
     },
-    claim: { anyOf: [obj({ ttlMs: { type: 'integer', minimum: 1000, maximum: 900000 }, label: { type: 'string', minLength: 1, maxLength: 128 } }, []), { type: 'null' }] },
+    claim: { anyOf: [obj({ ttlMs: { type: 'integer', minimum: 1000, maximum: 900000 }, label: { type: 'string', minLength: 1, maxLength: 128 }, workspaceId: changeId, sessionId: changeId }, []), { type: 'null' }] },
     editMessage: obj({ messageId: { type: 'string', pattern: '^[a-f0-9]{64}$' }, text: noteText }, ['messageId', 'text']),
   }, ['annotationId', 'expectedVersion', 'changeId']),
   'annotation.delete': obj({

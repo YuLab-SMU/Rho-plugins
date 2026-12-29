@@ -21,6 +21,8 @@ export const annotationLimits = {
 export interface AnnotationClaim {
   principal: string;
   label?: string;
+  workspaceId?: string;
+  sessionId?: string;
   claimedAt: string;
   expiresAt: string;
   ttlMs?: number;
@@ -47,6 +49,7 @@ export interface OpenAnnotationSummary {
   suggestedStance?: EpistemicStance;
   intent?: string;
   claim?: AnnotationClaim;
+  expiredClaim?: AnnotationClaim;
   path?: string;
   anchorKind?: string;
   locus?: string;
@@ -82,17 +85,38 @@ function normalizeIntentInput(raw: unknown): string | null | undefined {
   return trimmed;
 }
 
-function activeClaimOf(raw: any, nowMs = Date.now()): AnnotationClaim | undefined {
+function parseClaimObject(raw: any): AnnotationClaim | undefined {
   if (!raw || typeof raw !== 'object' || typeof raw.principal !== 'string' || typeof raw.expiresAt !== 'string') return undefined;
-  const exp = Date.parse(raw.expiresAt);
-  if (!Number.isFinite(exp) || exp <= nowMs) return undefined;
   return {
     principal: raw.principal,
     ...(typeof raw.label === 'string' && raw.label ? { label: raw.label } : {}),
+    ...(typeof raw.workspaceId === 'string' && raw.workspaceId ? { workspaceId: raw.workspaceId } : {}),
+    ...(typeof raw.sessionId === 'string' && raw.sessionId ? { sessionId: raw.sessionId } : {}),
     claimedAt: typeof raw.claimedAt === 'string' ? raw.claimedAt : raw.expiresAt,
     expiresAt: raw.expiresAt,
     ...(typeof raw.ttlMs === 'number' ? { ttlMs: raw.ttlMs } : {}),
   };
+}
+
+function activeClaimOf(raw: any, nowMs = Date.now()): AnnotationClaim | undefined {
+  const claim = parseClaimObject(raw);
+  if (!claim) return undefined;
+  const exp = Date.parse(claim.expiresAt);
+  if (!Number.isFinite(exp) || exp <= nowMs) return undefined;
+  return claim;
+}
+
+function expiredClaimOf(thread: any, nowMs = Date.now()): AnnotationClaim | undefined {
+  if (!thread || thread.status === 'resolved') return undefined;
+  const claim = parseClaimObject(thread.claim);
+  if (!claim) return undefined;
+  const exp = Date.parse(claim.expiresAt);
+  if (!Number.isFinite(exp) || exp > nowMs) return undefined;
+  const claimedAtMs = Date.parse(claim.claimedAt);
+  const messages = Array.isArray(thread.messages) ? thread.messages : [];
+  const repliedAfter = messages.some((m: any) => typeof m?.author === 'string' && m.author.startsWith('agent:') && Date.parse(String(m.at ?? '')) >= claimedAtMs);
+  if (repliedAfter) return undefined;
+  return claim;
 }
 function currentHandoffEpochOf(t: any): number {
   const fromHandoff = typeof t?.handoff?.epoch === 'number' ? t.handoff.epoch : (t?.handoff ? 1 : 0);
@@ -196,6 +220,7 @@ export async function readOpenAnnotationSummaries(projectRoot: string, metadata 
       const handoffEpoch = t.handoff ? Math.max(1, currentHandoffEpochOf(t)) : undefined;
       const handoffTarget = handoffTargetOf(t.handoff);
       const claim = activeClaimOf(t.claim);
+      const expiredClaim = claim ? undefined : expiredClaimOf(t);
       const explicitStance: EpistemicStance | undefined = ['revise', 'audit', 'protect', 'compare'].includes(t.stance) ? t.stance : undefined;
       const suggestedStance = explicitStance ? undefined : suggestEpistemicStance(preview)?.stance;
       const intent = typeof t.intent === 'string' && t.intent.trim() ? t.intent.trim() : undefined;
@@ -211,6 +236,7 @@ export async function readOpenAnnotationSummaries(projectRoot: string, metadata 
         ...(suggestedStance ? { suggestedStance } : {}),
         ...(intent ? { intent } : {}),
         ...(claim ? { claim } : {}),
+        ...(expiredClaim ? { expiredClaim } : {}),
         ...(meta.path ? { path: meta.path } : {}),
         ...(meta.anchorKind ? { anchorKind: meta.anchorKind } : {}),
         ...(meta.locus ? { locus: meta.locus } : {}),
@@ -333,7 +359,13 @@ export class Annotations {
       }
     } catch { sourceStatus = { state: 'source-unavailable', snapshot: 'retained' }; }
     const liveClaim = activeClaimOf(thread.claim);
-    return { ...thread, ...(thread.claim !== undefined ? { claim: liveClaim ?? null } : {}), sourceStatus };
+    const expiredClaim = liveClaim ? undefined : expiredClaimOf(thread);
+    return {
+      ...thread,
+      ...(thread.claim !== undefined ? { claim: liveClaim ?? null } : {}),
+      ...(expiredClaim ? { expiredClaim } : {}),
+      sourceStatus,
+    };
   }
   async create(b: any, author: string) { return this.submit(b, author, false); }
   async reply(b: any, author: string) { return this.submit(b, author, true); }
@@ -425,7 +457,9 @@ export class Annotations {
       const ttlMs = Math.min(this.limits.maxClaimTtlMs, Math.max(1000, rawTtl));
       const expiresAt = new Date(Date.parse(at) + ttlMs).toISOString();
       const label = typeof b.claim.label === 'string' && b.claim.label.trim() ? b.claim.label.trim().slice(0, 128) : undefined;
-      nextClaim = { principal: author, ...(label ? { label } : {}), claimedAt: at, expiresAt, ttlMs };
+      const workspaceId = typeof b.claim.workspaceId === 'string' && /^[A-Za-z0-9._:@-]{1,128}$/.test(b.claim.workspaceId) ? b.claim.workspaceId : undefined;
+      const sessionId = typeof b.claim.sessionId === 'string' && /^[A-Za-z0-9._:@-]{1,128}$/.test(b.claim.sessionId) ? b.claim.sessionId : undefined;
+      nextClaim = { principal: author, ...(label ? { label } : {}), ...(workspaceId ? { workspaceId } : {}), ...(sessionId ? { sessionId } : {}), claimedAt: at, expiresAt, ttlMs };
     } else if (handoffEpochAdvanced || b.status === 'resolved' || b.handoff === null) {
       if (nextClaim !== undefined) nextClaim = null;
     }
@@ -641,7 +675,22 @@ export class Annotations {
     }
     const version = (current?.version ?? 0) + 1;
     const receipt = { changeId: b.changeId, requestDigest, version, author, at: now() };
-    const message = { id: digest(canonical([b.annotationId, version, requestDigest])), author, at: receipt.at, draft: draftPayload, ...(reply ? { replyTo: resolvedReplyTo } : {}), ...(b.resources ? { resources: b.resources.map((r: ResourceRef) => ({ id: r.id, version: r.version })) } : {}) };
+    const replyWorkspaceId = reply && typeof b.workspaceId === 'string' && /^[A-Za-z0-9._:@-]{1,128}$/.test(b.workspaceId)
+      ? b.workspaceId
+      : (reply && current?.claim?.principal === author && typeof current?.claim?.workspaceId === 'string' ? current.claim.workspaceId : undefined);
+    const replySessionId = reply && typeof b.sessionId === 'string' && /^[A-Za-z0-9._:@-]{1,128}$/.test(b.sessionId)
+      ? b.sessionId
+      : (reply && current?.claim?.principal === author && typeof current?.claim?.sessionId === 'string' ? current.claim.sessionId : undefined);
+    const message = {
+      id: digest(canonical([b.annotationId, version, requestDigest])),
+      author,
+      at: receipt.at,
+      draft: draftPayload,
+      ...(reply ? { replyTo: resolvedReplyTo } : {}),
+      ...(b.resources ? { resources: b.resources.map((r: ResourceRef) => ({ id: r.id, version: r.version })) } : {}),
+      ...(replyWorkspaceId ? { workspaceId: replyWorkspaceId } : {}),
+      ...(replySessionId ? { sessionId: replySessionId } : {}),
+    };
     const receipts = [...(current?.receipts ?? []), receipt].slice(-this.limits.maxReceipts);
     const result: any = {
       annotationId: b.annotationId,

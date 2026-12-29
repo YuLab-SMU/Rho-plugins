@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { KernelHost } from '@rho-workspace/plugin-kernel';
 import { Figures, findMarksForKeys, markRow, marksEntityMembership, parseRecord, pythonExtension, rExtension } from '@rho-workspace/plugin-figures';
+import { dedupeFigureNotes } from '@rho-workspace/plugin-figures/ui';
 
 const rscript = process.env.RHO_RSCRIPT ?? 'Rscript';
 const rSkip = spawnSync(rscript, ['-e', 'cat(all(vapply(c("ggplot2","svglite","xml2","jsonlite"), requireNamespace, TRUE, quietly = TRUE)))'], { encoding: 'utf8' }).stdout?.trim() === 'TRUE'
@@ -216,4 +217,47 @@ test('cold gloss/1 bundle import creates a durable revision with single-draw geo
   assert.equal(read.rows[0].memberCount, 2);
   assert.deepEqual(read.rows[0].memberKeys.values, ['T0001', 'T0002']);
   assert.deepEqual(read.rows[0].resource, { id: 'res-trips', version: resVer });
+});
+
+test('R annotation_custom(ggplotGrob(...)) keeps inset drawn without repeating unbound-slot problems, and dedupeFigureNotes collapses legacy duplicates', { skip: rSkip, timeout: 120000 }, async t => {
+  const repeated = Array.from({ length: 17 }, () => 'Layer 4 drew 0 elements for 1 marks; they are not bound.');
+  assert.deepEqual(
+    dedupeFigureNotes(repeated, [{ notes: ['Scale differs.'] }, { notes: ['Scale differs.'] }]),
+    ['Layer 4 drew 0 elements for 1 marks; they are not bound. (×17)', 'Scale differs.'],
+  );
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rho-r-custom-ann-'));
+  const figures = new Figures(root, {});
+  const host = new KernelHost(root, {
+    rscript,
+    extensions: { r: [rExtension] },
+    onFigureOutput: offer => figures.capture(offer),
+  });
+  t.after(async () => { await host.close({ save: false }); await fs.rm(root, { force: true, recursive: true }); });
+
+  const cell = await host.run({
+    language: 'r',
+    changeId: 'pca-inset',
+    by: 'browser:local',
+    waitMs: 90000,
+    code: `library(ggplot2)
+df <- data.frame(sample = c("KO1", "KO2", "WT1", "WT2"), pc1 = c(-11.65, -11.57, 15.1, 16.2), pc2 = c(16.67, 16.93, -3.2, -4.1))
+inset <- ggplot(df[1:2, ], aes(pc1, pc2, label = sample)) + geom_point() + geom_text(vjust = -0.6) + labs(title = "KO1 and KO2 enlarged") + theme_bw(base_size = 8)
+p <- ggplot(df, aes(pc1, pc2)) + geom_point(size = 3) + annotation_custom(ggplotGrob(inset), xmin = 0, xmax = 18, ymin = 5, ymax = 20)
+ggsave("pca_inset.png", p, width = 6, height = 4, dpi = 120)`,
+  });
+  assert.equal(cell.cell.state, 'done', JSON.stringify(cell.cell.outputs));
+
+  const view = await figures.read({ path: 'pca_inset.png', form: 'view' });
+  const rec = parseRecord(JSON.stringify(view.record));
+  assert.deepEqual(rec.problems, [], 'annotation_custom inset must not emit unbound-slot problems');
+  assert.match(rec.svg, /KO1 and KO2 enlarged/, 'embedded inset content remains drawn in SVG');
+  assert.equal(rec.figure.layers[0].geom, 'Point');
+  assert.equal(rec.figure.layers[0].bound, 'mark');
+  assert.equal(rec.figure.layers[1].geom, 'CustomAnn');
+  assert.equal(rec.figure.layers[1].bound, 'none');
+  assert.deepEqual(rec.figure.layers[1].unbound, ['draws a custom annotation']);
+
+  const found = await figures.read({ path: 'pca_inset.png', where: [{ column: 'sample', op: 'eq', value: 'KO1' }] });
+  assert.deepEqual(found.matched.marks, ['0.0']);
 });

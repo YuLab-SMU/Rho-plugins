@@ -703,7 +703,7 @@ const legacyContracts = {
 import { objectSchema as obj, text, refSchema } from '@rho-workspace/plugin-contracts';
 export const operationContracts = { ...legacyContracts,
   'resource.capture': {
-    inputSchema: { ...obj({ path: text, document: obj({ documentId: text, version: { type: 'integer', minimum: 1 } }), expectedDigest: { type: 'string', pattern: '^[a-f0-9]{64}$' }, declaration: legacyContracts['resource.register'].inputSchema.properties.declaration }, []), oneOf: [{ required: ['path'], not: { required: ['document'] } }, { required: ['document'], not: { required: ['path'] } }] },
+    inputSchema: { ...obj({ path: text, document: obj({ documentId: text, version: { type: 'integer', minimum: 1 } }), expectedDigest: { type: 'string', pattern: '^[a-f0-9]{64}$' }, infer: { type: 'boolean' }, declaration: legacyContracts['resource.register'].inputSchema.properties.declaration }, []), oneOf: [{ required: ['path'], not: { required: ['document'] } }, { required: ['document'], not: { required: ['path'] } }] },
     outputSchema: legacyContracts['resource.register'].outputSchema, requires: [] as string[], effect: 'metadata' as const
   }
 };

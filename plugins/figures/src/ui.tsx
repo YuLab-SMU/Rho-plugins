@@ -196,6 +196,28 @@ const tileGeom = /^(heatmap|tile|raster|image)$/i;
 const plural = (n: number, word: string) => `${n} ${presentationText(word)}${uiLocale() === 'zh-CN' || n === 1 ? '' : /(s|x|sh|ch)$/.test(word) ? 'es' : 's'}`;
 const markWord = (geom: string) => /text|label|repel/i.test(geom) ? 'label' : /point|circle/i.test(geom) ? 'point' : /heatmap|cell/i.test(geom) ? 'cell' : /bar|col|histogram|rect|tile/i.test(geom) ? 'bar' : /box/i.test(geom) ? 'box' : /line|path|smooth|step/i.test(geom) ? 'line' : /violin|density|area|ribbon|polygon/i.test(geom) ? 'shape' : 'mark';
 
+// Deduplicate binding problems and layer notes (preserving first-seen order and counting
+// repeated identical diagnostics from legacy saved records so they never flood the hint bar).
+export function dedupeFigureNotes(problems: readonly string[], layers: readonly { notes?: readonly string[] }[]): string[] {
+  const problemCounts = new Map<string, number>();
+  for (const raw of problems) {
+    const text = raw.trim();
+    if (!text) continue;
+    problemCounts.set(text, (problemCounts.get(text) ?? 0) + 1);
+  }
+  const out = [...problemCounts.entries()].map(([text, count]) => (count > 1 ? `${text} (×${count})` : text));
+  const seen = new Set(problemCounts.keys());
+  for (const layer of layers) {
+    for (const raw of layer.notes ?? []) {
+      const text = raw.trim();
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      out.push(text);
+    }
+  }
+  return out;
+}
+
 // Selected marks by layer, largest first. Layers that draw the same keyed rows (every point, a
 // highlighted subset, its labels) are one group: told once, by the first layer's word, with its
 // rows listed once and the other layers named.
@@ -709,7 +731,8 @@ export function SemanticFigure({ client, projectId, revision, cellId, plot, file
   const bound = record.figure.layers.filter(l => l.bound !== 'none').length;
   // What the record could not do, and what it noticed: marks drawn elsewhere than their values,
   // labels that name other rows than the values beside them.
-  const notes = [...record.problems, ...new Set(record.figure.layers.flatMap(l => l.notes ?? []))];
+  const notes = dedupeFigureNotes(record.problems, record.figure.layers);
+  const inlineNotes = notes.length === 1 && notes[0]!.length <= 160;
   const agentShown = !!from && !(author?.(from.by).mine ?? false);
   const openTable = onOpenTable && dataset && dataset.rows.length > 0 ? () => onOpenTable(dataset) : undefined;
   return <figure className={'fig' + (fit ? ' fit' : '')} data-rho-figure-state="ready" style={fit || !width ? undefined : { maxWidth: Math.round(width / 2) }}
@@ -730,8 +753,9 @@ export function SemanticFigure({ client, projectId, revision, cellId, plot, file
     {selected.size > 0 && onPinNote && renderPinAction?.(pinNote)}
     {selected.size > 0 ? <Selected record={record} marks={[...selected]} from={from} who={from ? author?.(from.by).name ?? 'Agent' : undefined} agent={agentShown}
       asking={asking} saveProblem={saveProblem} onAsk={onAsk ? ask : undefined} onPinNote={onPinNote ? pinNote : undefined} onOpenTable={openTable} linkedTableOpen={!!linkedTableOpen} onClear={() => { setSelected(new Set()); setFrom(null); setSaveProblem(''); }} />
-      : <p className="fig-hint">{bound ? <>{coordinates ? uiText("These rectangles show plotted values. Source rows are unavailable.") : uiText("Point at a mark to inspect its values.")} <b>{uiText("Click")}</b> {uiText("or")} <b>{uiText("drag")}</b> {uiText("to select")}{onAsk ? uiText(", then ask the Agent") : ''}.{openTable && <> <button type="button" className="fig-hint-link" onClick={openTable}>{linkedTableOpen ? uiText("Show linked table") : coordinates ? uiText("View coordinates") : uiText("Open data in Table")}</button></>}</> : uiText("Nothing in this plot could be bound to its rows.")}
-        {notes.length > 0 && <> {notes.join(' ')}</>}</p>}
+      : <div className="fig-hint-bar"><p className="fig-hint">{bound ? <>{coordinates ? uiText("These rectangles show plotted values. Source rows are unavailable.") : uiText("Point at a mark to inspect its values.")} <b>{uiText("Click")}</b> {uiText("or")} <b>{uiText("drag")}</b> {uiText("to select")}{onAsk ? uiText(", then ask the Agent") : ''}.{openTable && <> <button type="button" className="fig-hint-link" onClick={openTable}>{linkedTableOpen ? uiText("Show linked table") : coordinates ? uiText("View coordinates") : uiText("Open data in Table")}</button></>}</> : uiText("Nothing in this plot could be bound to its rows.")}
+        {inlineNotes && <> {notes[0]}</>}</p>
+        {notes.length > 0 && !inlineNotes && <details className="fig-notes"><summary>{uiText("Details")} ({notes.length})</summary><ul>{notes.map((n, i) => <li key={i}>{n}</li>)}</ul></details>}</div>}
   </figure>;
 }
 

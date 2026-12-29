@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { retainAgentIntent } from './agent-intents.js';
@@ -29,11 +30,52 @@ const transportMs = Number(process.env.RHO_TRANSPORT_MS ?? 30000);
 requireThat(Number.isSafeInteger(transportMs) && transportMs > 0, 'invalid', 'Invalid transport allowance.');
 const allowance = (input: Record<string, unknown>) => transportMs + (Number.isSafeInteger(input.waitMs) && (input.waitMs as number) > 0 ? Math.min(input.waitMs as number, 600000) : 0);
 
+const transportMode = process.env.RHO_MCP_TRANSPORT === 'cli-oneshot' ? 'cli-oneshot' : 'mcp-stdio';
+const mcpConnectionId = (transportMode === 'cli-oneshot' ? 'cli-' : 'mcp-') + randomUUID().replaceAll('-', '').slice(0, 12);
+const presenceHeartbeatMs = Math.max(5_000, Math.min(60_000, Number(process.env.RHO_MCP_HEARTBEAT_MS ?? 20_000) || 20_000));
+
 function clientHeader(): Record<string, string> {
+  const headers: Record<string, string> = {
+    'x-rho-connection': mcpConnectionId,
+    'x-rho-transport': transportMode,
+  };
   let info: { name?: string; version?: string } | undefined;
-  try { info = server.getClientVersion(); } catch { return {}; }
-  if (!info?.name) return {};
-  return { 'x-rho-client': [info.name, info.version].filter(Boolean).map(x => encodeURIComponent(String(x).slice(0, 128))).join('/') };
+  try { info = server.getClientVersion(); } catch { return headers; }
+  if (!info?.name) return headers;
+  headers['x-rho-client'] = [info.name, info.version].filter(Boolean).map(x => encodeURIComponent(String(x).slice(0, 128))).join('/');
+  return headers;
+}
+async function sendPresence(state: 'connected' | 'heartbeat' | 'disconnected', timeoutMs = 2000): Promise<void> {
+  if (transportMode !== 'mcp-stdio') return;
+  const body = JSON.stringify({
+    projectId: c.projectId,
+    connectionId: mcpConnectionId,
+    transport: transportMode,
+    state,
+    pid: process.pid,
+  });
+  await new Promise<void>(resolve => {
+    try {
+      const req = http.request(new URL('/api/agent/presence', endpoint), {
+        method: 'POST',
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          authorization: 'Bearer ' + c.token,
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+          ...clientHeader(),
+        },
+      }, res => {
+        res.resume();
+        res.once('end', () => resolve());
+        res.once('error', () => resolve());
+      });
+      req.once('error', () => resolve());
+      req.end(body);
+    } catch {
+      resolve();
+    }
+  });
 }
 async function invoke(method: string, input: Record<string, unknown> = {}, contractRef?: string) {
   const body = JSON.stringify({ ...input, projectId: c.projectId });
@@ -576,4 +618,34 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
     return { content: [{ type: 'text', text: JSON.stringify({ apiVersion: '2.0', ok: false, error: { ...error, continuation: 'Keep original write identities and obtained output. Refresh the small index or resolve complete contracts when needed.' } }) }], isError: true };
   }
 });
-await server.connect(new StdioServerTransport());
+let heartbeatTimer: NodeJS.Timeout | null = null;
+let disconnectSent = false;
+const notifyDisconnected = () => {
+  if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+  if (disconnectSent || transportMode !== 'mcp-stdio') return Promise.resolve();
+  disconnectSent = true;
+  return sendPresence('disconnected', 500);
+};
+if (transportMode === 'mcp-stdio') {
+  server.oninitialized = () => {
+    void sendPresence('connected');
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(() => { void sendPresence('heartbeat'); }, presenceHeartbeatMs);
+    heartbeatTimer.unref();
+  };
+}
+const transport = new StdioServerTransport();
+const prevOnClose = transport.onclose;
+transport.onclose = () => {
+  void notifyDisconnected();
+  prevOnClose?.();
+};
+if (transportMode === 'mcp-stdio') {
+  process.stdin.once('end', () => { void notifyDisconnected(); });
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(sig, () => {
+      void notifyDisconnected().finally(() => process.exit(0));
+    });
+  }
+}
+await server.connect(transport);

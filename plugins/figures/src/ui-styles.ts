@@ -29,10 +29,17 @@ const styles = `/* A figure whose marks are bound to their rows. */
 .fig-tip dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 10px; margin: 4px 0 0; }
 .fig-tip dt { color: var(--color-meta); white-space: nowrap; }
 .fig-tip dd { margin: 0; font-family: var(--font-mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.fig-hint-bar { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; }
+.fig.fit .fig-hint-bar { max-height: 28%; overflow-y: auto; }
 .fig-hint { margin: 0; color: var(--color-meta); font-size: 12px; line-height: 1.4; }
 .fig-hint b { color: var(--color-ink); font-weight: 600; }
 .fig-hint-link { display: inline; padding: 0; min-height: 0; border: 0; background: transparent; color: var(--color-accent-strong); font: inherit; font-weight: 550; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .fig-hint-link:hover { color: var(--color-accent); }
+.fig-notes { margin: 0; color: var(--color-meta); font-size: 11.5px; line-height: 1.4; }
+.fig-notes summary { cursor: pointer; color: var(--color-meta); font-weight: 550; list-style: disclosure-closed inside; }
+.fig-notes[open] summary { list-style: disclosure-open inside; }
+.fig-notes ul { margin: 4px 0 0; padding-left: 16px; }
+.fig-notes li { margin: 2px 0; }
 
 /* Marks an Agent pointed to, with its note. */
 .fig-marks { display: flex; flex-wrap: wrap; gap: 6px; }
