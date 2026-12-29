@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { ownGroup } from './process-group.js';
 import { accessSync, constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
@@ -49,7 +50,7 @@ export class Hoploom implements Transport {
     return ['exec', place.destination, '--timeout', String(timeoutS), '--reuse', String(this.options.reuseS), ...(input ? ['--stdin-binary'] : []), '--', ...command];
   }
   async spawn(place: Pick<Place, 'destination'>, command: Remote, cwd: string): Promise<ChildProcess> {
-    return spawn(this.program, this.args(place, command, this.options.sessionS), { cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    return spawn(this.program, this.args(place, command, this.options.sessionS), { cwd, ...ownGroup, stdio: ['pipe', 'pipe', 'pipe'] });
   }
   run(place: Pick<Place, 'destination'>, command: Remote, limits: RunLimits) {
     return runProgram(this.program, this.args(place, command, Math.max(1, Math.ceil(limits.timeoutMs / 1000)), limits.input !== undefined), limits);

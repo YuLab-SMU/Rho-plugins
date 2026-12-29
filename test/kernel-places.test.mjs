@@ -7,7 +7,7 @@ import childProcess, { execFileSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { KernelHost } from '@rho-workspace/plugin-kernel';
-import { Ssh } from '../plugins/kernel/dist/places.js';
+import { Ssh, runProgram } from '../plugins/kernel/dist/places.js';
 import { project, settled, text } from './fixtures/kernel-session.mjs';
 
 const rscript = process.env.RHO_RSCRIPT ?? 'Rscript';
@@ -78,8 +78,12 @@ async function server(t) {
     t.mock.method(childProcess, 'spawn', (program, args, options) => {
       if (program === 'hoploom' && process.env.PATH.startsWith(home + path.delimiter)) program = path.join(home, 'hoploom');
       else if (program !== ssh && program !== serverctl) return spawn(program, args, options);
+      // Exercise the transport's own flags. Overriding them here used to hide
+      // visible consoles created by the launcher's children on Windows.
+      assert.equal(options.windowsHide, true);
+      assert.ok(!options.detached);
       return spawn(process.execPath, [program + '.cjs', ...args], {
-        ...options, windowsHide: true, detached: false, env: { ...process.env, RHO_TEST_HOME: home, RHO_TEST_RELAY: relay },
+        ...options, env: { ...process.env, RHO_TEST_HOME: home, RHO_TEST_RELAY: relay },
       });
     });
     syncBuiltinESMExports();
@@ -101,6 +105,19 @@ async function server(t) {
   }
   return { home, ssh, serverctl, log: async () => (await fs.readFile(path.join(home, 'ssh.log'), 'utf8')).trim().split('\n').map(line => line.split('\t')) };
 }
+
+test('Windows ends the background launcher and its child on timeout and keeps partial output', { skip: !windows }, async () => {
+  const launcher = `
+    const child = require('node:child_process').spawn(process.execPath,
+      ['-e', 'setTimeout(() => {}, 15000)'], { stdio: ['ignore', 'inherit', 'inherit'] });
+    console.log(child.pid);
+  `;
+  const run = await runProgram(process.execPath, ['-e', launcher], { timeoutMs: 1500, maxBytes: 128 });
+  assert.equal(run.timedOut, true);
+  const pid = Number(run.out.toString().trim());
+  assert.ok(Number.isSafeInteger(pid) && pid > 1);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
 
 test('SSH keeps batch mode and connection limits with platform-specific sharing', async () => {
   const args = await new Ssh().args({ destination: 'lab' }, ['echo', 'two words']);

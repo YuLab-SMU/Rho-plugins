@@ -491,6 +491,44 @@ test('Windows Rscript selection leaves other launchers and linked folders alone'
   assert.equal(await windowsRscript(other), other);
 });
 
+test('Windows default Rscript lookup never starts a namesake in the project', {
+  skip: process.platform !== 'win32' || process.arch !== 'x64',
+}, async t => {
+  const root = await project(), previous = process.env.PATH;
+  const host = new KernelHost(root, { rscript: 'Rscript' });
+  t.after(async () => {
+    process.env.PATH = previous;
+    await host.close();
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await fs.writeFile(path.join(root, 'Rscript.exe'), 'not a program');
+  process.env.PATH = '';
+  const { cell } = await host.run({ language: 'r', code: '1', by: 'browser:local', changeId: 'missing' });
+  assert.equal(cell.state, 'not-run');
+  assert.match(cell.problem, /Rscript was not found/);
+});
+
+test('Windows reports a missing local R without starting a wrapper or using another R', {
+  skip: process.platform !== 'win32' || process.arch !== 'x64',
+}, async t => {
+  const root = await project();
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  for (const keepSessions of [false, true]) {
+    const missing = path.join(root, 'missing-Rscript.exe');
+    const host = new KernelHost(root, { rscript: missing, keepSessions });
+    try {
+      const input = { language: 'r', place: 'local', code: 'x <- 1 + 1', by: 'browser:local', changeId: 'no-r-' + keepSessions };
+      const { cell, session } = await host.run(input);
+      assert.equal(cell.state, 'not-run');
+      assert.equal(session.ending, 'not-started');
+      assert.equal(session.pid, null);
+      assert.match(cell.problem, /Local R.*missing-Rscript.exe was not found.*--rscript.*RHO_RSCRIPT/);
+      assert.equal((await host.run(input)).cell.cellId, cell.cellId);
+      assert.deepEqual(await inspectKernelLeases(root), []);
+    } finally { await host.close(); }
+  }
+});
+
 for (const keepSessions of [false, true]) {
   test('Windows Rscript launcher keeps the same ' + (keepSessions ? 'supervised' : 'direct') + ' R session after interrupt',
     { skip: process.platform !== 'win32' }, async t => {

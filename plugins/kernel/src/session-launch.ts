@@ -105,6 +105,22 @@ export async function ensure(this: EnsurePorts, language: Language, by: string, 
   const forks = !place && !windows && language === 'r' && this.limits.inspectForkShare > 0 ? await fs.mkdtemp(path.join(os.tmpdir(), 'rho-kernel-forks-')).catch(() => null) : null;
   const childEnv = { ...(windows ? windowsEnvironment(process.env) : process.env), MPLBACKEND: 'Agg', PYTHONUNBUFFERED: '1', ...(this.options.extensions?.[language]?.length ? { RHO_KERNEL_EXTENSIONS: this.options.extensions[language]!.join(path.delimiter) } : {}) };
 
+  const live: Live = {
+    started: selected, root, ended, settle, readySettled, resolveReady, record, child: null,
+    processExited: false, pendingRestore, place, remotePid: null, answers: '', early: '', order: Promise.resolve(),
+    queue: [], current: null, stopping: false, printed: '', mark: 0, held: [], answered: 0, looking: null,
+    lookups: Promise.resolve(), forks, forkGone: null,
+  };
+  if (program === null) {
+    // A supervisor that fails to spawn its runner can exit before the host reads
+    // its lease. Report the missing local program before starting either process.
+    record.problem = 'Local R could not start. ' + (this.options.rscript ?? 'Rscript') +
+      ' was not found. Install R or start the service with --rscript or RHO_RSCRIPT pointing to Rscript.exe.';
+    live.processExited = true;
+    this.end(live, null);
+    return live;
+  }
+
   if (!place && this.options.keepSessions) {
     const leasesDir = await this.leases();
     const leaseFile = path.join(leasesDir, `${record.sessionId}.json`);
@@ -126,7 +142,8 @@ export async function ensure(this: EnsurePorts, language: Language, by: string, 
       if (!lease) await new Promise(r => setTimeout(r, 20));
     }
     const connected = lease ? await this.connectSupervisor(lease, 0, 3000) : null;
-    const live: Live = { started: selected, root, ended, settle, readySettled, resolveReady, record, child: null, ...(connected && lease ? { supervised: { socket: connected.socket, leaseFile, socketPath: lease.socketPath, supervisorPid: lease.supervisorPid, seq: 0 } } : {}), processExited: !connected, pendingRestore, place: null, remotePid: null, answers: '', early: '', order: Promise.resolve(), queue: [], current: null, stopping: false, printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks, forkGone: null };
+    if (connected && lease) live.supervised = { socket: connected.socket, leaseFile, socketPath: lease.socketPath, supervisorPid: lease.supervisorPid, seq: 0 };
+    live.processExited = !connected;
     this.live.set(slot(language, notebook), live);
     if (!connected) {
       await fs.rm(cfgFile, { force: true }).catch(() => {});
@@ -166,13 +183,8 @@ export async function ensure(this: EnsurePorts, language: Language, by: string, 
       remoteShimStartCommand(place, remoteProgram, runner, source.length, shimPath, shimSource.length, record.sessionId, Math.round(this.limits.idleDetachMs / 1000)),
       root,
     );
-    const live: Live = {
-      started: selected, root, ended, settle, readySettled, resolveReady, record, child,
-      remoteShim: { sessionId: record.sessionId, place, shimPath, leaseFile, seq: 0, detached: false },
-      processExited: false, pendingRestore, place, remotePid: null, answers: '', early: '', order: Promise.resolve(),
-      queue: [], current: null, stopping: false, printed: '', mark: 0, held: [], answered: 0, looking: null,
-      lookups: Promise.resolve(), forks: null, forkGone: null,
-    };
+    live.child = child;
+    live.remoteShim = { sessionId: record.sessionId, place, shimPath, leaseFile, seq: 0, detached: false };
     this.live.set(slot(language, notebook), live);
     record.pid = null;
     await atomicJson(leaseFile, {
@@ -203,7 +215,8 @@ export async function ensure(this: EnsurePorts, language: Language, by: string, 
   const pipe = windows && language === 'r' ? await answerPipe() : null;
   const child = place ? await this.transport(place).spawn(place, sessionCommand(place, language === 'r' ? 'Rscript' : 'python3', runner!, source!.length, record.sessionId), root)
     : spawn(program, [runners[language], root], { cwd: root, ...ownGroup, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], env: { ...childEnv, ...(pipe ? { RHO_KERNEL_ANSWERS: pipe.name } : {}) } });
-  const live: Live = { started: selected, root, ended, settle, readySettled, resolveReady, record, child, processExited: false, pendingRestore, place, remotePid: null, answers: '', early: '', order: Promise.resolve(), queue: [], current: null, stopping: false, printed: '', mark: 0, held: [], answered: 0, looking: null, lookups: Promise.resolve(), forks, forkGone: null, pipe: pipe?.server };
+  live.child = child;
+  live.pipe = pipe?.server;
   this.live.set(slot(language, notebook), live);
   record.pid = place ? null : child.pid ?? null;
   const startMs = place ? this.limits.remoteStartTimeoutMs : this.limits.startTimeoutMs;

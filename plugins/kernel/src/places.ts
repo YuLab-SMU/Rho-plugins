@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { ownGroup, signalGroup } from './process-group.js';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { requireThat } from '@rho-workspace/plugin-contracts';
@@ -47,10 +48,23 @@ export interface Transport {
 // A program run here, with what it printed kept up to maxBytes. Past the time, it and what it
 // started (ssh under Hoploom) are ended together.
 export function runProgram(program: string, args: string[], limits: RunLimits) {
-  const child = spawn(program, args, { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(program, args, { ...ownGroup, stdio: ['pipe', 'pipe', 'pipe'] });
   return new Promise<RemoteRun>(resolve => {
     const out: Buffer[] = []; let bytes = 0, err = '', cut = false, timedOut = false;
-    const end = () => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
+    const end = () => {
+      clearTimeout(timer);
+      if (!child.pid) return;
+      if (process.platform !== 'win32') {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+        return;
+      }
+      // A Windows launcher may own an ssh child that still holds the pipes.
+      // Try the whole tree first and retain the direct kill as a fallback.
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      void signalGroup(child.pid, 'SIGKILL').then(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      });
+    };
     const timer = setTimeout(() => { timedOut = true; end(); }, limits.timeoutMs);
     child.stdout!.on('data', (chunk: Buffer) => {
       if (cut) return;
@@ -86,7 +100,7 @@ export class Ssh implements Transport {
       ...sharing, '--', place.destination, command.map(w => /^[A-Za-z0-9_.\/-]+$/.test(w) ? w : quote(w)).join(' ')];
   }
   async spawn(place: Pick<Place, 'destination'>, command: Remote, cwd: string): Promise<ChildProcess> {
-    return spawn(this.program, await this.args(place, command), { cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    return spawn(this.program, await this.args(place, command), { cwd, ...ownGroup, stdio: ['pipe', 'pipe', 'pipe'] });
   }
   async run(place: Pick<Place, 'destination'>, command: Remote, limits: RunLimits) { return runProgram(this.program, await this.args(place, command), limits); }
 }
