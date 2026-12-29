@@ -21,6 +21,8 @@ export interface MediaViewProps {
   // uses the selected zoom and scrolls. The host draws the switch and learns the size.
   fit?: boolean;
   zoom?: number;
+  /** Centre an inspected area on toolbar zoom, in normalized image coordinates. */
+  zoomFocus?: { x: number; y: number };
   onScale?: (scale: number) => void;
   onZoom?: (scale: number) => void;
   onSize?: (size: { width: number; height: number }) => void;
@@ -87,13 +89,13 @@ export function MediaView(props: MediaViewProps) {
       <iframe src={state.source.url} title={title} style={{ flex: 1, width: '100%', height: '100%', minHeight: 0, border: 0, background: 'var(--color-well, #f3f5f5)' }} />
     </div>;
   }
-  return <Figure key={state.source.url} source={state.source} onZoom={props.onZoom} onScale={props.onScale} title={title} fit={props.fit ?? true} zoom={props.zoom ?? 1} onSize={props.onSize} />;
+  return <Figure key={state.source.url} source={state.source} onZoom={props.onZoom} zoomFocus={props.zoomFocus} onScale={props.onScale} title={title} fit={props.fit ?? true} zoom={props.zoom ?? 1} onSize={props.onSize} />;
 }
 
 const maxUpscale = 2;
-function Figure({ source, title, fit, zoom, onSize, onScale, onZoom }: {
+function Figure({ source, title, fit, zoom, zoomFocus, onSize, onScale, onZoom }: {
   source: Source; title: string; fit: boolean; zoom: number;
-} & Pick<MediaViewProps, 'onSize' | 'onScale' | 'onZoom'>) {
+} & Pick<MediaViewProps, 'onSize' | 'onScale' | 'onZoom' | 'zoomFocus'>) {
   const [failed, setFailed] = useState(false);
   const box = useRef<HTMLDivElement>(null), [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const [room, setRoom] = useState<{ width: number; height: number } | null>(null);
@@ -108,8 +110,8 @@ function Figure({ source, title, fit, zoom, onSize, onScale, onZoom }: {
   // A fitted figure that fills less than half its room's height sits at the top, under the
   // line that names it, instead of floating in the middle of a tall narrow screen.
   const middle = fit && !(size && room && size.height < room.height / 2);
-// Keep the same point of the original under the cursor (wheel) or at the
-  // viewport centre (toolbar). Browser scroll clamping happens before layout
+  // Prefer the cursor on wheel input. Toolbar zoom follows an inspected area
+  // or the viewport centre. Browser scroll clamping happens before layout
   // effects run, so remember the old position while scrolling.
   const centre = useRef({ x: .5, y: .5 });
   const pin = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
@@ -127,13 +129,13 @@ function Figure({ source, title, fit, zoom, onSize, onScale, onZoom }: {
     const el = box.current, image = el?.querySelector('img');
     if (!el || !image || !natural || scale <= 0) return;
     const frame = el.getBoundingClientRect(), rect = image.getBoundingClientRect();
-    const target = pin.current ?? { ...centre.current, left: el.clientWidth / 2, top: el.clientHeight / 2 };
+    const target = pin.current ?? { ...(zoomFocus ?? centre.current), left: el.clientWidth / 2, top: el.clientHeight / 2 };
     el.scrollLeft = fit ? 0 : el.scrollLeft + rect.left - frame.left + target.x * rect.width - target.left;
     el.scrollTop = fit ? 0 : el.scrollTop + rect.top - frame.top + target.y * rect.height - target.top;
     pin.current = null;
     remember();
     onScale?.(scale);
-  }, [fit, scale, natural, onScale]);
+  }, [fit, scale, natural, onScale, zoomFocus?.x, zoomFocus?.y]);
   useLayoutEffect(() => {
     const el = box.current, image = el?.querySelector('img');
     if (!el || !image || !onZoom || !natural || failed) return;

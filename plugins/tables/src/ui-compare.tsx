@@ -1,6 +1,6 @@
 import { compareParsedNumeric, formatCanonicalNumeric, parseExactNumeric } from '@rho-workspace/plugin-contracts/numeric';
 import { formatLabel, presentationText, uiText } from '@rho-workspace/plugin-contracts/ui-language';
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { diffTableSnapshots, type ColumnTransitionSummary, type TableSnapshotDiff } from './profile-diff.js';
 
 const labelText = (source: string, ...values: unknown[]): string => formatLabel(presentationText(source), values);
@@ -35,6 +35,12 @@ const compareStyles = `
 .rho-comparison .rho-diff-badge.added{background:color-mix(in srgb,var(--color-accent,#1e6b52) 15%,transparent);color:var(--color-accent-strong,#164e3c)}
 .rho-comparison .rho-diff-badge.removed{background:color-mix(in srgb,var(--color-failed,#b91c1c) 15%,transparent);color:var(--color-failed,#b91c1c)}
 .rho-comparison .rho-diff-badge.same{color:var(--color-muted,#596560)}
+.rho-comparison .rho-stacked-diff{width:100%;table-layout:fixed}
+.rho-comparison .rho-stacked-diff :is(th,td){padding:5px;white-space:normal;overflow-wrap:anywhere;border-right:0;text-align:right}
+.rho-comparison .rho-stacked-diff :is(th,td):first-child{text-align:left;width:26%}
+.rho-comparison .rho-stacked-diff th[scope=rowgroup]{background:var(--color-well,#f3f5f5);text-align:left}
+.rho-comparison .rho-stacked-diff th[scope=row]{font-weight:500}
+.rho-comparison .rho-stacked-diff th[scope=rowgroup] span{margin-left:8px}
 .rho-comparison-schema{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:7px 10px;margin:0 0 10px;border:1px solid var(--color-hairline,#e1e6e3);border-radius:7px;background:var(--color-well,#f3f5f5);font-size:12.5px}
 .rho-comparison-schema code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;padding:1px 5px;border-radius:4px;background:var(--color-surface,#fff);border:1px solid var(--color-divider,#edf0ee)}
 .rho-comparison th.rho-col-added{background:color-mix(in srgb,var(--color-accent,#1e6b52) 12%,var(--color-well,#f3f5f5));color:var(--color-accent-strong,#164e3c)}
@@ -204,6 +210,12 @@ function DistributionSummaryTable({ transitions }: { transitions: ColumnTransiti
   );
 }
 
+function rowBadge(row: { left_present: boolean; right_present: boolean; changed: boolean }) {
+  const status = !row.left_present ? 'added' : !row.right_present ? 'removed' : row.changed ? 'changed' : 'same';
+  const label = status === 'added' ? uiText("Added") : status === 'removed' ? uiText("Removed") : status === 'changed' ? uiText("Changed") : uiText("Same");
+  return <span className={'rho-diff-badge ' + status}>{label}</span>;
+}
+
 function KeyedDiffTable({
   keyHeader,
   displayedRows,
@@ -216,8 +228,45 @@ function KeyedDiffTable({
   schema: { added: string[]; removed: string[] };
 }) {
   const { added: addedCols, removed: removedCols } = schema;
+  const container = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const element = container.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([size]) => {
+      if (size) setNarrow(size.contentRect.width < 560);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  // Keep the row key in view while reading adjacent before/after values.
+  // Added and removed fields still need the wide table's separate schema columns.
+  if (narrow && !addedCols.length && !removedCols.length && indexedCols.length > 0) {
+    return <div className="review-table-scroll" ref={container}>
+      <table className="rho-stacked-diff">
+        <thead><tr>
+          <th scope="col">{uiText("Column")}</th><th scope="col">{uiText("Before")}</th>
+          <th scope="col">{uiText("After")}</th><th scope="col">{uiText("Change")}</th>
+        </tr></thead>
+        {displayedRows.map(row => {
+          return <tbody key={row.key}>
+            <tr><th scope="rowgroup" colSpan={4}>{keyHeader} · {row.key}
+              {rowBadge(row)}
+            </th></tr>
+            {indexedCols.map(({ name, idx }) =>
+              <tr key={name} data-changed={Boolean(row.changed || !row.left_present || !row.right_present)}>
+                <th scope="row">{name}</th>
+                <td>{row.left_present ? fmtCell(row['before_' + idx]) : uiText("No row")}</td>
+                <td>{row.right_present ? fmtCell(row['after_' + idx]) : uiText("No row")}</td>
+                <td className="rho-diff-delta">{fmtDelta(row['delta_' + idx])}</td>
+              </tr>)}
+          </tbody>;
+        })}
+      </table>
+    </div>;
+  }
   return (
-    <div className="review-table-scroll">
+    <div className="review-table-scroll" ref={container}>
       <table>
         <thead>
           <tr>
@@ -265,12 +314,10 @@ function KeyedDiffTable({
         </thead>
         <tbody>
           {displayedRows.map((row: any) => {
-            const status = !row.left_present ? 'added' : !row.right_present ? 'removed' : row.changed ? 'changed' : 'same';
-            const statusLabel = status === 'added' ? uiText("Added") : status === 'removed' ? uiText("Removed") : status === 'changed' ? uiText("Changed") : uiText("Same");
             return (
               <tr key={row.key} data-changed={String(Boolean(row.changed || !row.left_present || !row.right_present))}>
                 <th>{row.key}</th>
-                <td><span className={'rho-diff-badge ' + status}>{statusLabel}</span></td>
+                <td>{rowBadge(row)}</td>
                 {addedCols.map((name, i) => {
                   const val = row['added_' + i];
                   return (
@@ -307,10 +354,12 @@ function KeyedDiffTable({
 }
 
 export function TableComparison({
-  client, projectId, left, right, autoRun = false, leftLabel, rightLabel, onClose,
+  client, projectId, left, right, autoRun = false, leftLabel, rightLabel, onClose, renderFooter,
 }: {
   client: Client; projectId: string; left: Ref; right: Ref;
   autoRun?: boolean; leftLabel?: string; rightLabel?: string; onClose?: () => void;
+  /** The displayed common key, or null for a distribution or unmatched key names. */
+  renderFooter?: (match: { rowKey: string | null; canChoose: boolean }) => ReactNode;
 }) {
   ensureCompareStyles();
   const [a, setA] = useState<any>(null), [b, setB] = useState<any>(null);
@@ -462,7 +511,7 @@ export function TableComparison({
   }, [activeCols, activeRows, changedOnly, hasAnyRowChange]);
 
   return (
-    <section className="rho-comparison" aria-label={uiText("Result differences")}>
+    <><section className="rho-comparison" aria-label={uiText("Result differences")}>
       <div className="rho-comparison-head">
         <h3>{uiText("What changed")}</h3>
         {onClose && <button type="button" className="rho-comparison-btn" onClick={onClose}>{uiText("Back to table")}</button>}
@@ -579,5 +628,10 @@ export function TableComparison({
         </>
       )}
     </section>
+    {a && b && !error && renderFooter?.({
+      rowKey: declaredKeyed ? (a.entityKey === b.entityKey ? a.entityKey : null) : activeLexicalKey || null,
+      canChoose: Boolean(kernelDiff && kernelDiff.candidateKeys.length > 1),
+    })}
+    </>
   );
 }
