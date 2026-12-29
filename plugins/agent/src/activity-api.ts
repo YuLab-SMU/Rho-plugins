@@ -2,7 +2,8 @@ import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { canonical, digest, requireThat, type Declaration, type ResourceStore } from '@rho-workspace/plugin-contracts';
-import { inspectActivityArtifacts } from './activity-artifacts.js';
+import { activityMediaType, inspectActivityArtifacts } from './activity-artifacts.js';
+export { activityMediaType };
 
 // Rho injects its scoped, asynchronous public Core CLI transport. Reads never
 // start a Host, collector or Agent; there is no second activity journal here.
@@ -28,7 +29,7 @@ export async function activityOutputs(root: string, directory: string) {
   catch (e: any) { if (e.code === 'ENOENT') return { files: [] }; throw e; }
 }
 
-// Capture one CSV or image file in the project as an immutable Files snapshot. File
+// Capture one table or media file in the project as an immutable Files snapshot. File
 // identity is the bytes observed now; it is deliberately not attributed to a particular
 // Agent invocation. Only that one file is observed: a regular file inside the project,
 // reached without symlinks. With an expected digest the capture is of that exact version
@@ -57,14 +58,14 @@ export async function captureActivityArtifact(root: string, projectId: string, r
   const version = digest(bytes);
   requireThat(expectedDigest === undefined || version === expectedDigest, 'stale', 'This output changed. Refresh the output list before opening its new version.');
   const ext = path.extname(relative).toLowerCase();
-  const mime: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.pdf': 'application/pdf' };
   let declaration: Declaration;
   if (ext === '.csv' || ext === '.tsv' || ext === '.tab') {
     requireThat(csvDeclaration, 'unavailable', 'The Tables plugin is needed to open this table.');
     declaration = csvDeclaration(bytes, relative);
   } else {
-    requireThat(mime[ext], 'unavailable', 'Activity previews support CSV, TSV, PNG, JPEG, SVG and PDF. Open other formats in a compatible viewer.');
-    declaration = { path: relative, kind: 'media', format: { mimeType: mime[ext] } };
+    const mimeType = activityMediaType(relative);
+    requireThat(mimeType, 'unavailable', 'Open a CSV or TSV table, supported image, PDF, DOCX, XLSX or PPTX file. Use a compatible viewer for other formats.');
+    declaration = { path: relative, kind: 'media', format: { mimeType } };
   }
   files.validateDeclaration(declaration);
   if (files.captureBytes) {

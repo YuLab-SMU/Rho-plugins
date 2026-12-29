@@ -34,7 +34,7 @@ const copy = {
     '“Which points have score above 2? List their rows.”',
     "“Plot the same columns from yesterday's version of results.csv.”",
   ]],
-  media: ['Media', 'Figures & media', 'Images and PDFs, with regions you can point to', [
+  media: ['Media', 'Figures & media', 'Images, PDFs and Office previews', [
     '“How many pages does report.pdf have, and what size are they?”',
     '“Check that the box I drew is inside page 3 of report.pdf.”',
     '“Describe figures/umap.png: format and dimensions.”',
@@ -63,7 +63,7 @@ const names = {
   'object.read': 'Read an exported object', 'action.submit': 'Run a script',
   'requirements.check': 'Check', 'requirements.prepare': 'Install into the project',
   'data.page': 'Page, sort and filter', 'data.compare': 'Compare two tables', 'data.plot': 'Plot two numeric columns',
-  'media.describe': 'Describe an image or PDF and check regions',
+  'media.describe': 'Describe media and check image or PDF regions',
   'annotation.decide': 'Record decision', 'annotation.create': 'Create', 'annotation.list': 'List', 'annotation.read': 'Read', 'annotation.reply': 'Reply', 'annotation.update': 'Update', 'annotation.delete': 'Delete',
   'context.create': 'Share and read context', 'context.read': 'Share and read context',
   'console.run': 'Run a command', 'console.list': 'List commands', 'console.events': 'Read who ran what', 'console.output': 'Read output', 'console.stop': 'Stop a command',

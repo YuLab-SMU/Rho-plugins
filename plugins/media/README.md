@@ -2,23 +2,33 @@
 
 `@rho-workspace/plugin-media` 0.4.0 is an independently packed npm plugin.
 
-Public entries: `Media`, `declarationValidator`.
+The headless entry exports `Media` and `declarationValidator`.
 
-Validate image/PDF declarations, describe original bytes and validate coordinate regions against declared page/dimension facts.
+It validates media declarations and describes the selected bytes. Original-coordinate regions require a declared image or PDF with known dimensions.
 
 The pure `./contract` entry exports this owner's JSON schema without importing
 its implementation or native/parser dependencies.
 
-Selected services: Only the resolve port of Files; no writer, table parser or R service.
+The service needs only the resolve port of Files. The optional React view reads
+the exact resource version through the client's paged read port. Its default
+display budget is 8 MiB. An oversized resource produces a limit message.
 
-No image/PDF renderer or scientific interpretation.
+The view displays browser images, PDFs and the first page of supported TIFFs.
+TIFF decoding accepts standard-orientation 8- or 16-bit grayscale and RGB
+strips up to 25 megapixels, with at most 32,767 pixels on each side.
+The host chooses Fit or a scale factor. A wheel gesture with Ctrl or Command
+requests a new scale at the pointer.
+
+DOCX paragraphs and tables, XLSX raw cell values and PPTX slide text are
+read-only. The preview omits layout and graphics. It reads selected XML parts
+in memory and stops above 2,000 archive entries or 12 MiB of expanded XML.
+The view never evaluates formulas or follows external relationships.
 
 The package depends on `@rho-workspace/plugin-contracts` 0.4.0 for generic envelopes and service ports
-and ordinary file primitives; that package contains no capability implementation.
+and ordinary file primitives. The browser loads the TIFF and ZIP readers on demand.
 Service ports do not install or start other plugins. Rho explicitly selects and
 connects providers. `plugin` describes this package and its selected-service
-requirements. View descriptors, where present, remain UI-unavailable; action/view
-contract versions remain 0.2.0 independently of the package version.
+requirements. View contract versions are independent of the package version.
 
 ```sh
 # From the Rho-plugins source checkout
@@ -29,4 +39,4 @@ npm pack --workspace plugins/media --ignore-scripts
 
 Use the repository's `pack:plugins` command to produce the contracts tarball and
 selected plugin tarballs together. Both explicit R examples are separate consumers
-and are excluded from every plugin artifact. No UI work is included.
+and are excluded from every plugin artifact.

@@ -3,6 +3,24 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
+const mime: Record<string, string | undefined> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.pdf': 'application/pdf',
+  '.apng': 'image/png', '.jfif': 'image/jpeg', '.tiff': 'image/tiff',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+  '.tif': 'image/tiff',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+export function activityMediaType(relative: string) {
+  return mime[path.extname(relative).toLowerCase()];
+}
+
 /** A bounded current-filesystem observation, never a claim that a tool produced
  * these bytes. The caller selects an output directory inside the project. */
 export async function inspectActivityArtifacts(project: string, directory: string,
@@ -40,7 +58,7 @@ export async function inspectActivityArtifacts(project: string, directory: strin
         const after=await file.stat(),current=await fs.lstat(name);
         if(bytes!==before.size||after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs||current.ino!==before.ino||current.dev!==before.dev||!current.isFile())throw new Error('Output changed during observation; retry observation without rerunning the Agent');
         files.push({path:relative,state:'observed',bytes,sha256:hash.digest('hex'),
-          kind_hint:['.csv','.tsv'].includes(path.extname(name))?'table':['.png','.svg','.jpg'].includes(path.extname(name))?'figure':'file',
+          kind_hint: /\.(csv|tsv|tab)$/i.test(name) ? 'table' : activityMediaType(name)?.startsWith('image/') ? 'figure' : 'file',
           observed_at:new Date().toISOString(),provenance:'current-filesystem-observation',producer_confirmed:false});
       } finally {await file.close();}
     }

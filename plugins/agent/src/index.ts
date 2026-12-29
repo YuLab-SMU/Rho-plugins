@@ -16,7 +16,7 @@ export { ClaudeCodeObserver } from './claude-native.js';
 export { NativeActivity, nativeActivityLimits } from './native.js';
 export { FeedbackDelivery, agentDeliveryLimits } from './delivery.js';
 export { retainAgentIntent } from './agent-intents.js';
-export { readAgentActivity, activityOutputs, captureActivityArtifact } from './activity-api.js';
+export { readAgentActivity, activityOutputs, captureActivityArtifact, activityMediaType } from './activity-api.js';
 export { readExternalAcp } from './external-acp.js';
 export { observeSessionFiles } from './session-files.js';
 

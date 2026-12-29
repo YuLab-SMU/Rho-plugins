@@ -416,7 +416,16 @@ const legacyContracts = {
                         "image/png",
                         "image/jpeg",
                         "image/svg+xml",
-                        "application/pdf"
+                        "application/pdf",
+                        "image/gif",
+                        "image/webp",
+                        "image/avif",
+                        "image/bmp",
+                        "image/x-icon",
+                        "image/tiff",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
                       ]
                     },
                     "pages": {

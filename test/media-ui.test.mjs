@@ -55,3 +55,18 @@ test('a detached image retains its own URL until decoding succeeds or fails', as
   unused.release();
   await assert.rejects(fetch(unused.url));
 });
+test('Office reader bounds inflated XML even for untrusted sizes and refuses broken packages', async () => {
+  const { zipSync, strToU8 } = await import('fflate');
+  const { readOffice } = await import('../plugins/media/dist/ui-office.js');
+  const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const oversized = new Uint8Array(12 * 1024 * 1024 + 1);
+  const zip = zipSync({ 'word/document.xml': oversized });
+  assert.throws(() => readOffice(zip, mime), /Preview limit/);
+  new DataView(zip.buffer).setUint32(22, 1, true);
+  assert.throws(() => readOffice(zip, mime), /Preview limit/);
+  assert.throws(() => readOffice(zipSync({
+    'word/document.xml': strToU8('<!DOCTYPE root><document/>'),
+    'word/media/unused.bin': oversized,
+  }), mime), /Cannot read/);
+  assert.throws(() => readOffice(new Uint8Array([0x50, 0x4b, 3, 4, 0xff]), mime), /Cannot read/);
+});

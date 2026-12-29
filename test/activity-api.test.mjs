@@ -95,3 +95,28 @@ test('a configured CSV capture cap protects all three readers and leaves other s
     assert.equal((await files.list()).length, 1);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+test('image and Office captures preserve the selected bytes and reject unrelated extensions', async t => {
+  const { Media } = await import('../plugins/media/dist/index.js');
+  const { mimeTypeSchema } = await import('../plugins/media/dist/contract.js');
+  const root = await fs.realpath(await fs.mkdtemp('/tmp/rho-media-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const files = new Files(root, 'p', {}, [mediaValidator]);
+  const media = new Media(files);
+  const found = new Set();
+  for (const ext of ['png', 'apng', 'jpg', 'jpeg', 'jfif', 'SVG', 'gif', 'webp', 'avif', 'bmp', 'ico', 'tif', 'tiff', 'pdf', 'DOCX', 'xlsx', 'pptx']) {
+    const relative = '测量.' + ext, bytes = Buffer.from([0, 255, 1, 128]);
+    await fs.writeFile(path.join(root, relative), bytes);
+    const ref = await captureActivityArtifact(root, 'p', relative, digest(bytes), files);
+    const info = await media.describe(ref);
+    assert.equal(ref.version, digest(bytes));
+    assert.equal(info.rendering, 'unobserved');
+    found.add(info.mimeType);
+    if (/^(docx|xlsx|pptx)$/i.test(ext)) {
+      assert.match(info.mimeType, /^application\/vnd.openxmlformats-officedocument\./);
+      await assert.rejects(media.region(ref, { page: 1, units: 'pixels', x: 0, y: 0, width: 1, height: 1 }), /Only images and PDF/);
+    }
+  }
+  assert.deepEqual(found, new Set(mimeTypeSchema.enum));
+  await fs.writeFile(path.join(root, 'legacy.doc'), 'binary');
+  await assert.rejects(captureActivityArtifact(root, 'p', 'legacy.doc', undefined, files), /supported image/);
+});

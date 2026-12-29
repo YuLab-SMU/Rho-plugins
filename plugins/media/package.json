@@ -23,7 +23,9 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@rho-workspace/plugin-contracts": "0.4.0"
+    "@rho-workspace/plugin-contracts": "0.4.0",
+    "fflate": "0.8.2",
+    "tiff": "7.1.3"
   },
   "peerDependencies": {
     "react": "19.3.1"
