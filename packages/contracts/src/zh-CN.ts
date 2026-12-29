@@ -1818,6 +1818,22 @@ export const zhCN = {
   "Switch to AI natural-language mode": "切换到 AI 自然语言写代码",
   "AI rewrite": "AI 改写",
   "Help with the next analysis step in this {0} notebook.": "请帮我规划并执行这个 {0} 笔记本的下一步分析。",
+  // --- WP-05 ---
+  "Table focus and sort status": "表格聚焦与排序状态",
+  "Focused {0} / {1} columns": "已聚焦 {0} / {1} 列",
+  "Focused columns unavailable in this version ({0}). Showing all {1} columns.": "聚焦列在当前版本中不可用（{0}），已显示全部 {1} 列。",
+  "Missing in this version: {0}": "当前版本缺失列：{0}",
+  "Only a partial page is loaded; sorting does not cover the full table.": "当前仅加载部分样本页，排序不代表全表顺序。",
+  "Sorted by {0} {1} (loaded page only)": "按 {0} {1} 排序（仅当前样本页）",
+  "Sorted by {0} {1}": "按 {0} {1} 排序",
+  "Clear sort": "清除排序",
+  "Sort column unavailable in this version: {0}": "当前版本缺少排序列：{0}",
+  "Choose columns": "选择列",
+  "Show all columns": "恢复全部列",
+  "Move {0} earlier": "将 {0} 前移",
+  "Move {0} later": "将 {0} 后移",
+  "Focused order": "聚焦顺序",
+  "Other columns": "其他列",
 };
 
 export const extensionLabels = {

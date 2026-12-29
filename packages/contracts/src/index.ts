@@ -52,6 +52,28 @@ export interface PluginDescriptor {
 }
 export { parseSkillFile } from './skill-file.js';
 export type { SkillFile } from './skill-file.js';
+export {
+  DEFAULT_MAX_EXPONENT_ABS,
+  parseExactNumeric,
+  formatCanonicalNumeric,
+  compareParsedNumeric,
+  roundParsedNumeric,
+  compareNumericValues,
+  normalizeNumericToken,
+  numericSignature,
+} from './numeric.js';
+export type {
+  ParsedNumber,
+  ParsedNumeric,
+  NumericInput,
+  NumericMatchKind,
+  NumericRoundingMode,
+  NumericNonFiniteValue,
+  NumericNonFiniteReason,
+  ParseNumericOptions,
+  NumericComparisonOptions,
+  NumericComparisonResult,
+} from './numeric.js';
 
 export type { RecordKey, RecordChange, StoredRecord, StoreCommit, StoreResult, ProjectRecords } from './records.js';
 export { MetadataFiles, fileMetadata, type MetadataPort } from './metadata.js';

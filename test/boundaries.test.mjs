@@ -57,15 +57,17 @@ test('package imports stay within their owner and declared dependencies; contrac
   }
   const manifest = JSON.parse(await fs.readFile(path.join(root, 'packages/contracts/package.json'), 'utf8'));
   assert.deepEqual(manifest.exports, {
-    '.': './dist/index.js', './skill-file': './dist/skill-file.js', './ui-language': './dist/ui-language.js', './zh-CN': './dist/zh-CN.js',
+    '.': './dist/index.js', './numeric': './dist/numeric.js', './skill-file': './dist/skill-file.js', './ui-language': './dist/ui-language.js', './zh-CN': './dist/zh-CN.js',
   });
   assert.deepEqual(manifest.dependencies ?? {}, {});
   // This is the deliberately bounded runtime surface, not an expanding catalog
   // of format validators, document state, planners or language environments.
   assert.deepEqual(Object.keys(contracts).sort(), [
-    'Fault', 'MetadataFiles', 'VersionedJsonIndex', 'fileMetadata', 'atomicBytes', 'atomicJson', 'canonical', 'confined', 'declarationEnvelopeSchema',
-    'digest', 'now', 'objectSchema', 'parseSkillFile', 'observeExecutable', 'publicResource', 'readJson', 'refSchema',
-    'requireThat', 'stateDirectory', 'text', 'timelineActions', 'timelineContract', 'timelineEventSchema', 'timelineLabel', 'timelineLabelChars', 'timelineOutcomes', 'validateDeclarationEnvelope', 'version'
+    'DEFAULT_MAX_EXPONENT_ABS', 'Fault', 'MetadataFiles', 'VersionedJsonIndex', 'fileMetadata', 'atomicBytes', 'atomicJson', 'canonical',
+    'compareNumericValues', 'compareParsedNumeric', 'confined', 'declarationEnvelopeSchema', 'digest', 'formatCanonicalNumeric',
+    'normalizeNumericToken', 'now', 'numericSignature', 'objectSchema', 'parseExactNumeric', 'parseSkillFile', 'observeExecutable',
+    'publicResource', 'readJson', 'refSchema', 'requireThat', 'roundParsedNumeric', 'stateDirectory', 'text',
+    'timelineActions', 'timelineContract', 'timelineEventSchema', 'timelineLabel', 'timelineLabelChars', 'timelineOutcomes', 'validateDeclarationEnvelope', 'version'
   ].sort());
 });
 

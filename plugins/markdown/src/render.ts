@@ -14,20 +14,51 @@ import taskLists from 'markdown-it-task-lists';
 export const markdownLimits = { maxRenderBytes: 512 * 1024, maxImages: 32 };
 
 export interface Heading { level: number; text: string; slug: string }
-export interface Rendered { html: string; headings: Heading[]; images: string[]; links: string[] }
+export interface ProjectLink { path: string; page?: number }
+export interface Rendered { html: string; headings: Heading[]; images: string[]; links: string[]; linkTargets: ProjectLink[] }
 
 // A file the document names, as a project path: relative to the document's folder, or to
 // the project with a leading slash. Null for a path outside the project or no file at all.
 export function projectPath(documentPath: string, target: string): string | null {
-  let raw = target.replace(/[?#].*$/, '');
+  let raw = target.trim().replace(/[?#].*$/, '');
   try { raw = decodeURIComponent(raw); } catch { return null; }
-  if (!raw || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('//')) return null;
+  if (!raw || raw.includes('\0') || raw.includes('\\') || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('//')) return null;
   const parts = raw.startsWith('/') ? [] : documentPath.split('/').slice(0, -1);
   for (const part of raw.split('/')) {
     if (part === '' || part === '.') continue;
     if (part === '..') { if (!parts.length) return null; parts.pop(); } else parts.push(part);
   }
   return parts.length ? parts.join('/') : null;
+}
+
+// Extracts a positive integer page target from a URL fragment such as "#page=4" or
+// "#zoom=100&page=4&view=FitH" (case-insensitive). Returns undefined for missing, zero,
+// negative, non-integer or unrelated fragments.
+export function parsePageFragment(target: string): number | undefined {
+  const hash = target.indexOf('#');
+  if (hash < 0) return undefined;
+  const fragment = target.slice(hash + 1).trim();
+  if (!fragment) return undefined;
+  for (const part of fragment.split('&')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    const key = part.slice(0, eq).trim().toLowerCase();
+    if (key !== 'page') continue;
+    const value = part.slice(eq + 1).trim();
+    if (!/^\d+$/.test(value)) return undefined;
+    const page = Number(value);
+    return Number.isSafeInteger(page) && page >= 1 ? page : undefined;
+  }
+  return undefined;
+}
+
+// Resolves a project-internal link while separating an optional positive integer #page=N
+// reading position from the confined project path. Never appends fragments into path.
+export function resolveProjectLink(documentPath: string, target: string): ProjectLink | null {
+  const path = projectPath(documentPath, target);
+  if (!path) return null;
+  const page = parsePageFragment(target);
+  return page !== undefined ? { path, page } : { path };
 }
 
 // A paragraph line that is only an HTML comment, such as a marker an Agent keeps under its
@@ -102,7 +133,7 @@ function parser() {
 // The document's text as HTML for its view. documentPath places relative links and images.
 export function renderMarkdown(text: string, documentPath: string, limits = markdownLimits, sourceLines = false): Rendered {
   const parse = parser(), env = {}, tokens = dropComments(parse.parse(text, env));
-  const slug = slugger(), headings: Heading[] = [], images: string[] = [], links: string[] = [];
+  const slug = slugger(), headings: Heading[] = [], images: string[] = [], links: string[] = [], linkTargets: ProjectLink[] = [];
   const { escapeHtml } = parse.utils;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
@@ -121,9 +152,18 @@ export function renderMarkdown(text: string, documentPath: string, limits = mark
         const href = child.attrGet('href') ?? '';
         if (href.startsWith('#')) { child.attrSet('data-rho-anchor', href.slice(1)); continue; }
         if (external(href)) { child.attrSet('target', '_blank'); child.attrSet('rel', 'noopener noreferrer'); continue; }
-        const path = projectPath(documentPath, href);
-        if (path) { links.push(path); child.attrSet('data-rho-path', path); child.attrSet('title', path); }
-        else child.attrSet('data-rho-outside', '');
+        const resolved = resolveProjectLink(documentPath, href);
+        if (resolved) {
+          links.push(resolved.path);
+          linkTargets.push(resolved);
+          child.attrSet('data-rho-path', resolved.path);
+          if (resolved.page !== undefined) {
+            child.attrSet('data-rho-page', String(resolved.page));
+            child.attrSet('title', `${resolved.path}#page=${resolved.page}`);
+          } else {
+            child.attrSet('title', resolved.path);
+          }
+        } else child.attrSet('data-rho-outside', '');
         child.attrSet('href', '#');
       }
       if (child.type === 'image') {
@@ -139,5 +179,5 @@ export function renderMarkdown(text: string, documentPath: string, limits = mark
   }
   // html_inline tokens made above are the renderer's own markup; the document's HTML stays
   // text because the parser never produces them from the source with html disabled.
-  return { html: parse.renderer.render(tokens, parse.options, env), headings, images, links };
+  return { html: parse.renderer.render(tokens, parse.options, env), headings, images, links, linkTargets };
 }

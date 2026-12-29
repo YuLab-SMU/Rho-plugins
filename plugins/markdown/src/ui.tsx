@@ -24,9 +24,12 @@ export interface StaleClaimHint {
     latestResourceUri?: string | null;
   }>;
 }
+export interface OpenPathOptions {
+  page?: number;
+}
 export interface ShellServices {
   readingPosition?(key: string, top?: number): number;
-  openPath?(path: string): void;
+  openPath?(path: string, options?: OpenPathOptions): void;
   imageUrl?(path: string): Promise<string | null>;
   languageExtensions?(path: string): Promise<any[]>;
   highlight?(code: string, language: string): Promise<DocumentFragment | null>;
@@ -305,7 +308,12 @@ export function MarkdownView(props: MarkdownViewProps) {
       event.currentTarget.querySelector(`[data-rho-heading="${CSS.escape(decodeURIComponent(anchor))}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     } else if (path !== undefined || link.hasAttribute('data-rho-outside')) {
       event.preventDefault();
-      if (path && shell?.openPath) shell.openPath(path);
+      if (path && shell?.openPath) {
+        const rawPage = link.dataset.rhoPage;
+        const page = rawPage && /^\d+$/.test(rawPage) ? Number(rawPage) : undefined;
+        if (page !== undefined && Number.isSafeInteger(page) && page >= 1) shell.openPath(path, { page });
+        else shell.openPath(path);
+      }
     }
   }
 

@@ -9,14 +9,17 @@ import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DocumentEditorView, useDocumentBuffer } from '@rho-workspace/plugin-documents/ui';
-import { buildPanelThemeCss, cssReferences, dataUrl, htmlLimits, htmlVisualProbeScript, isRhoPanelPath, linkGuard, mediaType, onTheWeb, panelThemeBridgeScript, panelThemeTokens, projectPath } from './page.js';
+import { buildFrameGuardScript, buildPanelThemeCss, createSelectionChannelController, cssReferences, dataUrl, htmlLimits, isRhoPanelPath, mediaType, onTheWeb, panelThemeTokens, projectPath, resolveProjectLink, type SelectionGenerationIdentity } from './page.js';
 
 export interface UiClient { call(method: string, input: any): Promise<any> }
+export interface OpenPathOptions {
+  page?: number;
+}
 // Services the application offers any view. Without pageFrame the document shows as its
 // source; without fileBytes the page shows without the project files it names.
 export interface ShellServices {
   readingPosition?(key: string, top?: number): number;
-  openPath?(path: string): void;
+  openPath?(path: string, options?: OpenPathOptions): void;
   languageExtensions?(path: string): Promise<any[]>;
   // The current bytes of a project file, or null when it cannot be read here.
   fileBytes?(path: string, maxBytes: number): Promise<Uint8Array | null>;
@@ -76,7 +79,16 @@ function readHostTheme(): HostThemeSnapshot {
   return { scheme, vars };
 }
 
-export interface Prepared { html: string; web: number; unread: string[]; probeToken: string }
+export interface Prepared {
+  html: string;
+  web: number;
+  unread: string[];
+  probeToken: string;
+  renderForGeneration(identity: SelectionGenerationIdentity, panel: boolean): string;
+}
+const randomToken = () => typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID()
+  : Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
 // The page with the project files it names put into it: stylesheets and scripts as their text,
 // images, media, icons and the fonts and images a stylesheet names as data. A file on the web
 // is left out and counted; one that cannot be read, or past the limits, is named.
@@ -136,45 +148,12 @@ export async function preparePage(text: string, path: string, read?: ShellServic
     ...[...doc.querySelectorAll('style')].map(async style => { style.textContent = await css(style.textContent ?? '', path); }),
     ...[...doc.querySelectorAll('[style*="url(" i]')].map(async element => { element.setAttribute('style', await css(element.getAttribute('style')!, path)); }),
   ]);
-  const probeToken = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Math.random().toString(36).slice(2);
-  const guard = doc.createElement('script');
-  // A sandboxed report cannot use storage or reach the parent DOM. Only exchange its
-  // vertical offset with the frame that loaded this render, never page text or links.
-  const scrollBridge = `(function(){
-    const token=${JSON.stringify(probeToken)};
-    addEventListener('load',function(){
-      addEventListener('scroll',function(){parent.postMessage({type:'rho-html-offset',token,top:scrollY},'*')},{passive:true});
-      parent.postMessage({type:'rho-html-mounted',token},'*');
-    },{once:true});
-    addEventListener('message',function(e){
-      if(e.source===parent&&e.data?.type==='rho-html-restore'&&e.data.token===token&&Number.isFinite(e.data.top))
-        scrollTo({top:e.data.top,behavior:'instant'});
-    });
-  })();`;
-  // Install before project scripts. Keep the sending port in this closure.
-  // A load or synthetic click must never attach items to the person's draft.
-  const selectionBridge = panel ? `(function(){
-    const channel = new MessageChannel();
-    const publish = channel.port1.postMessage.bind(channel.port1);
-    parent.postMessage({type:'rho-panel-ready',token:${JSON.stringify(probeToken)}},'*',[channel.port2]);
-    let gesture = false;
-    function begin(event) {
-      if (!event.isTrusted) return;
-      gesture = true;
-      setTimeout(function(){ gesture = false; }, 0);
-    }
-    for (const name of ['input','change','click','keydown']) addEventListener(name, begin, true);
-    window.rho = { select(items, filter) {
-      if (!gesture) return;
-      if (!Array.isArray(items) || items.length > 64 || items.some(s => typeof s !== 'string' || s.length > 320)
-          || (filter !== undefined && (typeof filter !== 'string' || filter.length > 240))) publish(null);
-      else publish({items,filter});
-    }};
-  })();` : '';
+  const probeToken = randomToken();
+  const slotNonce = randomToken();
+  const slotMarker = doc.createElement('meta');
+  slotMarker.setAttribute('data-rho-bridge', slotNonce);
+  doc.head.prepend(slotMarker);
   const themedPanel = panel || isRhoPanelPath(path);
-  const themeBridge = themedPanel ? panelThemeBridgeScript(probeToken) : '';
-  guard.textContent = selectionBridge + linkGuard + scrollBridge + themeBridge + htmlVisualProbeScript(probeToken);
-  doc.head.prepend(guard);
   if (themedPanel) {
     const snapshot = hostTheme ?? readHostTheme();
     doc.documentElement.dataset.rhoTheme = snapshot.scheme;
@@ -183,7 +162,21 @@ export async function preparePage(text: string, path: string, read?: ShellServic
     themeStyle.textContent = buildPanelThemeCss(snapshot.vars, snapshot.scheme);
     doc.head.prepend(themeStyle);
   }
-  return { html: (doc.doctype ? '<!DOCTYPE html>\n' : '') + doc.documentElement.outerHTML, web, unread: [...unread], probeToken };
+  const templateHtml = (doc.doctype ? '<!DOCTYPE html>\n' : '') + doc.documentElement.outerHTML;
+  const marker = slotMarker.outerHTML;
+  const markerIndex = templateHtml.indexOf(marker);
+  const before = markerIndex >= 0 ? templateHtml.slice(0, markerIndex) : '';
+  const after = markerIndex >= 0 ? templateHtml.slice(markerIndex + marker.length) : templateHtml;
+  const renderForGeneration = (identity: SelectionGenerationIdentity, enablePanel: boolean) => {
+    const script = buildFrameGuardScript({
+      identity,
+      panel: enablePanel,
+      themedPanel: enablePanel || isRhoPanelPath(path),
+    });
+    return `${before}<script>${script}</script>${after}`;
+  };
+  const html = renderForGeneration({ viewId: '', windowId: '', pageGeneration: 1, token: probeToken }, panel);
+  return { html, web, unread: [...unread], probeToken, renderForGeneration };
 }
 
 export function HtmlView(props: HtmlViewProps) {
@@ -215,80 +208,104 @@ export function HtmlView(props: HtmlViewProps) {
   }, [buffer?.content, buffer?.path, showSource, shell, isPanel]);
   // The frame asks for the page once it is ready; a link it hands back opens a project file.
   const frame = useRef<HTMLIFrameElement>(null), [outside, setOutside] = useState(''), [frameReady, setFrameReady] = useState(false);
+  const generation = useRef(0);
   useEffect(() => {
-    let loaded = false;
-    let selection: MessagePort | undefined;
     let readyTimer: number | null = null;
     setFrameReady(false);
     const visualProbes = new Map<string, (report: unknown) => void>();
+    const clearVisualProbes = () => {
+      for (const done of visualProbes.values()) done({ state: 'unbridged' });
+      visualProbes.clear();
+    };
+    const controller = createSelectionChannelController({
+      viewId: props.view.id,
+      enabled: Boolean(shell?.panelSelection),
+      nextGeneration: () => ++generation.current,
+      isActiveWindow: source => {
+        const current = frame.current;
+        return Boolean(current && current.contentWindow === source && current.getClientRects().length);
+      },
+      onSelection: payload => { shell?.panelSelection?.(payload); },
+      onClear: () => { shell?.panelSelection?.({ items: [] }); },
+    });
     const registerHost = (window as unknown as {
       __rhoRegisterVisualFrameProbe?: (el: HTMLIFrameElement | null, fn: (timeoutMs: number) => Promise<unknown>) => () => void;
     }).__rhoRegisterVisualFrameProbe;
     const unregister = registerHost && page ? registerHost(frame.current, (timeoutMs: number) => new Promise(resolve => {
-      if (!frame.current?.contentWindow || !loaded) { resolve({ state: 'unbridged' }); return; }
-      const probeId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Math.random().toString(36).slice(2);
+      const active = controller.current();
+      if (!frame.current?.contentWindow || !active) { resolve({ state: 'unbridged' }); return; }
+      const probeId = randomToken();
       const timer = window.setTimeout(() => { visualProbes.delete(probeId); resolve({ state: 'timeout' }); }, timeoutMs);
       visualProbes.set(probeId, report => { window.clearTimeout(timer); resolve(report); });
-      frame.current.contentWindow.postMessage({ type: 'rho-visual-probe', token: page.prepared.probeToken, probeId }, '*');
+      frame.current.contentWindow.postMessage({ type: 'rho-visual-probe', token: active.token, probeId }, '*');
     })) : undefined;
     function message(event: MessageEvent) {
       if (!frame.current || event.source !== frame.current.contentWindow || typeof event.data !== 'object' || !event.data) return;
       if (event.data.type === 'rho-html-ready' && page) {
-        loaded = true;
-        frame.current.contentWindow!.postMessage({ type: 'rho-html-page', html: page.prepared.html }, '*');
+        const identity = controller.onFrameReady({ source: event.source, origin: event.origin });
+        if (!identity) return;
+        clearVisualProbes();
+        const html = page.prepared.renderForGeneration(identity, Boolean(shell?.panelSelection));
+        frame.current.contentWindow!.postMessage({ type: 'rho-html-page', html }, '*');
         if (readyTimer !== null) window.clearTimeout(readyTimer);
         readyTimer = window.setTimeout(() => { readyTimer = null; setFrameReady(true); }, 60);
         return;
       }
-      if (page && loaded && shell?.panelSelection && event.data.type === 'rho-panel-ready'
-          && event.origin === 'null' && event.data.token === page.prepared.probeToken && !selection && event.ports[0]) {
-        const source = event.source;
-        selection = event.ports[0];
-        selection.onmessage = message => {
-          const current = frame.current;
-          if (current && current.contentWindow === source && current.getClientRects().length) shell.panelSelection?.(message.data);
-        };
+      if (page && event.data.type === 'rho-panel-ready') {
+        controller.connectPort({
+          source: event.source,
+          origin: event.origin,
+          data: event.data,
+          port: event.ports[0],
+        });
         return;
       }
-      if (page && event.data.token === page.prepared.probeToken) {
+      const active = controller.current();
+      if (page && active && event.origin === 'null' && event.data.token === active.token) {
         if (event.data.type === 'rho-html-offset' && shell?.readingPosition) { shell.readingPosition(location.current, event.data.top); return; }
         if (event.data.type === 'rho-html-mounted') {
           if (shell?.readingPosition) {
             const top = shell.readingPosition(location.current);
-            if (top) frame.current.contentWindow?.postMessage({ type: 'rho-html-restore', token: page.prepared.probeToken, top }, '*');
+            if (top) frame.current.contentWindow?.postMessage({ type: 'rho-html-restore', token: active.token, top }, '*');
           }
           if (isPanel) {
             const next = readHostTheme();
             frame.current.contentWindow?.postMessage({
               type: 'rho-html-theme',
-              token: page.prepared.probeToken,
+              token: active.token,
               scheme: next.scheme,
               css: buildPanelThemeCss(next.vars, next.scheme),
             }, '*');
           }
           return;
         }
+        if (event.data.type === 'rho-visual-report' && typeof event.data.probeId === 'string') {
+          const done = visualProbes.get(event.data.probeId);
+          if (done) { visualProbes.delete(event.data.probeId); done(event.data.report ?? { state: 'ok' }); }
+          return;
+        }
       }
-      if (event.data.type === 'rho-visual-report' && page && event.data.token === page.prepared.probeToken && typeof event.data.probeId === 'string') {
-        const done = visualProbes.get(event.data.probeId);
-        if (done) { visualProbes.delete(event.data.probeId); done(event.data.report ?? { state: 'ok' }); }
-        return;
-      }
-      if (event.data.type === 'rho-html-link' && typeof event.data.href === 'string' && buffer) {
-        const target = projectPath(buffer.path, event.data.href);
-        if (target && shell?.openPath) { setOutside(''); shell.openPath(target); }
-        else setOutside(event.data.href.slice(0, 200));
+      if (event.data.type === 'rho-html-link' && event.origin === 'null' && typeof event.data.href === 'string' && buffer) {
+        const resolved = resolveProjectLink(buffer.path, event.data.href);
+        if (resolved && shell?.openPath) {
+          setOutside('');
+          if (resolved.page !== undefined) shell.openPath(resolved.path, { page: resolved.page });
+          else shell.openPath(resolved.path);
+        } else {
+          setOutside(event.data.href.slice(0, 200));
+        }
       }
     }
     window.addEventListener('message', message);
     let themeObserver: MutationObserver | null = null;
     if (isPanel && page && typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
       themeObserver = new MutationObserver(() => {
-        if (!loaded || !frame.current?.contentWindow) return;
+        const active = controller.current();
+        if (!active || !frame.current?.contentWindow) return;
         const next = readHostTheme();
         frame.current.contentWindow.postMessage({
           type: 'rho-html-theme',
-          token: page.prepared.probeToken,
+          token: active.token,
           scheme: next.scheme,
           css: buildPanelThemeCss(next.vars, next.scheme),
         }, '*');
@@ -297,13 +314,13 @@ export function HtmlView(props: HtmlViewProps) {
     }
     return () => {
       themeObserver?.disconnect();
-      if (selection) { selection.close(); shell?.panelSelection?.({ items: [] }); }
+      controller.dispose();
       if (readyTimer !== null) window.clearTimeout(readyTimer);
       unregister?.();
-      visualProbes.clear();
+      clearVisualProbes();
       window.removeEventListener('message', message);
     };
-  }, [page, buffer?.path, shell, showSource, isPanel]);
+  }, [page, buffer?.path, shell, showSource, isPanel, props.view.id]);
 
   const editable = ['document.edit', 'document.undoOwn', 'document.revert', 'document.change.read'].every(m => allowed(ops, m));
   const modes = <div className="rho-html-modes" role="group" aria-label={uiText("Show as")}>

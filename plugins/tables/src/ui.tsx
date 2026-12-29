@@ -1,6 +1,7 @@
 import { StickyMiniIcon, selectionColumnDef, formatNumericCell, buildFigureMatcher, rowMatchesDisposition, noteButton, TableHeaderCell } from './ui-cells.js';
 import { useTablePages } from './ui-pages.js';
-import { FilterIcon, ColumnsIcon, DensityIcon, PinIcon, wideThreshold, autoPinThreshold, filterErrorOverlay, useTableControls } from './ui-controls.js';
+import { FilterIcon, ColumnsIcon, DensityIcon, TableFocusBar, TableColumnsPopover, wideThreshold, autoPinThreshold, filterErrorOverlay, useTableControls, useTableFocusAndSort } from './ui-controls.js';
+import type { TableSortSpec } from './focus-columns.js';
 import { presentationText, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 // Optional browser entry for rho.table. Rows are read in bounded pages from
 // the exact bound table version; the shell supplies the scoped client.
@@ -128,6 +129,16 @@ export interface TableViewProps {
   onClearPreview?: (previewId: string) => void;
   onOpenText?: () => void;
   onLoadError?: (error: TableLoadErrorInfo | null) => void;
+  // Optional non-destructive focused column subset and order (overrides view.props.focusColumns).
+  focusColumns?: readonly string[] | null;
+  // Optional sort specification (overrides view.props.sort).
+  sort?: TableSortSpec | null;
+  // True when only a partial/sample page is loaded without full-table sort support.
+  samplePageOnly?: boolean;
+  // Called when the user changes or clears focused columns in the view (non-destructive).
+  onFocusColumnsChange?: (columns: string[] | undefined) => void;
+  // Called when the user changes or clears the active sort in the view.
+  onSortChange?: (sort: TableSortSpec | undefined) => void;
 }
 
 export function TableView(props: TableViewProps) {
@@ -142,6 +153,7 @@ function BoundTable(props: TableViewProps) {
     selectionScope, linkedFigure, headerTarget,
     columnOverlays = [], plannedColumns = [], rowDispositions = [], rowNoteMarks = [],
     locusSummary, focusTarget, onAddColumnNote, onAddRowNote, onOpenColumnNote, onOpenRowNote, activeNoteIds, onClearPreview, onOpenText,
+    focusColumns, sort, samplePageOnly, onFocusColumnsChange, onSortChange,
   } = props;
   ensureTableStyles();
   const [draft, setDraft] = useState<{ column: string; op: Filter['op']; value: string } | null>(null);
@@ -175,19 +187,39 @@ function BoundTable(props: TableViewProps) {
   const pickedIndicesRef = useRef(pickedIndices);
   pickedIndicesRef.current = pickedIndices;
   const { more, scrolledLeft, viewRange, measureScroll, updateRange } = useGridViewport(root, api, meta?.filtered ?? 0, density);
-  const isWide = (meta?.columns.length ?? 0) > wideThreshold;
+  const fitColumnsRef = useRef<() => void>(() => {});
+  const colActionsRef = useRef<{ toggleColumnVisible: (n: string) => void; jumpToColumn: (n: string) => void; resetColumns: () => void }>({
+    toggleColumnVisible: () => {}, jumpToColumn: () => {}, resetColumns: () => {},
+  });
+  const {
+    allColumnNames, activeSort, focusResolution, projectedColumns, sortResolution, sortAppliedRef, focusOrderKey, hiddenSortColumn,
+    updateFocusColumns, showAllColumns, handleResetColumns, clearSort, handleGridSortChanged,
+    handleToggleColumn, handleReorderFocusColumn, handleJumpToColumn,
+  } = useTableFocusAndSort({
+    viewProps: view.props as Record<string, unknown> | undefined,
+    focusColumns, sort, samplePageOnly, onFocusColumnsChange, onSortChange,
+    columns: meta?.columns ?? [],
+    api, setHiddenCols, setColsOpen, measureScroll,
+    fitColumns: useCallback(() => fitColumnsRef.current(), []),
+    toggleColumnVisible: useCallback((n: string) => colActionsRef.current.toggleColumnVisible(n), []),
+    jumpToColumn: useCallback((n: string) => colActionsRef.current.jumpToColumn(n), []),
+    resetColumns: useCallback(() => colActionsRef.current.resetColumns(), []),
+  });
+  const isWide = projectedColumns.length > wideThreshold;
   const defaultPinned = useMemo(() => {
-    if (!meta) return new Set<string>();
-    const totalCols = meta.columns.length + plannedColumns.length;
-    if (meta.entityKey && totalCols >= 6) return new Set([meta.entityKey]);
-    if (totalCols >= autoPinThreshold) return new Set([meta.entityKey ?? meta.columns[0]!.name]);
+    if (!meta || !projectedColumns.length) return new Set<string>();
+    const totalCols = projectedColumns.length + plannedColumns.length;
+    const hasEntityKey = !!meta.entityKey && projectedColumns.some(c => c.name === meta.entityKey);
+    if (hasEntityKey && totalCols >= 6) return new Set([meta.entityKey!]);
+    if (totalCols >= autoPinThreshold) return new Set([hasEntityKey ? meta.entityKey! : projectedColumns[0]!.name]);
     return new Set<string>();
-  }, [meta?.columns.length, meta?.entityKey, meta?.columns[0]?.name, plannedColumns.length]);
+  }, [meta?.entityKey, projectedColumns, plannedColumns.length]);
   const activePinned = pinnedCols ?? defaultPinned;
   const { fitColumns, layoutColumns, userResized } = useGridSizing({
     root, api, active, isWide, measureScroll, updateRange, maxWidth: rawPrecision ? 240 : 176,
   });
-  useEffect(fitColumns, [density, rawPrecision, isWide, fitColumns]);
+  fitColumnsRef.current = fitColumns;
+  useEffect(fitColumns, [density, rawPrecision, isWide, focusOrderKey, fitColumns]);
   useEffect(() => { if (active) layoutColumns(); }, [active, layoutColumns]);
   const [popAnchor, setPopAnchor] = useState<{ kind: 'filter' | 'cols' | 'jump'; top: number; left: number; width: number } | null>(null);
   const computePopPos = useCallback((el: HTMLElement | null, width: number, align: 'left' | 'right') => {
@@ -245,9 +277,14 @@ function BoundTable(props: TableViewProps) {
   const activeNoteIdsRef = useRef(activeNoteIds);
   activeNoteIdsRef.current = activeNoteIds;
   useEffect(redrawRows, [redrawRows, rowDispositions, rowNoteMarks, pickedIndices, flashRowIndices, activeNoteIds]);
+  const { toggleColumnVisible, toggleColumnPin, jumpToColumn, resetColumns, jumpToRow } = columnActions({
+    ids: meta?.columns.map(c => c.name), total: meta?.filtered ?? 0,
+    defaultPinned, measureScroll, updateRange, userResized, fitColumns,
+  });
+  colActionsRef.current = { toggleColumnVisible, jumpToColumn, resetColumns };
   useEffect(() => {
     if (!focusTarget) return;
-    if (focusTarget.column) jumpToColumn(focusTarget.column);
+    if (focusTarget.column) handleJumpToColumn(focusTarget.column);
     const indices = focusTarget.rowIndices?.length
       ? focusTarget.rowIndices
       : typeof focusTarget.rowIndex === 'number' && focusTarget.rowIndex >= 0
@@ -279,10 +316,6 @@ function BoundTable(props: TableViewProps) {
     if (!target || !event.data) return;
     target([event.data as Record<string, unknown>]);
   }, [onAddRowNote]);
-  const { toggleColumnVisible, toggleColumnPin, jumpToColumn, resetColumns, jumpToRow } = columnActions({
-    ids: meta?.columns.map(c => c.name), total: meta?.filtered ?? 0,
-    defaultPinned, measureScroll, updateRange, userResized, fitColumns,
-  });
   const overlayByCol = useMemo(() => {
     const map = new Map<string, TableColumnOverlay>();
     for (const o of columnOverlays) map.set(o.column, o);
@@ -312,7 +345,7 @@ function BoundTable(props: TableViewProps) {
   }, []);
 
   const columnDefs = useMemo<ColDef[]>(() => {
-    const cols = meta?.columns ?? [];
+    const cols = projectedColumns;
     const showNoteGutter = cols.length > 0 && (!!onAddRowNote || rowNoteMarks.length > 0);
     const gutterCol: ColDef[] = showNoteGutter ? [{
       colId: '__rho_notes__',
@@ -351,6 +384,7 @@ function BoundTable(props: TableViewProps) {
       },
     }] : [];
 
+    const appliedSort = sortAppliedRef.current;
     const realCols = cols.map((c): ColDef => {
       const isKey = c.name === meta?.entityKey;
       const numericLike = isNumericColumn(c, sampleRows.current);
@@ -359,8 +393,9 @@ function BoundTable(props: TableViewProps) {
       const dispForCol = rowDispositions.filter(d => d.filter?.column === c.name);
       return {
         field: c.name, colId: c.name, valueGetter: p => p.data?.[c.name], headerName: c.name, sortable: true,
-        hide: hiddenCols.has(c.name),
+        hide: focusResolution.active ? false : hiddenCols.has(c.name),
         pinned: activePinned.has(c.name) ? 'left' : null,
+        ...(appliedSort?.column === c.name ? { initialSort: appliedSort.direction } : {}),
         headerComponent: TableHeaderCell,
         headerComponentParams: {
           colName: c.name,
@@ -399,8 +434,21 @@ function BoundTable(props: TableViewProps) {
       };
     });
 
-    return [...gutterCol, ...realCols];
-  }, [meta?.columns, meta?.entityKey, hiddenCols, activePinned, flashCol, isWide, density, rawPrecision, overlayByCol, plansByCol, rowDispositions, rowNoteMarks.length, !!onAddRowNote, !!onAddColumnNote, onOpenColumnNote, onAddColumnNote, onOpenRowNote, togglePlanCard]);
+    // When sorting by a valid column outside the focused subset, keep a hidden column
+    // definition so AG Grid forwards sortModel to data.page without expanding visible columns.
+    const hiddenSortDef: ColDef[] = hiddenSortColumn
+      ? [{
+          field: hiddenSortColumn,
+          colId: hiddenSortColumn,
+          headerName: hiddenSortColumn,
+          sortable: true,
+          hide: true,
+          ...(appliedSort?.column === hiddenSortColumn ? { initialSort: appliedSort.direction } : {}),
+        }]
+      : [];
+
+    return [...gutterCol, ...realCols, ...hiddenSortDef];
+  }, [projectedColumns, focusResolution.active, hiddenSortColumn, meta?.entityKey, hiddenCols, activePinned, flashCol, isWide, density, rawPrecision, overlayByCol, plansByCol, rowDispositions, rowNoteMarks.length, !!onAddRowNote, !!onAddColumnNote, onOpenColumnNote, onAddColumnNote, onOpenRowNote, togglePlanCard]);
 
   const defaultOpFor = (column: Column): Filter['op'] => {
     if (column.type === 'string' && !isNumericColumn(column, sampleRows.current)) return 'contains';
@@ -487,27 +535,24 @@ function BoundTable(props: TableViewProps) {
     });
   };
   const colsCount = meta?.columns.length ?? 0;
-  const visibleColsCount = colsCount - hiddenCols.size;
-  const hasColCustomization = hiddenCols.size > 0 || pinnedCols !== null;
-  const colWords = colQuery.trim().toLocaleLowerCase();
-  const matchingCols = (meta?.columns ?? []).filter(c => !colWords || c.name.toLocaleLowerCase().includes(colWords));
+  const visibleColsCount = focusResolution.active ? focusResolution.focusedCount : colsCount - hiddenCols.size;
+  const isColSubset = focusResolution.active || hiddenCols.size > 0;
+  const hasColCustomization = focusResolution.active || focusResolution.missingColumns.length > 0 || hiddenCols.size > 0 || pinnedCols !== null;
   const filterColWords = filterColQuery.trim().toLocaleLowerCase();
   const filterCols = (() => {
     const list = (meta?.columns ?? []).filter(c => !filterColWords || c.name.toLocaleLowerCase().includes(filterColWords));
 
     return list;
   })();
-  const isolateMatchingCols = () => {
-    if (!meta || !matchingCols.length) return;
-    const keep = new Set([...activePinned, ...matchingCols.map(c => c.name)]);
-    const nextHidden = new Set(meta.columns.map(c => c.name).filter(name => !keep.has(name)));
-    setHiddenCols(nextHidden);
-    api.current?.setColumnsVisible([...keep], true);
-    if (nextHidden.size) api.current?.setColumnsVisible([...nextHidden], false);
-    requestAnimationFrame(measureScroll);
+  const isolateMatchingCols = (matchingNames: string[]) => {
+    if (!meta || !matchingNames.length) return;
+    const pinnedExisting = [...activePinned].filter(name => allColumnNames.includes(name));
+    const keep = [...new Set([...pinnedExisting, ...matchingNames])];
+    updateFocusColumns(keep);
   };
   const canJumpRows = !!meta && meta.filtered > pageRows;
-  const colLabel = hiddenCols.size > 0 ? `${visibleColsCount}/${colsCount} ${uiText("cols")}` : `${colsCount} ${colsCount === 1 ? uiText("col") : uiText("cols")}`;
+  const colLabel = isColSubset ? `${visibleColsCount}/${colsCount} ${uiText("cols")}` : `${colsCount} ${colsCount === 1 ? uiText("col") : uiText("cols")}`;
+  const filterSummary = filter ? `${filter.column} ${opLabel[filter.op]}${filter.op !== 'isNull' ? ' ' + String(filter.value) : ''}` : null;
   const countBody = meta ? (filterFailed && filter
     ? <>{uiText("Filter failed ·")} {colLabel}</>
     : filter
@@ -551,46 +596,37 @@ function BoundTable(props: TableViewProps) {
   </div>;
   const actionControls = <div className="rho-table-actions">
     {meta && colsCount > 1 && <div ref={colsWrap} className="rho-table-cols-wrap">
-      <button type="button" className={'rho-table-btn' + (colsOpen || hiddenCols.size > 0 ? ' active' : '')} aria-haspopup="dialog" aria-expanded={colsOpen} title={uiText("Find, pin, show or hide columns")} onClick={openColumns}>
-        <ColumnsIcon /><span>{hiddenCols.size > 0 ? uiText("Cols {0}/{1}", visibleColsCount, colsCount) : uiText("Columns")}</span>
+      <button type="button" className={'rho-table-btn' + (colsOpen || isColSubset ? ' active' : '')} aria-haspopup="dialog" aria-expanded={colsOpen} title={uiText("Find, pin, show or hide columns")} onClick={openColumns}>
+        <ColumnsIcon /><span>{isColSubset ? uiText("Cols {0}/{1}", visibleColsCount, colsCount) : uiText("Columns")}</span>
       </button>
-      {colsOpen && typeof document !== 'undefined' && createPortal(<div className="rho-table-cols-pop" role="dialog" aria-label={uiText("Columns")} style={popAnchor?.kind === 'cols' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined}>
-        <div className="rho-table-cols-head">
-          <span>{uiText("Columns (")}{visibleColsCount}/{colsCount})</span>
-          <div className="rho-table-cols-head-actions">
-            {colWords && matchingCols.length > 0 && matchingCols.length < colsCount && <button type="button" className="rho-table-cols-link" title={uiText("Hide all columns except these matches and pinned columns")} onClick={isolateMatchingCols}>{uiText("Only these")}</button>}
-            {hiddenCols.size > 0 && <button type="button" className="rho-table-cols-link" onClick={() => { setHiddenCols(new Set()); api.current?.setColumnsVisible(meta.columns.map(c => c.name), true); requestAnimationFrame(measureScroll); }}>{uiText("Show all")}</button>}
-            {hasColCustomization && <button type="button" className="rho-table-cols-link" onClick={resetColumns}>{uiText("Reset")}</button>}
-          </div>
-        </div>
-        <input ref={colSearchInput} className="rho-table-cols-search" type="search" aria-label={uiText("Find column")} placeholder={uiText("Find column to jump or pin…")} value={colQuery} onChange={e => setColQuery(e.target.value)} />
-        <div className="rho-table-cols-list">
-          {matchingCols.length > 0 ? matchingCols.map(c => {
-            const visible = !hiddenCols.has(c.name), pinned = activePinned.has(c.name);
-            return <div key={c.name} className="rho-table-col-row">
-              <input type="checkbox" aria-label={(uiText("Show") + " ") + c.name} checked={visible} disabled={visible && visibleColsCount <= 1} onChange={() => toggleColumnVisible(c.name)} />
-              <button type="button" className={'rho-table-col-jump' + (visible ? '' : ' hidden')} title={(uiText("Jump to") + " ") + c.name} onClick={() => jumpToColumn(c.name)}>
-                <span>{c.name}</span>
-                {c.type !== 'string' && <span className="rho-table-col-badge">{c.type === 'number' ? '#' : 'T/F'}</span>}
-              </button>
-              <button type="button" className={'rho-table-col-pin' + (pinned ? ' on' : '')} aria-pressed={pinned} aria-label={(pinned ? (uiText("Unpin") + " ") : (uiText("Pin") + " ")) + c.name} title={pinned ? uiText("Unpin from left") : uiText("Pin to left")} onClick={() => toggleColumnPin(c.name)}><PinIcon /></button>
-              {onAddColumnNote && (() => {
-                const ov = overlayByCol.get(c.name);
-                return <button
-                  type="button"
-                  className={'rho-table-col-note-btn' + (ov?.noteCount ? (ov.hasAgentNote ? ' agent-note' : ' has-note') : '')}
-                  title={ov?.noteCount ? uiText("Open note on {0}", c.name) : uiText("Pin a sticky note on column {0}", c.name)}
-                  onClick={() => {
-                    setColsOpen(false);
-                    if (ov?.noteCount && onOpenColumnNote) onOpenColumnNote(c.name);
-                    else onAddColumnNote(c.name);
-                  }}
-                >{ov?.noteCount ? uiText("Note ({0})", ov.noteCount) : uiText("+Note")}</button>;
-              })()}
-            </div>;
-          }) : <p className="rho-table-cols-empty">{uiText("No columns match “")}{colQuery.trim()}”.</p>}
-        </div>
-      </div>, document.body)}
+      {colsOpen && typeof document !== 'undefined' && createPortal(
+        <TableColumnsPopover
+          columns={meta.columns}
+          focus={focusResolution}
+          hiddenCols={hiddenCols}
+          activePinned={activePinned}
+          hasColCustomization={hasColCustomization}
+          colQuery={colQuery}
+          setColQuery={setColQuery}
+          colSearchInput={colSearchInput}
+          popStyle={popAnchor?.kind === 'cols' ? { position: 'fixed', top: popAnchor.top, left: popAnchor.left, right: 'auto', width: popAnchor.width, zIndex: 90 } : undefined}
+          overlayByCol={overlayByCol}
+          onIsolateMatching={isolateMatchingCols}
+          onShowAllColumns={showAllColumns}
+          onResetColumns={handleResetColumns}
+          onToggleColumn={handleToggleColumn}
+          onReorderFocusColumn={focusResolution.active ? handleReorderFocusColumn : undefined}
+          onJumpToColumn={handleJumpToColumn}
+          onToggleColumnPin={toggleColumnPin}
+          onColumnNote={onAddColumnNote ? (name => {
+            setColsOpen(false);
+            const ov = overlayByCol.get(name);
+            if (ov?.noteCount && onOpenColumnNote) onOpenColumnNote(name);
+            else onAddColumnNote(name);
+          }) : undefined}
+        />,
+        document.body,
+      )}
     </div>}
     {meta && colsCount > 0 && <div ref={filterWrap} className="rho-table-filter-wrap">
       <button type="button" className={'rho-table-btn' + (draft || filter ? ' active' : '')} aria-haspopup="dialog" aria-expanded={!!draft} onClick={openFilter}><FilterIcon /><span>{uiText("Filter")}</span></button>
@@ -697,44 +733,31 @@ function BoundTable(props: TableViewProps) {
       : undefined;
     setCtxMenu({ x: e.clientX, y: e.clientY, column, rowIndex, rowData, rowLabel });
   };
-  const minimapTicks = useMemo(() => {
-    const total = meta?.filtered ?? 0;
-    if (!total) return [];
-    const ticks: Array<{ key: string; topPct: number; kind: 'note' | 'note-agent' | 'disp'; title: string; rowIndex: number; annotationId?: string }> = [];
-    for (const mark of rowNoteMarks) {
-      for (const idx of (mark.rowIndices ?? []).slice(0, 6)) {
-        ticks.push({ key: `n:${mark.annotationId}:${idx}`, topPct: Math.min(98, Math.max(1, (idx / Math.max(1, total - 1)) * 100)), kind: mark.isAgent ? 'note-agent' : 'note', title: mark.label, rowIndex: idx, annotationId: mark.annotationId });
-      }
-    }
-    if (rowDispositions.length) {
-      let dispTicks = 0;
-      for (const [idx, row] of loadedRowsMap.current.entries()) {
-        if (dispTicks >= 32) break;
-        const d = rowDispositions.find(x => rowMatchesDisposition(row, x, meta?.entityKey));
-        if (d) {
-          ticks.push({ key: `d:${d.previewId}:${idx}`, topPct: Math.min(98, Math.max(1, (idx / Math.max(1, total - 1)) * 100)), kind: 'disp', title: uiText("{0} (row {1})", d.badgeLabel, idx + 1), rowIndex: idx });
-          dispTicks++;
-        }
-      }
-    }
-    return ticks;
-  }, [meta?.filtered, meta?.entityKey, rowNoteMarks, rowDispositions]);
-  const dispSummary = useMemo(() => {
-    if (!rowDispositions.length) return null;
-    const explicit = rowDispositions.map(d => d.summary).filter(Boolean).join(' · ');
-    if (explicit) return explicit;
-    let matched = 0;
-    for (const row of loadedRowsMap.current.values()) {
-      if (rowDispositions.some(d => rowMatchesDisposition(row, d, meta?.entityKey))) matched++;
-    }
-    return uiText("{0} marked {1} loaded {2} ({3}) · preview only", rowDispositions[0]!.agentName ?? 'Agent', matched, matched === 1 ? 'row' : 'rows', rowDispositions[0]!.badgeLabel);
-  }, [rowDispositions, meta?.entityKey, meta?.filtered]);
+  const minimapTicks = useMemo(
+    () => buildMinimapTicks(meta?.filtered ?? 0, meta?.entityKey, rowNoteMarks, rowDispositions, loadedRowsMap.current),
+    [meta?.filtered, meta?.entityKey, rowNoteMarks, rowDispositions],
+  );
+  const dispSummary = useMemo(
+    () => buildDispositionSummary(rowDispositions, meta?.entityKey, loadedRowsMap.current),
+    [rowDispositions, meta?.entityKey, meta?.filtered],
+  );
   const pickedCount = meta?.entityKey ? selected : pickedIndices.size;
   return <div ref={root} className={'rho-table' + (pickedCount > 0 ? ' has-selection' : '')} data-rho-view-state={!meta && !failure ? 'loading' : failure && !meta ? 'error' : 'ready'}>
     {headerTarget ? (active ? createPortal(<>{metaControls}{actionControls}</>, headerTarget, 'table-bar-' + view.id) : null) : <div className="rho-table-bar" role="toolbar" aria-label={uiText("Table")}>
       {metaControls}
       {actionControls}
     </div>}
+    {meta && (
+      <TableFocusBar
+        focus={focusResolution}
+        sortScope={sortResolution}
+        requestedSort={activeSort}
+        filterSummary={filterSummary}
+        onShowAllColumns={showAllColumns}
+        onOpenColumns={colsCount > 1 ? openColumns : undefined}
+        onClearSort={sortResolution.applied ? clearSort : undefined}
+      />
+    )}
     {failure && meta && <div role="alert" className="rho-table-alert">
       <span>{presentationText(failure)}</span>
       {filter && <button type="button" className="rho-table-btn" onClick={() => openFilter()}>{uiText("Edit filter")}</button>}
@@ -759,7 +782,7 @@ function BoundTable(props: TableViewProps) {
           </dl>
         </details>
       </div>}
-      {meta && <TableGrid theme={themes[density]} rowModelType="infinite" datasource={datasource} cacheBlockSize={pageRows} maxBlocksInCache={8} blockLoadDebounceMillis={60} suppressMultiSort maxConcurrentDatasourceRequests={1} columnDefs={columnDefs}
+      {meta && <TableGrid theme={themes[density]} rowModelType="infinite" datasource={datasource} cacheBlockSize={pageRows} maxBlocksInCache={8} blockLoadDebounceMillis={60} suppressMultiSort maintainColumnOrder maxConcurrentDatasourceRequests={1} columnDefs={columnDefs}
         overlayNoRowsTemplate={filterFailed ? filterErrorOverlay() : '<span class="rho-table-empty">' + (filter ? uiText("No matching rows.") : uiText("No rows.")) + '</span>'}
         // Columns take their contents' width, headers included, so a number is never cut to
         // an ellipsis that hides its exponent; wide tables virtualize horizontally and pre-size from a sample.
@@ -789,7 +812,7 @@ function BoundTable(props: TableViewProps) {
         onModelUpdated={e => { if (meta.entityKey) e.api.forEachNode(node => { if (node.data) { const on = entities.current.has(String(node.data[meta.entityKey!])); if (node.isSelected() !== on) node.setSelected(on); } }); refreshFigureMatch(false); updateRange(); schedule.current(); }}
         onViewportChanged={() => { updateRange(); schedule.current(); }}
         onBodyScroll={e => { schedule.current(); if (e.direction === 'horizontal') measureScroll(); else updateRange(); }}
-        onSortChanged={() => { clearPages(); schedule.current(); }}
+        onSortChanged={e => { handleGridSortChanged(e.api); clearPages(); schedule.current(); }}
         onColumnResized={e => { if (e.source === 'uiColumnResized') userResized.current = true; measureScroll(); schedule.current(); }}
         onRowClicked={onRowClicked}
         onRowSelected={onSelection}
@@ -925,7 +948,49 @@ export const tableEntry = {
 export { TableCardBody, tableForms, type TableCardProps } from './ui-card.js';
 
 export { TableComparison } from './ui-compare.js';
-
 export { FigureTableView, type FigureTableViewProps, type FigureTableRow } from './ui-figure.js';
-
 export { ObjectTableView, type ObjectTableViewProps, type ObjectTablePage, type ObjectTableFilter, type ObjectTableSort, type ObjectTableColumnMeta } from './ui-object-table.js';
+export * from './focus-columns.js';
+
+function buildMinimapTicks(
+  total: number,
+  entityKey: string | null | undefined,
+  rowNoteMarks: readonly TableRowNoteMark[],
+  rowDispositions: readonly TableRowDisposition[],
+  loadedRows: Map<number, Record<string, unknown>>,
+) {
+  if (!total) return [];
+  const ticks: Array<{ key: string; topPct: number; kind: 'note' | 'note-agent' | 'disp'; title: string; rowIndex: number; annotationId?: string }> = [];
+  for (const mark of rowNoteMarks) {
+    for (const idx of (mark.rowIndices ?? []).slice(0, 6)) {
+      ticks.push({ key: `n:${mark.annotationId}:${idx}`, topPct: Math.min(98, Math.max(1, (idx / Math.max(1, total - 1)) * 100)), kind: mark.isAgent ? 'note-agent' : 'note', title: mark.label, rowIndex: idx, annotationId: mark.annotationId });
+    }
+  }
+  if (rowDispositions.length) {
+    let dispTicks = 0;
+    for (const [idx, row] of loadedRows.entries()) {
+      if (dispTicks >= 32) break;
+      const d = rowDispositions.find(x => rowMatchesDisposition(row, x, entityKey));
+      if (d) {
+        ticks.push({ key: `d:${d.previewId}:${idx}`, topPct: Math.min(98, Math.max(1, (idx / Math.max(1, total - 1)) * 100)), kind: 'disp', title: uiText("{0} (row {1})", d.badgeLabel, idx + 1), rowIndex: idx });
+        dispTicks++;
+      }
+    }
+  }
+  return ticks;
+}
+
+function buildDispositionSummary(
+  rowDispositions: readonly TableRowDisposition[],
+  entityKey: string | null | undefined,
+  loadedRows: Map<number, Record<string, unknown>>,
+): string | null {
+  if (!rowDispositions.length) return null;
+  const explicit = rowDispositions.map(d => d.summary).filter(Boolean).join(' · ');
+  if (explicit) return explicit;
+  let matched = 0;
+  for (const row of loadedRows.values()) {
+    if (rowDispositions.some(d => rowMatchesDisposition(row, d, entityKey))) matched++;
+  }
+  return uiText("{0} marked {1} loaded {2} ({3}) · preview only", rowDispositions[0]!.agentName ?? 'Agent', matched, matched === 1 ? 'row' : 'rows', rowDispositions[0]!.badgeLabel);
+}
