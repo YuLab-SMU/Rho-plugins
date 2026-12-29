@@ -377,6 +377,16 @@ test('WP16-WP20: auto-resolve authorized rho_call, mismatched contractRef healin
   const withKernel = mcpToolsForConnection({ profile: 'layered-business', methods: ['graph.read', 'visual.read', 'kernel.run'] });
   assert.deepEqual(withKernel.map(t => t.name), ['rho_index', 'rho_resolve', 'rho_call', 'rho_read', 'rho_graph_read', 'rho_visual_read', 'rho_kernel_run']);
   assert.ok(Buffer.byteLength(JSON.stringify(withKernel)) <= 4500, `7-tool bytes=${Buffer.byteLength(JSON.stringify(withKernel))}`);
+  const run = withKernel.find(tool => tool.name === 'rho_kernel_run').inputSchema;
+  assert.equal(run.properties.place.type, 'string');
+  assert.equal(run.properties.expectedPlaceAt.type, 'string');
+  const strict = mcpToolsForConnection({ methods: ['kernel.run'] }, 'strict').find(tool => tool.name === 'rho_kernel_run').inputSchema;
+  for (const key of ['place', 'expectedPlaceAt']) {
+    assert.deepEqual(strict.properties[key].type, ['string', 'null']);
+    assert.ok(strict.required.includes(key));
+  }
+  const pinned = { language: 'r', code: 'x', notebook: 'analysis', place: 'lab', expectedPlaceAt: new Date().toISOString() };
+  assert.deepEqual(normalizeKernelRunInput(pinned), { ...pinned, waitMs: 120000 });
   const normKr = normalizeKernelRunInput({ language: 'PY', code: 'print(1)' }, () => 'kr-auto-1');
   assert.deepEqual(normKr, { language: 'python', code: 'print(1)', changeId: 'kr-auto-1', waitMs: 120000 });
 

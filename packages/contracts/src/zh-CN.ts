@@ -1,5 +1,8 @@
 // Exact source labels only. Positional values stay in their original language.
 export const zhCN = {
+  "The last local {0} session failed to start. Your next run will use {1}.": "上次本机 {0} 会话启动失败。下次运行将使用 {1}。",
+  "at double size": "放大至两倍",
+  "{0} could not start on this machine. Select a server next to the language for a new session, or check the local program path.": "本机无法启动 {0}。可在语言旁选择服务器启动新会话，或检查本机程序路径。",
   " of {0}": "（{0}）",
   "Checked by {0} in {1} s": "{0} 已检查，用时 {1} 秒",
   "Missing": "缺少",

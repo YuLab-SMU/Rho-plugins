@@ -17,7 +17,7 @@ type QueuePorts = Pick<KernelHostPorts,
   | 'pump' | 'receipts' | 'retiredRuns' | 'save' | 'upsertReceipt'
 >;
 
-export async function run(this: RunPorts, input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; waitMs?: number; place?: string; interpreter?: string; restore?: boolean }) {
+export async function run(this: RunPorts, input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; waitMs?: number; place?: string; expectedPlaceAt?: string; interpreter?: string; restore?: boolean }) {
   await this.load();
   const queued = await this.exclusive(() => this.queue(input));
   // Waiting for the cell holds nothing: other requests, an interrupt among them, go on.
@@ -34,7 +34,7 @@ export async function run(this: RunPorts, input: { language: Language; code: str
   return result;
 }
 
-export async function queue(this: QueuePorts, input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; place?: string; interpreter?: string; restore?: boolean }): Promise<{ cell: CellRecord; evicted?: boolean }> {
+export async function queue(this: QueuePorts, input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; place?: string; expectedPlaceAt?: string; interpreter?: string; restore?: boolean }): Promise<{ cell: CellRecord; evicted?: boolean }> {
   const reqDigest = runRequestDigest(input);
   const known = this.cells.find(c => c.changeId === input.changeId && c.by === input.by);
   const knownReceipt = this.receipts.find(r => r.changeId === input.changeId && r.by === input.by);
@@ -43,7 +43,8 @@ export async function queue(this: QueuePorts, input: { language: Language; code:
       requireThat(knownReceipt.requestDigest === reqDigest, 'conflict', 'This change identity already names a different cell.');
     } else {
       requireThat(
-        known.code === input.code
+        input.expectedPlaceAt === undefined
+        && known.code === input.code
         && known.language === input.language
         && (known.notebook ?? null) === (input.notebook ?? null)
         && (known.replaces ?? null) === (input.replaces ?? null),
@@ -106,7 +107,7 @@ export async function queue(this: QueuePorts, input: { language: Language; code:
     requireThat(replaced.language === input.language && (replaced.notebook ?? null) === (input.notebook ?? null), 'invalid', 'A cell is run in place of one of its own notebook and language.');
     requireThat(ended(replaced.state), 'conflict', 'That cell has not ended. Wait for it or interrupt it, then run it again.');
   }
-  const live = await this.ensure(input.language, input.by, input.place, input.interpreter, input.notebook, input.restore);
+  const live = await this.ensure(input.language, input.by, input.place, input.interpreter, input.notebook, input.restore, input.expectedPlaceAt);
   requireThat(live.queue.length < this.limits.maxQueued, 'limit', `At most ${this.limits.maxQueued} cells wait in a session. Wait for some to run or interrupt the one running.`, { limit: 'maxQueued', maximum: this.limits.maxQueued });
   // The oldest finished cells make room, with their plots; request identity receipts survive cell eviction.
   while (this.cells.length >= this.limits.maxCells) {

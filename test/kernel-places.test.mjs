@@ -174,6 +174,31 @@ test('a session on a place runs there over ssh, and its files are listed and cop
   assert.equal((await host.read()).sessions.find(s => s.sessionId === r.sessionId).ending, 'stopped');
 });
 
+test('a pinned server run keeps its receipt and refuses a stale location or an old live folder', async t => {
+  const root = await project(), { ssh, serverctl } = await server(t);
+  const host = new KernelHost(root, { rscript, ssh, serverctl });
+  t.after(() => host.close());
+  const by = 'browser:local', place = { placeId: 'lab', destination: 'lab', folder: '~/proj' };
+  await host.setPlace({ place }, by);
+  const expectedPlaceAt = (await host.places()).places[0].at;
+  const input = { language: 'python', code: 'x = 41', changeId: 'first', by, waitMs: 30000, place: 'lab', expectedPlaceAt };
+  await assert.rejects(host.run({ ...input, place: 'local' }), { kind: 'invalid' });
+  const { cell } = await host.run(input);
+  assert.equal(cell.state, 'done');
+  assert.equal(cell.placeId, 'lab');
+  await host.setPlace({ place: { ...place, folder: '~/proj/out' } }, by);
+  const changed = (await host.places()).places[0].at;
+  assert.notEqual(changed, expectedPlaceAt);
+  assert.equal((await host.run(input)).cell.cellId, cell.cellId);
+  await assert.rejects(host.run({ ...input, expectedPlaceAt: changed }), { kind: 'conflict' });
+  await assert.rejects(host.run({ ...input, notebook: 'fresh', changeId: 'old' }), { kind: 'conflict' });
+  await assert.rejects(host.run({ ...input, changeId: 'changed', expectedPlaceAt: changed }), { kind: 'conflict' });
+  const read = await host.read();
+  assert.equal(read.sessions.length, 1);
+  assert.equal(read.sessions[0].state, 'idle');
+  assert.equal(read.cells.length, 1);
+});
+
 test('a lost connection leaves the running cell unknown and runs nothing again', async t => {
   const root = await project(), { home, ssh, serverctl, log } = await server(t);
   const host = new KernelHost(root, { rscript, ssh, serverctl });

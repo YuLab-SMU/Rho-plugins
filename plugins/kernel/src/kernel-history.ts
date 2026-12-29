@@ -13,6 +13,7 @@ export const runRequestDigest = (input: {
   notebook?: string;
   replaces?: string;
   place?: string;
+  expectedPlaceAt?: string;
   interpreter?: string;
   restore?: boolean;
 }) => digest(canonical({
@@ -22,6 +23,7 @@ export const runRequestDigest = (input: {
   notebook: input.notebook ?? null,
   replaces: input.replaces ?? null,
   place: input.place ?? null,
+  ...(input.expectedPlaceAt !== undefined ? { expectedPlaceAt: input.expectedPlaceAt } : {}),
   interpreter: input.interpreter ?? null,
 }));
 

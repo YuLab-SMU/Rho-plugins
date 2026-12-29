@@ -870,8 +870,9 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
     let asked = sent.current.get(cell.cellId);
     if (asked?.code !== code) sent.current.set(cell.cellId, asked = { code, changeId: 'notebook-' + crypto.randomUUID() });
     mark();
+    const request = { projectId, language: cell.language, code, changeId: asked.changeId, ...(cell.placeId ? { place: cell.placeId } : {}), ...(cell.notebook ? { notebook: cell.notebook } : {}) };
     try {
-      await call(client, 'kernel.run', { projectId, language: cell.language, code, changeId: asked.changeId, replaces: cell.cellId, ...(cell.notebook ? { notebook: cell.notebook } : {}) });
+      await call(client, 'kernel.run', { ...request, replaces: cell.cellId });
       sent.current.delete(cell.cellId); void again(); return '';
     } catch (error) {
       // A service older than this page runs no cell in place and says so of the field: the code
@@ -879,7 +880,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
       const refusal = (error as { error?: { kind?: string; details?: { problems?: Array<{ keyword?: string; fix?: string }> } } }).error;
       if (refusal?.kind !== 'invalid' || !refusal.details?.problems?.some(problem => problem.keyword === 'additionalProperties' && problem.fix?.includes('"replaces"'))) return failure(error);
       try {
-        await call(client, 'kernel.run', { projectId, language: cell.language, code, changeId: asked.changeId, ...(cell.notebook ? { notebook: cell.notebook } : {}) });
+        await call(client, 'kernel.run', request);
         sent.current.delete(cell.cellId); atEnd.current = true; void again(); return '';
       } catch (second) { return failure(second); }
     }
@@ -974,6 +975,13 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
         onRetry={draft.trim() ? () => void run(draft, shownLanguage) : undefined}
         onAfterSwitch={() => { setRunProblem(''); if (draft.trim()) void run(draft, shownLanguage); }}
       />
+    : !scope && failedStart && !currentSession?.place && places?.places.length
+    ? <div className="nb-job-notice" role="alert">
+      <span>{activeTargetId === 'local'
+        ? uiText("{0} could not start on this machine. Select a server next to the language for a new session, or check the local program path.", languageName[shownLanguage])
+        : uiText("The last local {0} session failed to start. Your next run will use {1}.", languageName[shownLanguage], places.places.find(p => p.placeId === activeTargetId)?.label ?? activeTargetId)}</span>
+      <details><summary>{uiText("Details")}</summary>{failedStart}</details>
+    </div>
     : !scope && failedStart && (form === 'console' || !cells.length || !rows.some(row => 'session' in row && row.session === currentSession && row.edge === 'end'))
     ? <p className="inline-error" role="alert">{failedStart}</p>
     : existing && <div className="nb-job-notice">

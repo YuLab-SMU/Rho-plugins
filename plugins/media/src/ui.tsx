@@ -17,8 +17,9 @@ export interface MediaViewProps {
   maxDisplayBytes?: number;
   mimeType?: string;
   // Fit scales the figure to the room it has, at most twice its own pixels; otherwise it
-  // shows at its own size and scrolls. The host draws the switch and learns the size.
+  // uses the selected zoom and scrolls. The host draws the switch and learns the size.
   fit?: boolean;
+  zoom?: 1 | 2;
   onSize?: (size: { width: number; height: number }) => void;
 }
 type Source = ReturnType<typeof mediaUrl>;
@@ -74,11 +75,11 @@ export function MediaView(props: MediaViewProps) {
       <iframe src={state.source.url} title={title} style={{ flex: 1, width: '100%', height: '100%', minHeight: 0, border: 0, background: 'var(--color-well, #f3f5f5)' }} />
     </div>;
   }
-  return <Figure source={state.source} title={title} fit={props.fit ?? true} onSize={props.onSize} />;
+  return <Figure source={state.source} title={title} fit={props.fit ?? true} zoom={props.zoom ?? 1} onSize={props.onSize} />;
 }
 
 const maxUpscale = 2;
-function Figure({ source, title, fit, onSize }: { source: Source; title: string; fit: boolean; onSize?: MediaViewProps['onSize'] }) {
+function Figure({ source, title, fit, zoom, onSize }: { source: Source; title: string; fit: boolean; zoom: 1 | 2; onSize?: MediaViewProps['onSize'] }) {
   const box = useRef<HTMLDivElement>(null), [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const [room, setRoom] = useState<{ width: number; height: number } | null>(null);
   useLayoutEffect(() => {
@@ -87,12 +88,12 @@ function Figure({ source, title, fit, onSize }: { source: Source; title: string;
     measure(); const observer = new ResizeObserver(measure); observer.observe(element);
     return () => observer.disconnect();
   }, [fit]);
-  const scale = fit && natural && room ? Math.max(0, Math.min(room.width / natural.width, room.height / natural.height, maxUpscale)) : 1;
+  const scale = fit && natural && room ? Math.max(0, Math.min(room.width / natural.width, room.height / natural.height, maxUpscale)) : fit ? 1 : zoom;
   const size = natural ? { width: Math.floor(natural.width * scale), height: Math.floor(natural.height * scale) } : undefined;
   // A fitted figure that fills less than half its room's height sits at the top, under the
   // line that names it, instead of floating in the middle of a tall narrow screen.
   const middle = fit && !(size && room && size.height < room.height / 2);
-  return <figure ref={box} data-rho-view-state={natural ? 'ready' : 'loading'} data-fit={fit ? 'fit' : 'actual'} {...(fit ? {} : { 'data-scroll-region': '', tabIndex: 0, 'aria-label': title + (" " + uiText("at its own size")) })}
+  return <figure ref={box} data-rho-view-state={natural ? 'ready' : 'loading'} data-fit={fit ? 'fit' : zoom === 2 ? 'double' : 'actual'} {...(fit ? {} : { 'data-scroll-region': '', tabIndex: 0, 'aria-label': title + (" " + (zoom === 2 ? uiText("at double size") : uiText("at its own size"))) })}
     style={{ margin: 0, padding: 12, flex: 1, minHeight: 0, height: '100%', display: 'flex', alignItems: middle ? 'center' : 'flex-start', justifyContent: fit ? 'center' : 'flex-start', overflow: fit ? 'hidden' : 'auto' }}>
     <img ref={source.attach} src={source.url} alt={title} onLoad={event => { const image = event.currentTarget, next = { width: image.naturalWidth, height: image.naturalHeight }; setNatural(next); onSize?.(next); }}
       style={{ flex: 'none', width: size?.width, height: size?.height, maxWidth: fit ? '100%' : 'none', visibility: natural ? 'visible' : 'hidden' }} />

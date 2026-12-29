@@ -307,6 +307,7 @@ async function formatKernelRunReply(result: any, maxInlineChars = 6144) {
     state: cell.state,
     language: cell.language,
     ...(cell.notebook ? { notebook: cell.notebook } : {}),
+    ...(cell.placeId ? { place: cell.placeId } : {}),
     ...(cell.problem ? { problem: cell.problem } : {}),
     ...(Array.isArray(cell.defined) && cell.defined.length ? { defined: cell.defined.slice(0, 32) } : {}),
     ...(Array.isArray(cell.files) && cell.files.length ? { files: cell.files.slice(0, 24).map((f: any) => ({ path: f.path, how: f.how })) } : {}),

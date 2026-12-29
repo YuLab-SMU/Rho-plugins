@@ -105,9 +105,9 @@ export const graphReadInputSchema = {
   properties: {
     mode: { type: 'string', enum: ['overview', 'node', 'support', 'search'] },
     nodeId: { type: 'string', description: 'Node ID (w, l:, t:, a:, s:, note:).' },
-    claimId: { type: 'string', description: 'Claim ID.' },
-    path: { type: 'string', description: 'File path.' },
-    query: { type: 'string', description: 'Search query.' },
+    claimId: { type: 'string' },
+    path: { type: 'string' },
+    query: { type: 'string' },
     before: { type: 'string', description: 'ISO-8601 cutoff.' },
     limit: { type: 'integer' },
     cursor: { type: 'string' }
@@ -189,6 +189,8 @@ export const kernelRunInputSchema = {
     code: { type: 'string', minLength: 1, maxLength: 65536 },
     purpose: { type: 'string', maxLength: 200 },
     notebook: { type: 'string', minLength: 1, maxLength: 128 },
+    place: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,31}$' },
+    expectedPlaceAt: { type: 'string', minLength: 1, maxLength: 64 },
     waitMs: { type: 'integer', minimum: 0, maximum: 600000 },
     changeId: { type: 'string', minLength: 1, maxLength: 128 }
   },
@@ -222,7 +224,7 @@ export function normalizeKernelRunInput(raw: Record<string, unknown> | null | un
   const clean: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw)) {
     if (v === null || v === undefined) continue;
-    if (typeof v === 'string' && k !== 'code' && v.trim() === '') continue;
+    if (typeof v === 'string' && k !== 'code' && k !== 'place' && k !== 'expectedPlaceAt' && v.trim() === '') continue;
     clean[k] = v;
   }
   if (typeof clean.language === 'string') {
@@ -238,7 +240,7 @@ export function buildRhoKernelRunTool(wireMode: 'standard' | 'strict' = 'standar
   return {
     name: 'rho_kernel_run',
     title: 'Run Notebook Cell',
-    description: 'Run Python/R in persistent Rho Notebook session (shared variables/plots); inline stdout.',
+    description: 'Run R/Python in a shared notebook at a place. Inline stdout.',
     inputSchema: normalizeKernelRunWireSchema(wireMode)
   };
 }

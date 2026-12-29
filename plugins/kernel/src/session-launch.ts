@@ -27,10 +27,20 @@ type EnsurePorts = Pick<KernelHostPorts,
 // The notebook's live session of the language, started for this caller when there is none: where
 // the cell names, else where the project runs that language (this machine unless chosen). A cell
 // that names another place than where the live session runs is refused; its values stay there.
-export async function ensure(this: EnsurePorts, language: Language, by: string, placeId?: string, interpreter?: string, notebook?: string, restore?: boolean) {
+export async function ensure(this: EnsurePorts, language: Language, by: string, placeId?: string, interpreter?: string, notebook?: string, restore?: boolean, expectedPlaceAt?: string) {
   const running = this.live.get(slot(language, notebook)), name = language === 'r' ? 'R' : 'Python', which = sessionName(language, notebook);
   const where = (live: Live) => live.place ? `on ${live.place.label}` : 'on this machine';
   requireThat(!interpreter || !placeId || placeId === 'local', 'invalid', 'An interpreter names a program in the project on this machine; a session on a server runs that server\'s.');
+  // Under the same exclusive lock as place changes, after duplicate receipt lookup.
+  // A saved place can be edited while an older session at that ID is still alive.
+  if (expectedPlaceAt !== undefined) {
+    requireThat(placeId && placeId !== 'local', 'invalid', 'A server revision requires a server location.');
+    const current = await this.placeOf(placeId);
+    const active = running?.place;
+    requireThat(current.at === expectedPlaceAt && (!active || active.placeId !== placeId ||
+      (active.via === current.via && active.destination === current.destination && active.folder === current.folder)),
+      'conflict', 'This server location changed. Reopen the file and check the session before running.');
+  }
   const named = interpreter ? await this.program(interpreter) : null;
   const unresolved = this.sessions?.find(s => this.unresolved.has(s.sessionId) && slot(s.language, s.notebook) === slot(language, notebook));
   requireThat(!unresolved, 'unavailable', unresolved?.problem ?? 'Verify the original session before continuing.');
