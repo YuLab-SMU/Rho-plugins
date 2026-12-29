@@ -6,6 +6,38 @@ import { operationContracts } from './operations.js';
 import { parse, type Options as CsvOptions } from 'csv-parse/sync';
 import { atomicJson, canonical, confined, digest, Fault, publicResource, requireThat, stateDirectory, validateDeclarationEnvelope as validateEnvelope, type Declaration, type Resource, type ResourceRef, type ResourceStore } from '@rho-workspace/plugin-contracts';
 import type { TableFormat } from './contract.js';
+import { buildKeyedFieldComparison, csvColumnNames, withLeadingRowname } from './profile-diff.js';
+export {
+  DEFAULT_PROFILE_DIFF_LIMITS,
+  csvColumnNames,
+  profileTableColumns,
+  diffTableSnapshots,
+  extractKeyedCellTransitions,
+  buildKeyedFieldComparison,
+  type ProfileDiffLimits,
+  type TruncatedReason,
+  type KeyBasis,
+  type KeyFallbackReason,
+  type ParsedTableColumnSpec,
+  type ParsedTableInput,
+  type TableSnapshotInput,
+  type ProfileTableOptions,
+  type ColumnDistributionSummary,
+  type TableColumnProfile,
+  type SignDistributionShift,
+  type ColumnDistributionDelta,
+  type ColumnTransitionSummary,
+  type CellChangeKind,
+  type CellChangeDetail,
+  type RowChangeSample,
+  type DiffTableSnapshotsOptions,
+  type TableSnapshotDiff,
+  type KeyedCellTransition,
+  type KeyedCellTransitionsResult,
+  type KeyedFieldComparisonPair,
+  type KeyedFieldComparisonInput,
+  type KeyedFieldComparisonResult,
+} from './profile-diff.js';
 const readSkillFile = (url: URL) => parseSkillFile(url.href, readFileSync(url, 'utf8'));
 
 const declaredSkill = (id: string, content: string, version = '1.0') => ({ id, version, content, digest: digest(content) });
@@ -27,19 +59,6 @@ export interface TableParseNote {
   maxRowFields?: number;
 }
 export const tableLimits = { maxRows: 100000, maxPageRows: 1000, maxCachedTables: 4, maxCachedCells: 2_000_000 };
-// A column a CSV leaves unnamed is named: R's write.csv() and pandas' to_csv() write row names
-// or the index under an empty header, which is "row"; another unnamed column is "column N". A name
-// the header already uses is not taken twice. The row reader names the header the same way.
-export function csvColumnNames(header: string[]): string[] {
-  const taken = new Set(header.filter(Boolean));
-  return header.map((name, i) => {
-    if (name) return name;
-    const base = i === 0 ? 'row' : `column ${i + 1}`;
-    let named = base;
-    for (let k = 2; taken.has(named); k++) named = `${base} ${k}`;
-    taken.add(named); return named;
-  });
-}
 function csvParseFault(error: unknown): Fault | null {
   const err = error as { code?: unknown; lines?: unknown; column?: unknown } | null;
   const code = err?.code;
@@ -125,17 +144,6 @@ function parseLenientQuotes(data: Buffer, delimiter: ',' | '\t', firstFault: Fau
     }
   }
   return { records, quoteIssueRows, quoteIssueLines };
-}
-
-// R's write.table(..., sep = ",") and similar matrix exports omit the header
-// cell for row names (or prefix the first header with a tab, e.g. "\tKO1,KO2,..."),
-// leaving N header fields above N+1 data fields. Match R's read.table() rule:
-// align column 0 as the unnamed row-name column ("row") when every data row has
-// exactly header.length + 1 fields.
-function withLeadingRowname(header: string[], delimiter: string): string[] {
-  const first = header[0] ?? '';
-  const cleaned = delimiter === ',' && /^\t+\S/.test(first) ? first.replace(/^\t+/, '') : first;
-  return ['', cleaned, ...header.slice(1)];
 }
 
 // The same record boundaries as data.page, including quoted newlines. A cold
@@ -522,24 +530,27 @@ export class Tables {
     const fields = options.fields ?? [{ leftField: options.leftField!, rightField: options.rightField! }];
     requireThat(fields.length > 0 && fields.length <= 16 && new Set(fields.map(f => JSON.stringify([f.leftField, f.rightField]))).size === fields.length, 'invalid', 'Select one to sixteen distinct numeric field pairs.');
     requireThat(['left', 'inner', 'full'].includes(options.join) && fields.every(f => a.columns.some(c => c.name === f.leftField && c.type === 'number') && b.columns.some(c => c.name === f.rightField && c.type === 'number')), 'invalid', 'Declare a supported join and numeric comparison fields.');
-    const ar = new Map(a.rows.map(r => [r[a.entityKey!], r])), br = new Map(b.rows.map(r => [r[b.entityKey!], r]));
-    const keys = options.join === 'full' ? [...new Set([...ar.keys(), ...br.keys()])] : [...ar.keys()].filter(k => options.join !== 'inner' || br.has(k));
-    requireThat(keys.length <= this.limits.maxRows, 'limit', 'Comparison output exceeds the row budget.', { limit: 'maxRows' });
-    const rows = keys.map(key => {
-      if (!options.fields) return { key, x: ar.get(key)?.[options.leftField!] ?? null, y: br.get(key)?.[options.rightField!] ?? null };
-      const row: Record<string, any> = { key, left_present: ar.has(key), right_present: br.has(key), changed: ar.has(key) !== br.has(key) };
-      fields.forEach((f, i) => { const x = ar.get(key)?.[f.leftField] ?? null, y = br.get(key)?.[f.rightField] ?? null;
-        row['before_' + i] = x; row['after_' + i] = y; row['delta_' + i] = x !== null && y !== null ? y - x : null;
-        requireThat(row['delta_' + i] === null || Number.isFinite(row['delta_' + i]), 'condition', 'A numeric difference exceeds the finite numeric range.', { key, field: f.leftField });
-        row.changed ||= x !== y;
-      }); return row;
+    const computed = buildKeyedFieldComparison({
+      left: { columns: a.columns, rows: a.rows, entityKey: a.entityKey! },
+      right: { columns: b.columns, rows: b.rows, entityKey: b.entityKey! },
+      fields,
+      legacySingleField: !options.fields,
+      join: options.join,
+      maxRows: this.limits.maxRows,
     });
+    if (!computed.ok) {
+      if (computed.error === 'limit') {
+        throw new Fault('limit', 'Comparison output exceeds the row budget.', { limit: 'maxRows' });
+      }
+      throw new Fault('condition', 'A numeric difference exceeds the finite numeric range.', { key: computed.key, field: computed.field });
+    }
+    const { rows, coverage } = computed;
     const key = digest(canonical([left, right, options]));
     const relative = '.rho/plugins/comparisons/' + key + '.json';
     await stateDirectory(this.files.root, '.rho/plugins/comparisons');
     await atomicJson(await confined(this.files.root, relative, true), { inputs: [left, right], rows });
     const format: TableFormat = { encoding: 'json-rows', columns: options.fields ? [{ name: 'key', type: 'string', nullValues: [] }, ...['left_present', 'right_present', 'changed'].map(name => ({ name, type: 'boolean' as const, nullValues: [] })), ...fields.flatMap((_, i) => ['before_', 'after_', 'delta_'].map(n => ({ name: n + i, type: 'number' as const, nullValues: [] })))] : [{ name: 'key', type: 'string', nullValues: [] }, { name: 'x', type: 'number', nullValues: [] }, { name: 'y', type: 'number', nullValues: [] }], key: { column: 'key', namespace: 'comparison:' + key } };
-    return publicResource(await this.files.register(relative, { operationId: 'comparison:' + key, inputs: [left, right], transform: options, sources: [a.resource.provenance, b.resource.provenance] }, 'available', { total: rows.length, missingX: rows.filter(r => (r as any).x === null).length, missingY: rows.filter(r => (r as any).y === null).length, ...(options.fields ? { changed: rows.filter(r => (r as any).changed).length, added: keys.filter(k => !ar.has(k)).length, removed: keys.filter(k => !br.has(k)).length } : {}) }, { path: relative, kind: 'table', format }));
+    return publicResource(await this.files.register(relative, { operationId: 'comparison:' + key, inputs: [left, right], transform: options, sources: [a.resource.provenance, b.resource.provenance] }, 'available', coverage, { path: relative, kind: 'table', format }));
   }
 }
 const tablesSkillContent = readSkillFile(new URL('../skills/tables-workspace/SKILL.md', import.meta.url)).body;

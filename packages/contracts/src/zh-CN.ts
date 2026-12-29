@@ -1834,6 +1834,23 @@ export const zhCN = {
   "Move {0} later": "将 {0} 后移",
   "Focused order": "聚焦顺序",
   "Other columns": "其他列",
+  // --- WP-04 ---
+  "Matched by {0} (unique key)": "按唯一键 {0} 匹配",
+  "Matched by {0} (selected key)": "按所选键 {0} 匹配",
+  "Column distributions only": "仅列分布对比",
+  "Preview truncated at {0} rows; key inference disabled.": "预览已截断至前 {0} 行，已禁用自动推断主键。",
+  "Multiple unique key candidates ({0}); select a key to compare rows.": "存在多个唯一键候选（{0}）；请选择一个键以逐行对比。",
+  "No overlapping keys between versions; showing column distributions.": "两个版本之间没有重叠键，以下展示列分布对比。",
+  "Selected key has duplicate or empty values; showing column distributions.": "所选键存在重复值或空值，以下展示列分布对比。",
+  "No shared unique key column; showing column distributions.": "没有共同的唯一键列，以下展示列分布对比。",
+  "None (distributions only)": "无（仅列分布）",
+  "Valid / Missing": "有效 / 缺失",
+  "Non-zero / Zero": "非零 / 零值",
+  "Min – Max": "最小值 – 最大值",
+  "Median": "中位数",
+  "Missingness +{0}": "缺失 +{0}",
+  "Collapsed to 0": "归零坍缩",
+  "Sign shift": "符号偏移",
 };
 
 export const extensionLabels = {

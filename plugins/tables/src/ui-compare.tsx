@@ -1,5 +1,10 @@
-import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
+import { compareParsedNumeric, formatCanonicalNumeric, parseExactNumeric } from '@rho-workspace/plugin-contracts/numeric';
+import { formatLabel, presentationText, uiText } from '@rho-workspace/plugin-contracts/ui-language';
 import { Fragment, useEffect, useMemo, useState } from 'react';
+import { diffTableSnapshots, type ColumnTransitionSummary, type TableSnapshotDiff } from './profile-diff.js';
+
+const labelText = (source: string, ...values: unknown[]): string => formatLabel(presentationText(source), values);
+
 type Ref = { id: string; version: string };
 interface Client {
   call(method: string, input: any): Promise<any>;
@@ -48,63 +53,271 @@ function ensureCompareStyles() {
 }
 
 const LEXICAL_PREVIEW_LIMIT = 500;
-function parseFiniteNumber(v: unknown): number | null {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  if (typeof v !== 'string') return null;
-  const trimmed = v.trim();
-  if (!trimmed || /^(na|nan|null|inf|-inf)$/i.test(trimmed)) return null;
-  const n = Number(trimmed);
-  return Number.isFinite(n) ? n : null;
+
+function isExactNumberCell(v: unknown): boolean {
+  if (typeof v !== 'number' && typeof v !== 'string') return false;
+  return parseExactNumeric(v).kind === 'number';
 }
-function isUniqueNonEmpty(rows: Record<string, unknown>[], col: string): boolean {
-  if (!rows.length) return false;
-  const seen = new Set<string>();
-  for (const row of rows) {
-    const raw = row[col];
-    if (raw === null || raw === undefined || String(raw).trim() === '') return false;
-    const key = String(raw);
-    if (seen.has(key)) return false;
-    seen.add(key);
+
+function fmtCell(v: unknown): string {
+  if (v === null || v === undefined) return uiText("Missing value");
+  if (typeof v === 'number') {
+    const clean = v === 0 ? 0 : v;
+    return Number.isInteger(clean) ? String(clean) : Number(clean.toPrecision(7)).toString();
   }
-  return true;
+  return String(v);
 }
-function rankKeyColumn(name: string): number {
-  const lower = name.toLowerCase();
-  if (/(^|_)(key|id)$/.test(lower)) return 0;
-  if (/month|date|sample|gene|feature|cell|cluster|name/.test(lower)) return 1;
-  return 2;
+
+function fmtDelta(v: unknown): string {
+  if (v === null || v === undefined || v === 0) return '—';
+  if (typeof v === 'number') {
+    const clean = v === 0 ? 0 : v;
+    const text = Number.isInteger(clean) ? String(clean) : Number(clean.toPrecision(6)).toString();
+    return clean > 0 ? `+${text}` : text;
+  }
+  return String(v);
+}
+
+function formatRange(min: string | null, max: string | null): string {
+  if (min === null && max === null) return '—';
+  return min === max ? String(min) : `${min ?? '—'} .. ${max ?? '—'}`;
+}
+
+function fallbackExplanation(diff: TableSnapshotDiff): string {
+  switch (diff.keyFallbackReason) {
+    case 'truncated': return labelText("Preview truncated at {0} rows; key inference disabled.", LEXICAL_PREVIEW_LIMIT);
+    case 'multiple-candidates': return labelText("Multiple unique key candidates ({0}); select a key to compare rows.", diff.candidateKeys.join(', '));
+    case 'no-key-overlap': return labelText("No overlapping keys between versions; showing column distributions.");
+    case 'duplicate-key': case 'empty-key': case 'missing-key-column':
+      return labelText("Selected key has duplicate or empty values; showing column distributions.");
+    default: return labelText("No shared unique key column; showing column distributions.");
+  }
+}
+
+function buildKeyedLexicalRows(
+  a: any,
+  b: any,
+  keyCol: string,
+  cols: string[],
+  addedCols: string[],
+  removedCols: string[],
+) {
+  const leftMap = new Map<string, Record<string, unknown>>();
+  const rightMap = new Map<string, Record<string, unknown>>();
+  const order: string[] = [];
+  for (const row of (a.rows ?? []) as Record<string, unknown>[]) {
+    const k = String(row[keyCol]);
+    leftMap.set(k, row);
+    order.push(k);
+  }
+  for (const row of (b.rows ?? []) as Record<string, unknown>[]) {
+    const k = String(row[keyCol]);
+    rightMap.set(k, row);
+    if (!leftMap.has(k)) order.push(k);
+  }
+  let changed = 0, added = 0, removed = 0;
+  const rows = order.map(key => {
+    const l = leftMap.get(key), r = rightMap.get(key);
+    const entry: Record<string, any> = { key, left_present: !!l, right_present: !!r, changed: false };
+    if (!l) { added++; entry.changed = true; }
+    else if (!r) { removed++; entry.changed = true; }
+    addedCols.forEach((col, i) => { entry['added_' + i] = r ? (r[col] ?? null) : null; });
+    removedCols.forEach((col, i) => { entry['removed_' + i] = l ? (l[col] ?? null) : null; });
+    cols.forEach((col, i) => {
+      const lv = l ? l[col] : null;
+      const rv = r ? r[col] : null;
+      entry['before_' + i] = lv ?? null;
+      entry['after_' + i] = rv ?? null;
+      const lp = parseExactNumeric(lv as string | number | null | undefined);
+      const rp = parseExactNumeric(rv as string | number | null | undefined);
+      if (lp.kind === 'number' && rp.kind === 'number') {
+        const cmp = compareParsedNumeric(lp, rp);
+        if (cmp === 0) {
+          entry['delta_' + i] = 0;
+        } else {
+          const d = Number(formatCanonicalNumeric(rp)) - Number(formatCanonicalNumeric(lp));
+          entry['delta_' + i] = Number.isFinite(d) && d !== 0 ? d : '≠';
+          entry.changed = true;
+        }
+      } else if (lp.kind === 'missing' && rp.kind === 'missing') {
+        entry['delta_' + i] = null;
+      } else {
+        const same = String(lv ?? '') === String(rv ?? '');
+        entry['delta_' + i] = same ? null : (l && r ? '≠' : null);
+        if (!same && l && r) entry.changed = true;
+      }
+    });
+    if (l && r && entry.changed) changed++;
+    return entry;
+  });
+  return { rows, coverage: { changed, added, removed, total: rows.length } };
+}
+
+function DistributionSummaryTable({ transitions }: { transitions: ColumnTransitionSummary[] }) {
+  if (!transitions.length) return null;
+  return (
+    <div className="review-table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>{uiText("Column")}</th>
+            <th>{labelText("Valid / Missing")}</th>
+            <th>{labelText("Non-zero / Zero")}</th>
+            <th>{labelText("Min – Max")}</th>
+            <th>{labelText("Median")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {transitions.map(t => {
+            const d = t.distribution;
+            const oldNz = t.oldStats.posCount + t.oldStats.negCount;
+            const newNz = t.newStats.posCount + t.newStats.negCount;
+            const flagged = d.allNonZeroCollapsedToZero || d.missingnessIncreased || d.signDistributionShift !== 'none' || d.rangeChanged;
+            return (
+              <tr key={t.column} data-changed={String(flagged)}>
+                <th>{t.column}</th>
+                <td>
+                  {t.oldStats.validCount}/{t.oldStats.missingCount} → {t.newStats.validCount}/{t.newStats.missingCount}
+                  {d.missingnessIncreased && (
+                    <> <span className="rho-diff-badge changed">{labelText("Missingness +{0}", d.missingDelta)}</span></>
+                  )}
+                </td>
+                <td>
+                  {t.oldStats.numericCount > 0 || t.newStats.numericCount > 0
+                    ? `${oldNz}/${t.oldStats.zeroCount} → ${newNz}/${t.newStats.zeroCount}`
+                    : '—'}
+                  {d.allNonZeroCollapsedToZero && (
+                    <> <span className="rho-diff-badge removed">{labelText("Collapsed to 0")}</span></>
+                  )}
+                  {d.signDistributionShift !== 'none' && (
+                    <> <span className="rho-diff-badge changed">{labelText("Sign shift")}</span></>
+                  )}
+                </td>
+                <td>{formatRange(d.minOld, d.maxOld)} → {formatRange(d.minNew, d.maxNew)}</td>
+                <td>{d.medianOld ?? '—'} → {d.medianNew ?? '—'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function KeyedDiffTable({
+  keyHeader,
+  displayedRows,
+  indexedCols,
+  schema,
+}: {
+  keyHeader: string;
+  displayedRows: any[];
+  indexedCols: Array<{ name: string; idx: number }>;
+  schema: { added: string[]; removed: string[] };
+}) {
+  const { added: addedCols, removed: removedCols } = schema;
+  return (
+    <div className="review-table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>{keyHeader}</th>
+            <th>{uiText("Row")}</th>
+            {addedCols.map((name, i) => {
+              const isNum = displayedRows.some(r => isExactNumberCell(r['added_' + i]));
+              return (
+                <th key={'add-h-' + name} className={'rho-col-added' + (isNum ? ' num' : '')}>
+                  {name} <span className="rho-diff-badge added">{uiText("Added")}</span>
+                </th>
+              );
+            })}
+            {removedCols.map((name, i) => {
+              const isNum = displayedRows.some(r => isExactNumberCell(r['removed_' + i]));
+              return (
+                <th key={'rem-h-' + name} className={'rho-col-removed' + (isNum ? ' num' : '')}>
+                  {name} <span className="rho-diff-badge removed">{uiText("Removed")}</span>
+                </th>
+              );
+            })}
+            {indexedCols.map(c => <th key={c.name} colSpan={3}>{c.name}</th>)}
+          </tr>
+          <tr>
+            <th /><th />
+            {addedCols.map((name, i) => {
+              const isNum = displayedRows.some(r => isExactNumberCell(r['added_' + i]));
+              return <th key={'add-sub-' + name} className={'rho-col-added' + (isNum ? ' num' : '')}>{uiText("After")}</th>;
+            })}
+            {removedCols.map((name, i) => {
+              const isNum = displayedRows.some(r => isExactNumberCell(r['removed_' + i]));
+              return <th key={'rem-sub-' + name} className={'rho-col-removed' + (isNum ? ' num' : '')}>{uiText("Before")}</th>;
+            })}
+            {indexedCols.map(c => {
+              const isNum = displayedRows.some(r => isExactNumberCell(r['before_' + c.idx]) || isExactNumberCell(r['after_' + c.idx]));
+              return (
+                <Fragment key={c.name}>
+                  <th className={isNum ? 'num' : undefined}>{uiText("Before")}</th>
+                  <th className={isNum ? 'num' : undefined}>{uiText("After")}</th>
+                  <th className={isNum ? 'num' : undefined}>{uiText("Change")}</th>
+                </Fragment>
+              );
+            })}
+          </tr>
+        </thead>
+        <tbody>
+          {displayedRows.map((row: any) => {
+            const status = !row.left_present ? 'added' : !row.right_present ? 'removed' : row.changed ? 'changed' : 'same';
+            const statusLabel = status === 'added' ? uiText("Added") : status === 'removed' ? uiText("Removed") : status === 'changed' ? uiText("Changed") : uiText("Same");
+            return (
+              <tr key={row.key} data-changed={String(Boolean(row.changed || !row.left_present || !row.right_present))}>
+                <th>{row.key}</th>
+                <td><span className={'rho-diff-badge ' + status}>{statusLabel}</span></td>
+                {addedCols.map((name, i) => {
+                  const val = row['added_' + i];
+                  return (
+                    <td key={'add-c-' + name} className={'rho-col-added' + (isExactNumberCell(val) ? ' num' : '')}>
+                      {row.right_present ? fmtCell(val) : uiText("No row")}
+                    </td>
+                  );
+                })}
+                {removedCols.map((name, i) => {
+                  const val = row['removed_' + i];
+                  return (
+                    <td key={'rem-c-' + name} className={'rho-col-removed' + (isExactNumberCell(val) ? ' num' : '')}>
+                      {row.left_present ? fmtCell(val) : uiText("No row")}
+                    </td>
+                  );
+                })}
+                {indexedCols.map(c => {
+                  const bv = row['before_' + c.idx], av = row['after_' + c.idx], dv = row['delta_' + c.idx];
+                  return (
+                    <Fragment key={c.name}>
+                      <td className={isExactNumberCell(bv) ? 'num' : undefined}>{row.left_present ? fmtCell(bv) : uiText("No row")}</td>
+                      <td className={isExactNumberCell(av) ? 'num' : undefined}>{row.right_present ? fmtCell(av) : uiText("No row")}</td>
+                      <td className={'rho-diff-delta' + (isExactNumberCell(dv) ? ' num' : '')}>{fmtDelta(dv)}</td>
+                    </Fragment>
+                  );
+                })}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 export function TableComparison({
-  client,
-  projectId,
-  left,
-  right,
-  autoRun = false,
-  leftLabel,
-  rightLabel,
-  onClose,
+  client, projectId, left, right, autoRun = false, leftLabel, rightLabel, onClose,
 }: {
-  client: Client;
-  projectId: string;
-  left: Ref;
-  right: Ref;
-  autoRun?: boolean;
-  leftLabel?: string;
-  rightLabel?: string;
-  onClose?: () => void;
+  client: Client; projectId: string; left: Ref; right: Ref;
+  autoRun?: boolean; leftLabel?: string; rightLabel?: string; onClose?: () => void;
 }) {
   ensureCompareStyles();
-  const [a, setA] = useState<any>(null),
-    [b, setB] = useState<any>(null),
-    [fields, setFields] = useState<string[]>([]),
-    [applied, setApplied] = useState<string[]>([]),
-    [page, setPage] = useState<any>(null),
-    [error, setError] = useState(''),
-    [ref, setRef] = useState<Ref | null>(null),
-    [offset, setOffset] = useState(0),
-    [changedOnly, setChangedOnly] = useState(true),
-    [lexicalKey, setLexicalKey] = useState<string>('');
+  const [a, setA] = useState<any>(null), [b, setB] = useState<any>(null);
+  const [fields, setFields] = useState<string[]>([]), [applied, setApplied] = useState<string[]>([]);
+  const [page, setPage] = useState<any>(null), [error, setError] = useState('');
+  const [ref, setRef] = useState<Ref | null>(null), [offset, setOffset] = useState(0);
+  const [changedOnly, setChangedOnly] = useState(true), [selectedKey, setSelectedKey] = useState<string>('');
 
   const declaredKeyed = Boolean(a?.entityKey && b?.entityKey);
 
@@ -113,20 +326,10 @@ export function TableComparison({
     setPage(null);
     setRef(null);
     setError('');
-    setLexicalKey('');
+    setSelectedKey('');
     Promise.all([
-      client.call('data.page', {
-        projectId,
-        resource: left,
-        offset: 0,
-        limit: LEXICAL_PREVIEW_LIMIT
-      }),
-      client.call('data.page', {
-        projectId,
-        resource: right,
-        offset: 0,
-        limit: LEXICAL_PREVIEW_LIMIT
-      })
+      client.call('data.page', { projectId, resource: left, offset: 0, limit: LEXICAL_PREVIEW_LIMIT }),
+      client.call('data.page', { projectId, resource: right, offset: 0, limit: LEXICAL_PREVIEW_LIMIT }),
     ]).then(
       async ([x, y]) => {
         if (!active) return;
@@ -134,213 +337,106 @@ export function TableComparison({
         setB(y);
         if (x.entityKey && y.entityKey) {
           const numeric = x.columns
-            .filter(
-              (c: any) =>
-                c.type === 'number' &&
-                y.columns.some(
-                  (d: any) => d.name === c.name && d.type === 'number'
-                )
-            )
+            .filter((c: any) => c.type === 'number' && y.columns.some((d: any) => d.name === c.name && d.type === 'number'))
             .slice(0, 16)
             .map((c: any) => c.name);
           setFields(numeric);
           if (autoRun && numeric.length > 0) {
             try {
               const r = await client.call('data.compare', {
-                projectId,
-                left,
-                right,
+                projectId, left, right,
                 options: {
-                  leftKey: x.entityKey,
-                  rightKey: y.entityKey,
-                  leftNamespace: x.namespace,
-                  rightNamespace: y.namespace,
-                  mapping: 'equal-string',
-                  join: 'full',
-                  fields: numeric.map((name: string) => ({ leftField: name, rightField: name }))
-                }
+                  leftKey: x.entityKey, rightKey: y.entityKey, leftNamespace: x.namespace, rightNamespace: y.namespace,
+                  mapping: 'equal-string', join: 'full',
+                  fields: numeric.map((name: string) => ({ leftField: name, rightField: name })),
+                },
               });
               if (!active) return;
               const captured = { id: r.id, version: r.version };
               setRef(captured);
               setApplied([...numeric]);
               setOffset(0);
-              const diffPage = await client.call('data.page', {
-                projectId,
-                resource: captured,
-                offset: 0,
-                limit: 100
-              });
+              const diffPage = await client.call('data.page', { projectId, resource: captured, offset: 0, limit: 100 });
               if (active) setPage(diffPage);
             } catch (e: any) {
               if (active) setError(e?.message ?? uiText("Comparison could not be computed."));
             }
           }
         } else {
-          // Lexical CSV fallback (undeclared entityKey): discover shared unique key columns.
           const sharedNames: string[] = (x.columns ?? [])
             .map((c: any) => String(c.name))
             .filter((name: string) => (y.columns ?? []).some((d: any) => d.name === name));
-          const uniqueKeys = sharedNames
-            .filter(col => isUniqueNonEmpty(x.rows ?? [], col) && isUniqueNonEmpty(y.rows ?? [], col))
-            .sort((c1, c2) => rankKeyColumn(c1) - rankKeyColumn(c2));
-          const chosenKey = uniqueKeys[0] ?? '';
-          setLexicalKey(chosenKey);
-          const compareCols = sharedNames.filter(n => n !== chosenKey).slice(0, 16);
-          setFields(compareCols);
-          setApplied(compareCols);
+          setFields(sharedNames.slice(0, 16));
+          setApplied(sharedNames.slice(0, 16));
         }
       },
-      (e) => active && setError(e.message)
+      (e) => active && setError(e.message),
     );
-    return () => {
-      active = false;
-    };
+    return () => { active = false; };
   }, [client, projectId, left.id, left.version, right.id, right.version, autoRun]);
 
-  const lexicalCandidates = useMemo(() => {
-    if (!a || !b || declaredKeyed) return [] as string[];
-    const shared: string[] = (a.columns ?? [])
-      .map((c: any) => String(c.name))
-      .filter((name: string) => (b.columns ?? []).some((d: any) => d.name === name));
-    return shared
-      .filter(col => isUniqueNonEmpty(a.rows ?? [], col) && isUniqueNonEmpty(b.rows ?? [], col))
-      .sort((c1, c2) => rankKeyColumn(c1) - rankKeyColumn(c2));
-  }, [a, b, declaredKeyed]);
+  // Pure kernel diff for undeclared/lexical tables: never guesses a key from a 500-row prefix or multiple candidates.
+  const kernelDiff = useMemo<TableSnapshotDiff | null>(() => {
+    if (!a || !b || declaredKeyed) return null;
+    return diffTableSnapshots(
+      { columns: a.columns ?? [], rows: a.rows ?? [], truncated: Boolean(a.more), truncatedReason: a.more ? 'rows' : undefined, totalRows: a.total },
+      { columns: b.columns ?? [], rows: b.rows ?? [], truncated: Boolean(b.more), truncatedReason: b.more ? 'rows' : undefined, totalRows: b.total },
+      { entityKey: selectedKey || undefined, includeRowChanges: false },
+    );
+  }, [a, b, declaredKeyed, selectedKey]);
+
+  const activeLexicalKey = kernelDiff && kernelDiff.keyBasis !== 'unkeyed-distribution' && typeof kernelDiff.keyColumn === 'string'
+    ? kernelDiff.keyColumn
+    : '';
 
   const schemaDiff = useMemo((): { added: string[]; removed: string[] } => {
+    if (kernelDiff) return { added: kernelDiff.addedColumns, removed: kernelDiff.removedColumns };
     if (!a || !b) return { added: [], removed: [] };
     const leftNames: string[] = (a.columns ?? []).map((c: any) => String(c.name));
     const rightNames: string[] = (b.columns ?? []).map((c: any) => String(c.name));
     const leftSet = new Set(leftNames), rightSet = new Set(rightNames);
-    return {
-      added: rightNames.filter(n => !leftSet.has(n)),
-      removed: leftNames.filter(n => !rightSet.has(n)),
-    };
-  }, [a, b]);
+    return { added: rightNames.filter(n => !leftSet.has(n)), removed: leftNames.filter(n => !rightSet.has(n)) };
+  }, [a, b, kernelDiff]);
 
   const lexicalDiff = useMemo(() => {
-    if (!a || !b || declaredKeyed || !lexicalKey) return null;
-    const cols = fields.filter(f => f !== lexicalKey);
-    const addedCols = schemaDiff.added.filter(c => c !== lexicalKey).slice(0, 8);
-    const removedCols = schemaDiff.removed.filter(c => c !== lexicalKey).slice(0, 8);
-    const leftMap = new Map<string, Record<string, unknown>>();
-    const rightMap = new Map<string, Record<string, unknown>>();
-    const order: string[] = [];
-    for (const row of (a.rows ?? []) as Record<string, unknown>[]) {
-      const k = String(row[lexicalKey]);
-      leftMap.set(k, row);
-      order.push(k);
-    }
-    for (const row of (b.rows ?? []) as Record<string, unknown>[]) {
-      const k = String(row[lexicalKey]);
-      rightMap.set(k, row);
-      if (!leftMap.has(k)) order.push(k);
-    }
-    let changed = 0, added = 0, removed = 0;
-    const rows = order.map(key => {
-      const l = leftMap.get(key), r = rightMap.get(key);
-      const entry: Record<string, any> = { key, left_present: !!l, right_present: !!r, changed: false };
-      if (!l) { added++; entry.changed = true; }
-      else if (!r) { removed++; entry.changed = true; }
-      addedCols.forEach((col, i) => {
-        entry['added_' + i] = r ? (r[col] ?? null) : null;
-      });
-      removedCols.forEach((col, i) => {
-        entry['removed_' + i] = l ? (l[col] ?? null) : null;
-      });
-      cols.forEach((col, i) => {
-        const lv = l ? l[col] : null;
-        const rv = r ? r[col] : null;
-        entry['before_' + i] = lv ?? null;
-        entry['after_' + i] = rv ?? null;
-        const ln = parseFiniteNumber(lv), rn = parseFiniteNumber(rv);
-        if (ln !== null && rn !== null) {
-          const d = rn - ln;
-          entry['delta_' + i] = Math.abs(d) < 1e-12 ? 0 : d;
-          if (Math.abs(d) >= 1e-12) entry.changed = true;
-        } else {
-          const same = String(lv ?? '') === String(rv ?? '');
-          entry['delta_' + i] = same ? null : (l && r ? '≠' : null);
-          if (!same && l && r) entry.changed = true;
-        }
-      });
-      if (l && r && entry.changed) changed++;
-      return entry;
-    });
-    return {
-      cols,
-      addedCols,
-      removedCols,
-      rows,
-      coverage: { changed, added, removed, total: rows.length },
-      truncated: Boolean(a.more || b.more),
-    };
-  }, [a, b, declaredKeyed, lexicalKey, fields, schemaDiff.added, schemaDiff.removed]);
+    if (!a || !b || declaredKeyed || !activeLexicalKey) return null;
+    const cols = fields.filter(f => f !== activeLexicalKey);
+    const addedCols = schemaDiff.added.filter(c => c !== activeLexicalKey).slice(0, 8);
+    const removedCols = schemaDiff.removed.filter(c => c !== activeLexicalKey).slice(0, 8);
+    const built = buildKeyedLexicalRows(a, b, activeLexicalKey, cols, addedCols, removedCols);
+    return { cols, addedCols, removedCols, rows: built.rows, coverage: built.coverage };
+  }, [a, b, declaredKeyed, activeLexicalKey, fields, schemaDiff.added, schemaDiff.removed]);
 
   async function compare() {
     setError('');
     try {
       const r = await client.call('data.compare', {
-        projectId,
-        left,
-        right,
+        projectId, left, right,
         options: {
-          leftKey: a.entityKey,
-          rightKey: b.entityKey,
-          leftNamespace: a.namespace,
-          rightNamespace: b.namespace,
-          mapping: 'equal-string',
-          join: 'full',
-          fields: fields.map((name) => ({ leftField: name, rightField: name }))
-        }
+          leftKey: a.entityKey, rightKey: b.entityKey, leftNamespace: a.namespace, rightNamespace: b.namespace,
+          mapping: 'equal-string', join: 'full',
+          fields: fields.map(name => ({ leftField: name, rightField: name })),
+        },
       });
       const captured = { id: r.id, version: r.version };
       setRef(captured);
       setApplied([...fields]);
       setOffset(0);
-      setPage(
-        await client.call('data.page', {
-          projectId,
-          resource: captured,
-          offset: 0,
-          limit: 100
-        })
-      );
+      setPage(await client.call('data.page', { projectId, resource: captured, offset: 0, limit: 100 }));
     } catch (e: any) {
       setError(e.message);
     }
   }
+
   async function move(n: number) {
     if (!ref) return;
     try {
-      setPage(
-        await client.call('data.page', {
-          projectId,
-          resource: ref,
-          offset: n,
-          limit: 100
-        })
-      );
+      setPage(await client.call('data.page', { projectId, resource: ref, offset: n, limit: 100 }));
       setOffset(n);
     } catch (e: any) {
       setError(e.message);
     }
   }
-  const fmt = (v: any) =>
-    v === null || v === undefined
-      ? uiText("Missing value")
-      : typeof v === 'number' && !Number.isInteger(v)
-        ? Number(v.toPrecision(7)).toString()
-        : String(v);
-  const fmtDelta = (v: any) => {
-    if (v === null || v === undefined || v === 0) return '—';
-    if (typeof v === 'number') {
-      const text = Number.isInteger(v) ? String(v) : Number(v.toPrecision(6)).toString();
-      return v > 0 ? `+${text}` : text;
-    }
-    return String(v);
-  };
 
   const activeRows: any[] = declaredKeyed ? (page?.rows ?? []) : (lexicalDiff?.rows ?? []);
   const activeCols: string[] = declaredKeyed ? applied : (lexicalDiff?.cols ?? []);
@@ -350,30 +446,26 @@ export function TableComparison({
   const coverage = declaredKeyed ? page?.resource?.coverage : lexicalDiff?.coverage;
   const hasAnyRowChange = Boolean(coverage && (coverage.changed > 0 || coverage.added > 0 || coverage.removed > 0));
   const displayedRows = changedOnly && hasAnyRowChange ? activeRows.filter(r => r.changed || !r.left_present || !r.right_present) : activeRows;
+
   const indexedCols = useMemo(() => {
     const entries = activeCols.map((name, idx) => {
       const hasColDiff = activeRows.some(row => {
         const d = row['delta_' + idx];
-        if (typeof d === 'number') return Math.abs(d) >= 1e-12;
+        if (typeof d === 'number') return d !== 0;
         return d !== null && d !== undefined && d !== 0 && d !== '';
       });
       return { name, idx, hasColDiff };
     });
-    if (changedOnly && hasAnyRowChange && entries.some(e => e.hasColDiff)) {
-      return entries.filter(e => e.hasColDiff);
-    }
-    return entries;
+    return changedOnly && hasAnyRowChange && entries.some(e => e.hasColDiff)
+      ? entries.filter(e => e.hasColDiff)
+      : entries;
   }, [activeCols, activeRows, changedOnly, hasAnyRowChange]);
 
   return (
     <section className="rho-comparison" aria-label={uiText("Result differences")}>
       <div className="rho-comparison-head">
         <h3>{uiText("What changed")}</h3>
-        {onClose && (
-          <button type="button" className="rho-comparison-btn" onClick={onClose}>
-            {uiText("Back to table")}
-          </button>
-        )}
+        {onClose && <button type="button" className="rho-comparison-btn" onClick={onClose}>{uiText("Back to table")}</button>}
       </div>
       {(leftLabel || rightLabel) && (
         <p className="rho-comparison-meta">
@@ -386,30 +478,16 @@ export function TableComparison({
       {a && b && declaredKeyed && (
         <details open={!page}>
           <summary>{uiText("Comparison fields and keys")}</summary>
-          <p>
-            {uiText("Match")} {a.entityKey} ({a.namespace}{uiText(") to")} {b.entityKey} ({b.namespace}{uiText(") by equal string keys. Include rows from both versions.")}
-          </p>
+          <p>{uiText("Match")} {a.entityKey} ({a.namespace}{uiText(") to")} {b.entityKey} ({b.namespace}{uiText(") by equal string keys. Include rows from both versions.")}</p>
           <div className="review-fields">
             {a.columns
-              .filter(
-                (c: any) =>
-                  c.type === 'number' &&
-                  b.columns.some(
-                    (d: any) => d.name === c.name && d.type === 'number'
-                  )
-              )
+              .filter((c: any) => c.type === 'number' && b.columns.some((d: any) => d.name === c.name && d.type === 'number'))
               .map((c: any) => (
                 <label key={c.name}>
                   <input
                     type="checkbox"
                     checked={fields.includes(c.name)}
-                    onChange={() =>
-                      setFields((v) =>
-                        v.includes(c.name)
-                          ? v.filter((n) => n !== c.name)
-                          : [...v, c.name].slice(0, 16)
-                      )
-                    }
+                    onChange={() => setFields(v => v.includes(c.name) ? v.filter(n => n !== c.name) : [...v, c.name].slice(0, 16))}
                   />
                   {c.name}
                 </label>
@@ -420,35 +498,33 @@ export function TableComparison({
           </button>
         </details>
       )}
-      {a && b && !declaredKeyed && (
-        lexicalCandidates.length === 0 ? (
-          <p>
-            {uiText("Comparison needs a shared column with unique values in both tables. Row positions cannot identify observations.")}
-          </p>
-        ) : (
-          <div className="rho-comparison-controls">
+      {a && b && !declaredKeyed && kernelDiff && (
+        <div className="rho-comparison-controls">
+          <span className={'rho-diff-badge ' + (kernelDiff.keyBasis === 'unkeyed-distribution' ? 'changed' : 'added')}>
+            {kernelDiff.keyBasis === 'inferred-unique'
+              ? labelText("Matched by {0} (unique key)", String(kernelDiff.keyColumn))
+              : kernelDiff.keyBasis === 'registered'
+                ? labelText("Matched by {0} (selected key)", String(kernelDiff.keyColumn))
+                : labelText("Column distributions only")}
+          </span>
+          <span><strong>{uiText("Rows:")}</strong> {a.total ?? kernelDiff.rowsOld} → {b.total ?? kernelDiff.rowsNew}</span>
+          {kernelDiff.candidateKeys.length > 1 && (
             <label>
               {uiText("Match key column")}
               <select
                 aria-label={uiText("Match key column")}
-                value={lexicalKey}
-                onChange={e => {
-                  const nextKey = e.target.value;
-                  setLexicalKey(nextKey);
-                  const sharedNames: string[] = (a.columns ?? [])
-                    .map((c: any) => String(c.name))
-                    .filter((name: string) => name !== nextKey && (b.columns ?? []).some((d: any) => d.name === name));
-                  setFields(sharedNames.slice(0, 16));
-                }}
+                value={selectedKey}
+                onChange={e => setSelectedKey(e.target.value)}
               >
-                {lexicalCandidates.map(col => <option key={col} value={col}>{col}</option>)}
+                <option value="">{labelText("None (distributions only)")}</option>
+                {kernelDiff.candidateKeys.map(col => <option key={col} value={col}>{col}</option>)}
               </select>
             </label>
-            <span className="rho-comparison-meta" style={{ margin: 0 }}>
-              {uiText("Lexical CSV preview")}{lexicalDiff?.truncated ? (" " + uiText("(first {0} rows)", LEXICAL_PREVIEW_LIMIT)) : ''}
-            </span>
-          </div>
-        )
+          )}
+          {kernelDiff.keyBasis === 'unkeyed-distribution' && (
+            <span className="rho-comparison-meta" style={{ margin: 0 }}>{fallbackExplanation(kernelDiff)}</span>
+          )}
+        </div>
       )}
       {hasSchemaChange && (
         <div className="rho-comparison-schema" role="status">
@@ -467,6 +543,9 @@ export function TableComparison({
           )}
         </div>
       )}
+      {!declaredKeyed && kernelDiff && kernelDiff.keyBasis === 'unkeyed-distribution' && (
+        <DistributionSummaryTable transitions={kernelDiff.columnTransitions} />
+      )}
       {coverage && (activeCols.length > 0 || addedCols.length > 0 || removedCols.length > 0) && (
         <>
           <div className="rho-comparison-controls">
@@ -480,117 +559,19 @@ export function TableComparison({
               </label>
             )}
           </div>
-          <div className="review-table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>{declaredKeyed ? a.entityKey : lexicalKey}</th>
-                  <th>{uiText("Row")}</th>
-                  {addedCols.map((name, i) => {
-                    const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['added_' + i]) !== null);
-                    return <th key={'add-h-' + name} className={'rho-col-added' + (isNum ? ' num' : '')}>
-                      {name} <span className="rho-diff-badge added">{uiText("Added")}</span>
-                    </th>;
-                  })}
-                  {removedCols.map((name, i) => {
-                    const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['removed_' + i]) !== null);
-                    return <th key={'rem-h-' + name} className={'rho-col-removed' + (isNum ? ' num' : '')}>
-                      {name} <span className="rho-diff-badge removed">{uiText("Removed")}</span>
-                    </th>;
-                  })}
-                  {indexedCols.map((c) => (
-                    <th key={c.name} colSpan={3}>
-                      {c.name}
-                    </th>
-                  ))}
-                </tr>
-                <tr>
-                  <th />
-                  <th />
-                  {addedCols.map((name, i) => {
-                    const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['added_' + i]) !== null);
-                    return <th key={'add-sub-' + name} className={'rho-col-added' + (isNum ? ' num' : '')}>{uiText("After")}</th>;
-                  })}
-                  {removedCols.map((name, i) => {
-                    const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['removed_' + i]) !== null);
-                    return <th key={'rem-sub-' + name} className={'rho-col-removed' + (isNum ? ' num' : '')}>{uiText("Before")}</th>;
-                  })}
-                  {indexedCols.map((c) => {
-                    const isNum = displayedRows.some((r: any) => parseFiniteNumber(r['before_' + c.idx]) !== null || parseFiniteNumber(r['after_' + c.idx]) !== null);
-                    return <Fragment key={c.name}>
-                      <th key={c.name + 'before'} className={isNum ? 'num' : undefined}>{uiText("Before")}</th>
-                      <th key={c.name + 'after'} className={isNum ? 'num' : undefined}>{uiText("After")}</th>
-                      <th key={c.name + 'delta'} className={isNum ? 'num' : undefined}>{uiText("Change")}</th>
-                    </Fragment>;
-                  })}
-                </tr>
-              </thead>
-              <tbody>
-                {displayedRows.map((row: any) => {
-                  const status = !row.left_present
-                    ? uiText("added")
-                    : !row.right_present
-                      ? uiText("removed")
-                      : row.changed
-                        ? 'changed'
-                        : 'same';
-                  const statusLabel = status === 'added' ? uiText("Added") : status === 'removed' ? uiText("Removed") : status === 'changed' ? uiText("Changed") : uiText("Same");
-                  return (
-                    <tr key={row.key} data-changed={String(Boolean(row.changed || !row.left_present || !row.right_present))}>
-                      <th>{row.key}</th>
-                      <td>
-                        <span className={'rho-diff-badge ' + status}>{statusLabel}</span>
-                      </td>
-                      {addedCols.map((name, i) => {
-                        const val = row['added_' + i];
-                        return <td key={'add-c-' + name} className={'rho-col-added' + (parseFiniteNumber(val) !== null ? ' num' : '')}>
-                          {row.right_present ? fmt(val) : uiText("No row")}
-                        </td>;
-                      })}
-                      {removedCols.map((name, i) => {
-                        const val = row['removed_' + i];
-                        return <td key={'rem-c-' + name} className={'rho-col-removed' + (parseFiniteNumber(val) !== null ? ' num' : '')}>
-                          {row.left_present ? fmt(val) : uiText("No row")}
-                        </td>;
-                      })}
-                      {indexedCols.map((c) => {
-                        const bv = row['before_' + c.idx], av = row['after_' + c.idx], dv = row['delta_' + c.idx];
-                        return <Fragment key={c.name}>
-                          <td key={c.name + 'b'} className={parseFiniteNumber(bv) !== null ? 'num' : undefined}>
-                            {row.left_present ? fmt(bv) : uiText("No row")}
-                          </td>
-                          <td key={c.name + 'a'} className={parseFiniteNumber(av) !== null ? 'num' : undefined}>
-                            {row.right_present ? fmt(av) : uiText("No row")}
-                          </td>
-                          <td key={c.name + 'd'} className={'rho-diff-delta' + (parseFiniteNumber(dv) !== null ? ' num' : '')}>
-                            {fmtDelta(dv)}
-                          </td>
-                        </Fragment>;
-                      })}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <KeyedDiffTable
+            keyHeader={declaredKeyed ? a.entityKey : activeLexicalKey}
+            displayedRows={displayedRows}
+            indexedCols={indexedCols}
+            schema={{ added: addedCols, removed: removedCols }}
+          />
           {declaredKeyed && page && (
             <p>
-              <button
-                type="button"
-                className="rho-comparison-btn"
-                disabled={!offset}
-                onClick={() => void move(Math.max(0, offset - 100))}
-              >
+              <button type="button" className="rho-comparison-btn" disabled={!offset} onClick={() => void move(Math.max(0, offset - 100))}>
                 {uiText("Previous rows")}
               </button>{' '}
-              {offset + 1}–{Math.min(offset + page.rows.length, page.filtered)} {uiText("of")}{' '}
-              {page.filtered}{' '}
-              <button
-                type="button"
-                className="rho-comparison-btn"
-                disabled={!page.more}
-                onClick={() => void move(page.nextOffset)}
-              >
+              {offset + 1}–{Math.min(offset + page.rows.length, page.filtered)} {uiText("of")} {page.filtered}{' '}
+              <button type="button" className="rho-comparison-btn" disabled={!page.more} onClick={() => void move(page.nextOffset)}>
                 {uiText("Next rows")}
               </button>
             </p>
