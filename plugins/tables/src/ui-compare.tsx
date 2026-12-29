@@ -29,15 +29,15 @@ const compareStyles = `
 .rho-comparison th.num,.rho-comparison td.num{text-align:right}
 .rho-comparison thead th{background:var(--color-well,#f3f5f5);font-weight:600;color:var(--color-muted,#596560)}
 .rho-comparison tbody tr[data-changed="true"]{background:color-mix(in srgb,var(--color-warn,#d97706) 9%,transparent)}
-.rho-comparison tbody tr[data-changed="true"] td.rho-diff-delta{font-weight:650;color:var(--color-warn-ink,var(--color-warn,#92400e))}
+.rho-comparison tbody tr[data-changed="true"] td.rho-diff-delta{font-weight:650;color:var(--color-warn-ink,var(--color-amber-text,var(--color-warn,#92400e)))}
 .rho-comparison .rho-diff-badge{display:inline-block;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:600}
-.rho-comparison .rho-diff-badge.changed{background:color-mix(in srgb,var(--color-warn,#d97706) 16%,transparent);color:var(--color-warn-ink,var(--color-warn,#92400e))}
+.rho-comparison .rho-diff-badge.changed{background:color-mix(in srgb,var(--color-warn,#d97706) 16%,transparent);color:var(--color-warn-ink,var(--color-amber-text,var(--color-warn,#92400e)))}
 .rho-comparison .rho-diff-badge.added{background:color-mix(in srgb,var(--color-accent,#1e6b52) 15%,transparent);color:var(--color-accent-strong,#164e3c)}
 .rho-comparison .rho-diff-badge.removed{background:color-mix(in srgb,var(--color-failed,#b91c1c) 15%,transparent);color:var(--color-failed,#b91c1c)}
 .rho-comparison .rho-diff-badge.same{color:var(--color-muted,#596560)}
-.rho-comparison .rho-stacked-diff{width:100%;table-layout:fixed}
-.rho-comparison .rho-stacked-diff :is(th,td){padding:5px;white-space:normal;overflow-wrap:anywhere;border-right:0;text-align:right}
-.rho-comparison .rho-stacked-diff :is(th,td):first-child{text-align:left;width:26%}
+.rho-comparison .rho-stacked-diff :is(th,td){padding:5px 4px;white-space:normal;overflow-wrap:anywhere;border-right:0;text-align:right}
+.rho-comparison .rho-stacked-diff :is(th,td):first-child{text-align:left}
+.rho-comparison .rho-stacked-diff td:is(.num,.rho-diff-delta){white-space:nowrap}
 .rho-comparison .rho-stacked-diff th[scope=rowgroup]{background:var(--color-well,#f3f5f5);text-align:left}
 .rho-comparison .rho-stacked-diff th[scope=row]{font-weight:500}
 .rho-comparison .rho-stacked-diff th[scope=rowgroup] span{margin-left:8px}
@@ -256,8 +256,12 @@ function KeyedDiffTable({
             {indexedCols.map(({ name, idx }) =>
               <tr key={name} data-changed={Boolean(row.changed || !row.left_present || !row.right_present)}>
                 <th scope="row">{name}</th>
-                <td>{row.left_present ? fmtCell(row['before_' + idx]) : uiText("No row")}</td>
-                <td>{row.right_present ? fmtCell(row['after_' + idx]) : uiText("No row")}</td>
+                <td className={isExactNumberCell(row['before_' + idx]) ? 'num' : undefined}>
+                  {row.left_present ? fmtCell(row['before_' + idx]) : uiText("No row")}
+                </td>
+                <td className={isExactNumberCell(row['after_' + idx]) ? 'num' : undefined}>
+                  {row.right_present ? fmtCell(row['after_' + idx]) : uiText("No row")}
+                </td>
                 <td className="rho-diff-delta">{fmtDelta(row['delta_' + idx])}</td>
               </tr>)}
           </tbody>;
