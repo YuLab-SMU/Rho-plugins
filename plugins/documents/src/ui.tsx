@@ -198,8 +198,8 @@ function LiveDocumentView({ view, projectId, client, active, documentVersion, do
       keymap.of([
         { key: 'Mod-s', preventDefault: true, run: () => { if (saveable) void sync.save(); return true; } },
         { key: 'Mod-z', preventDefault: true, run: () => { if (!readOnly) void sync.undo(); return true; } },
-        { key: 'Mod-Shift-z', preventDefault: true, run: () => true },
-        { key: 'Mod-y', preventDefault: true, run: () => true },
+        { key: 'Mod-Shift-z', preventDefault: true, run: () => { if (!readOnly) void sync.redo(); return true; } },
+        { key: 'Mod-y', preventDefault: true, run: () => { if (!readOnly) void sync.redo(); return true; } },
       ]),
       EditorView.domEventHandlers({ compositionstart: () => { draftStateCallback.current?.({ documentId, version: sync.confirmed?.version ?? null, ready: false }); setComposing(true); return false; }, compositionend: () => { setComposing(false); setTimeout(() => sync.flush(), 0); return false; } }),
       EditorView.updateListener.of(update => {

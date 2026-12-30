@@ -80,6 +80,8 @@ export interface FigureProps {
   onPublish?: (dataset: FigureTableDataset | null) => void;
   onOpenTable?: (dataset: FigureTableDataset) => void;
   linkedTableOpen?: boolean;
+  /** The layer saved with an open table, used only before a new selection. */
+  linkedTableLayer?: number;
 }
 export const figureViewLimits = { tableRows: 50, tableColumns: 8, tipColumns: 6, brushPx: 4, cachedRecords: 12, maxSelectionMarks: 5000 };
 
@@ -377,7 +379,7 @@ function matchMarksFromTableRows(rows: FigureTableRow[], columns: FigureTableCol
   return [...new Set(matched)];
 }
 
-export function SemanticFigure({ client, projectId, revision, cellId, plot, file, width = file ? undefined : 1008, label, name, fit, fallback, cursor, author, onAsk, onPinNote, renderPinAction, onMarkSurface, onResolved, focusNote, onPublish, onOpenTable, linkedTableOpen }: FigureProps) {
+export function SemanticFigure({ client, projectId, revision, cellId, plot, file, width = file ? undefined : 1008, label, name, fit, fallback, cursor, author, onAsk, onPinNote, renderPinAction, onMarkSurface, onResolved, focusNote, onPublish, onOpenTable, linkedTableOpen, linkedTableLayer }: FigureProps) {
   ensureFigureStyles();
   const ref = useMemo(() => refOf(revision, cellId, plot, file), [revision, cellId, plot, file?.path, file?.sha256, file?.page, file?.revision]); // eslint-disable-line react-hooks/exhaustive-deps
   const key = refKey(ref);
@@ -508,14 +510,20 @@ export function SemanticFigure({ client, projectId, revision, cellId, plot, file
     setSelected(new Set(focusNote.marks));
   }, [focusNote?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const lastLayer = useRef<{ key: string; layer: number } | null>(null);
   const activeLayer = useMemo(() => {
     if (!loaded) return 0;
     if (selected.size > 0) {
       const groups = groupsOf(loaded.record, [...selected]);
       if (groups.length > 0) return groups[0]!.layer;
     }
+    const preferred = lastLayer.current?.key === fullKey ? lastLayer.current.layer : linkedTableLayer;
+    if (preferred !== undefined && loaded.record.figure.layers[preferred]) return preferred;
     return Math.max(0, loaded.record.figure.layers.findIndex(l => l.bound !== 'none'));
-  }, [loaded, selected]);
+  }, [loaded, selected, fullKey, linkedTableLayer]);
+  useEffect(() => {
+    if (loaded && selected.size) lastLayer.current = { key: fullKey, layer: activeLayer };
+  }, [loaded, selected, activeLayer, fullKey]);
 
   const baseTable = useMemo(() => loaded ? buildFigureTable(loaded.record, activeLayer) : null, [loaded, activeLayer]);
   const callbacksRef = useRef({ onAsk, onPublish, onOpenTable, onResolved, author });
@@ -572,6 +580,8 @@ export function SemanticFigure({ client, projectId, revision, cellId, plot, file
         note: from?.note || undefined,
       } : null,
       selectMarks: (marks: string[]) => {
+        canvas.current?.querySelector('.fig-hover')?.classList.remove('fig-hover');
+        setTip(null);
         setFrom(null);
         setSaveProblem('');
         setSelected(new Set(marks));
@@ -599,7 +609,7 @@ export function SemanticFigure({ client, projectId, revision, cellId, plot, file
         return matched.length;
       },
       ask: callbacksRef.current.onAsk ? () => { void askRef.current?.(); } : undefined,
-      clear: () => { setSelected(new Set()); setFrom(null); setSaveProblem(''); },
+      clear: () => { setTip(null); setSelected(new Set()); setFrom(null); setSaveProblem(''); },
     };
   }, [loaded, baseTable, datasetKey, pinnedRevision, ref, name, label, selected, from]);
 

@@ -245,3 +245,24 @@ test('another author saving the same text version updates disk conditions before
   view.type('two'); sync.local(view); assert.equal(await sync.save(), true);
   assert.equal(await readFile(path.join(root, 'a.R'), 'utf8'), 'two'); assert.equal(sync.aside, null);
 });
+
+test('redo reverts the acknowledged own undo, preserves another edit, and clears on fresh typing', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'rho-ui-redo-'));
+  await writeFile(path.join(root, 'a.R'), 'one\ntwo\n');
+  const docs = new Documents(root), opened = await docs.open('a.R', 'agent:a');
+  const c = client(docs, 'browser:me', { 'document.revert': ['lost-reply'] });
+  const sync = new DocumentSync(c, 'p', opened.id, 'browser:me'), view = port();
+  sync.attach(view); await sync.load();
+  view.type('one\ntwo中文\n'); sync.local(view); await settle(sync);
+  assert.equal(await sync.undo(), true);
+  const current = await docs.read(opened.id);
+  await docs.edit(opened.id, current.version, [{ from: 0, to: 3, insert: 'other' }], 'group', 'agent:a');
+  await sync.load();
+  assert.equal(await sync.redo(), true);
+  assert.equal(view.text(), 'other\ntwo中文\n');
+  assert.equal(await sync.redo(), false);
+  assert.equal(await sync.undo(), true);
+  view.type('other\nthree\n'); sync.local(view); await settle(sync);
+  assert.equal(await sync.redo(), false);
+  assert.equal(view.text(), 'other\nthree\n');
+});

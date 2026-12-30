@@ -324,8 +324,10 @@ file_snapshot <- function(d) {
 file_page <- function(d, grid) {
   key <- as.character(d)
   if (is.null(drawing[[key]])) return()
+  # before.plot.new also fires for each panel of layout()/mfrow. Resetting the
+  # display list there loses the first panel and its shared viewport.
+  if (!grid && length(drawing[[key]]$pages) && !graphics::par("page")) return()
   file_snapshot(d)
-  grDevices::dev.control("enable")
   # Keep PDF pages up to the cell budget. Other unnumbered formats keep only the last page.
   n <- length(drawing[[key]]$pages)
   pdf <- grepl("[.]pdf$", drawing[[key]]$file, ignore.case = TRUE)
@@ -345,6 +347,8 @@ device_opened <- function(env) tryCatch({
   drawing[[as.character(d)]] <<- NULL
   file <- get0("filename", envir = env, inherits = FALSE) %||% get0("file", envir = env, inherits = FALSE)
   if (own_devices || identical(d, device) || !is.character(file) || length(file) != 1L || !nzchar(file)) return(invisible())
+  # Record layout and par calls before the first plot. R resets at actual page boundaries.
+  grDevices::dev.control("enable")
   drawing[[as.character(d)]] <<- list(file = absolute(file), pages = list())
   invisible()
 }, error = function(e) invisible())

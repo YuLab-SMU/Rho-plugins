@@ -134,6 +134,9 @@ export class DocumentSync {
   private lastEdit = 0;
   private seen = 0;
   private seenRevision = 0;
+  // Only acknowledged IDs. The owner transports the inverse past other authors' edits
+  // and rejects overlaps, including edits made between an undo and a redo.
+  private redoIds: string[] = [];
   private undoExhaustedAt: string | null = null;
   private idle: (() => void)[] = [];
   private listeners = new Set<() => void>();
@@ -199,6 +202,7 @@ export class DocumentSync {
       port.replace(this.draft);
       this.refuseInput(); return;
     }
+    this.redoIds = [];
     this.source = port; this.pending = true;
     const text = port.text(); this.draft = text;
     for (const other of this.ports) if (other !== port && !other.composing()) other.replace(text);
@@ -269,10 +273,14 @@ export class DocumentSync {
     const base = this.confirmed!;
     const stateKey = `${base.version}:${base.revision}`;
     if (method === 'document.undoOwn' && this.undoExhaustedAt === stateKey) return false;
-    const text = this.sent;
+    const text = this.sent, changeId = identity();
     this.inflight = true;
     try {
-      const result: Buffer = await this.deliver(method, { projectId: this.projectId, documentId: this.documentId, expectedVersion: base.version, expectedRevision: base.revision, changeId: identity(), ...extra });
+      const result: Buffer = await this.deliver(method, { projectId: this.projectId, documentId: this.documentId, expectedVersion: base.version, expectedRevision: base.revision, changeId, ...extra });
+      if (method === 'document.undoOwn' && !this.pending) {
+        this.redoIds.push(changeId);
+        this.redoIds = this.redoIds.filter(id => result.history?.some(entry => entry.changeId === id));
+      }
       this.inflight = false;
       this.undoExhaustedAt = null;
       this.accept(result);
@@ -296,6 +304,14 @@ export class DocumentSync {
     const next = this.commands.then(run); this.commands = next.catch(() => undefined); return next;
   }
   undo() { return this.command(() => this.selective('document.undoOwn', {})); }
+  redo() {
+    return this.command(async () => {
+      const targetChangeId = this.redoIds.at(-1);
+      if (this.aside || !targetChangeId || !await this.selective('document.revert', { targetChangeId })) return false;
+      this.redoIds.pop();
+      return true;
+    });
+  }
   save() {
     return this.command(async () => {
       await this.whenIdle();
@@ -348,6 +364,7 @@ export class DocumentSync {
   }
   revert(group: Group) {
     return this.command(async () => {
+      this.redoIds = [];
       for (const changeId of [...group.changeIds].reverse()) if (!await this.selective('document.revert', { targetChangeId: changeId })) return false;
       return true;
     });

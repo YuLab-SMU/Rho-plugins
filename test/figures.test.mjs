@@ -299,6 +299,15 @@ png(tempfile(fileext = ".png")); plot(1:3); invisible(dev.off())`);
     assert.deepEqual([read.record.figure.layers[0].source, read.record.figure.layers[0].mapping], ['res', { x: 'baseMean', y: 'lfc' }]);
     assert.equal((await figures.read({ path: 'results/ma.png', marks: ['0.0'] })).rows[0].key.value, 'G001');
 
+    const panels = await run(`png("results/panels.png", 1040, 660, res=110)
+layout(matrix(1:2, nrow=1))
+plot(1:3, 4:6)
+plot(1:4, 7:10)
+invisible(dev.off())`);
+    assert.deepEqual(panels.cell.saved.map(s => [s.path, s.figure?.marks, s.figure?.bound]), [['results/panels.png', 7, 7]]);
+    const right = await figures.read({ path: 'results/panels.png', marks: ['1.0'] });
+    assert.equal(right.rows[0].built.y, 7);
+
     // A name numbered with %d holds each page; a multi-page PDF has independent bindings on each page.
     const pages = await run(`png("results/page%02d.png"); plot(1:3); plot(res$baseMean, res$lfc); invisible(dev.off())
 pdf("results/two.pdf"); plot(1:3); plot(4:6); invisible(dev.off())`);
