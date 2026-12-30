@@ -41,6 +41,14 @@ export const lineageLimits = { files: 32 };
 // Shorter batches cut write volume on Linux. More frequent page syncs
 // raise tail latency on macOS. Retain the existing Windows default.
 const outputBatchCells: number = process.platform === 'linux' ? 8 : process.platform === 'darwin' ? 16 : 32;
+function parseIdleDetachMs(): number {
+  const raw = process.env.RHO_KERNEL_IDLE_DETACH_MS;
+  if (!raw) return 24 * 3600 * 1000;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 24 * 3600 * 1000;
+  return Math.max(5000, Math.min(7 * 24 * 3600 * 1000, Math.trunc(parsed)));
+}
+const defaultIdleDetachMs: number = parseIdleDetachMs();
 export const kernelLimits = { outputBatchCells, maxHistoryEvents: 16, maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxCheckpointRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
   // Completing a line: a line of at most completeLineChars is asked of the session, which gives
   // at most completeItems names and counts the rest; one that has not answered within
@@ -59,10 +67,10 @@ export const kernelLimits = { outputBatchCells, maxHistoryEvents: 16, maxCells: 
   // stopping never stalls on a multi-gigabyte matrix; explicit kernel.checkpoint calls allow up to
   // checkpointManualBytes and checkpointManualTimeoutMs. Protected resource for detached local
   // supervisors: host processes, memory and local sockets; detached supervisors without an attached
-  // host end after idleDetachMs (default 24 hours, configurable via limits) and clean up their
-  // lease and socket files.
+  // host end after idleDetachMs (default 24 hours, configurable via limits or RHO_KERNEL_IDLE_DETACH_MS)
+  // and clean up their lease and socket files.
   // Reserve time for an idle checkpoint ahead of Slurm expiry, capped at half the allocation.
   slurmCheckpointLeadMs: 120000,
   checkpointAutoBytes: 512 * 1024 * 1024, checkpointAutoObjectBytes: 256 * 1024 * 1024, checkpointManualBytes: 4 * 1024 * 1024 * 1024, checkpointManualObjectBytes: 2 * 1024 * 1024 * 1024,
-  checkpointAutoTimeoutMs: 10000, checkpointManualTimeoutMs: 60000, checkpointRestoreTimeoutMs: 30000, idleDetachMs: 24 * 3600 * 1000 };
+  checkpointAutoTimeoutMs: 10000, checkpointManualTimeoutMs: 60000, checkpointRestoreTimeoutMs: 30000, idleDetachMs: defaultIdleDetachMs };
 export type KernelLimits = typeof kernelLimits;
