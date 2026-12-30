@@ -677,6 +677,8 @@ tp.lastHandoffEpoch = version;
 tp.claim = { anyOf: [claimSchema, { type: 'null' }] };
 tp.expiredClaim = { anyOf: [claimSchema, { type: 'null' }] };
 tp.reads = { type: 'array', maxItems: 128, items: readReceipt };
+tp.resolutionDeferredToReviewer = { type: 'boolean' };
+tp.warnings = { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 512 } };
 
 export const inputs = {
   'annotation.create': {

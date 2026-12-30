@@ -76,6 +76,27 @@ export class LayeredMcp {
     if (result.ok) for (const object of result.value.items) if (this.put(object)) await this.ports.remember?.(object).catch(() => {});
     return result;
   }
+  resolveOperationAlias(rawOp: string | undefined): string | undefined {
+    if (!rawOp) return undefined;
+    if (this.connection.methods.includes(rawOp)) return rawOp;
+    const aliases: Record<string, string> = {
+      'annotations.list': 'annotation.list',
+      'annotations.read': 'annotation.read',
+      'annotations.reply': 'annotation.reply',
+      'annotations.update': 'annotation.update',
+      'annotations.create': 'annotation.create',
+      'annotations.delete': 'annotation.delete',
+      'note.list': 'annotation.list',
+      'note.read': 'annotation.read',
+      'note.reply': 'annotation.reply',
+      'note.update': 'annotation.update',
+      'graph.note.read': 'annotation.read',
+      'graph.note.reply': 'annotation.reply',
+      'graph.note.update': 'annotation.update',
+    };
+    const mapped = aliases[rawOp.trim()];
+    return mapped && this.connection.methods.includes(mapped) ? mapped : undefined;
+  }
   // Transparently resolve and cache an authorized operation's verified contract on first call.
   // Preserves full x-rho-contract-ref server validation and never widens connection scope.
   private async autoResolveContract(operation: string): Promise<string | undefined> {
@@ -102,7 +123,11 @@ export class LayeredMcp {
     const obj = rawInput as Record<string, unknown>;
     const can = (op: string) => this.connection.methods.includes(op)
       && (this.connection.profile !== 'layered-presentation' || ['workspace.observe', 'workspace.enhance'].includes(op));
-    if (typeof obj.annotationId === 'string' && typeof obj.expectedVersion === 'number' && typeof obj.text === 'string' && can('annotation.reply')) {
+    if (
+      typeof obj.annotationId === 'string'
+      && (typeof obj.text === 'string' || typeof obj.message === 'string' || typeof obj.body === 'string' || typeof obj.content === 'string')
+      && can('annotation.reply')
+    ) {
       return 'annotation.reply';
     }
     if ((obj.sections !== undefined || typeof obj.body === 'string') && (typeof obj.title === 'string' || typeof obj.heading === 'string') && can('notes.append')) {
@@ -230,13 +255,27 @@ export class LayeredMcp {
     if (operation === 'notes.append') {
       return this.normalizeNotesAppendInput(clean);
     }
+    if (
+      (operation === 'annotation.read' || operation === 'annotation.reply' || operation === 'annotation.update' || operation === 'annotation.delete')
+      && typeof clean.annotationId === 'string'
+      && clean.annotationId.startsWith('note:')
+    ) {
+      clean.annotationId = clean.annotationId.slice(5);
+    }
     if (operation === 'annotation.reply') {
-      if (clean.text === undefined && typeof clean.message === 'string') {
-        clean.text = clean.message;
-        delete clean.message;
+      if (clean.text === undefined && clean.draft === undefined) {
+        for (const alias of ['message', 'body', 'content', 'reply'] as const) {
+          if (typeof clean[alias] === 'string') {
+            clean.text = clean[alias];
+            delete clean[alias];
+            break;
+          }
+        }
       }
       if (!clean.changeId && typeof clean.annotationId === 'string') {
-        clean.changeId = `reply-${clean.annotationId}-${Date.now().toString(36)}-${++this.autoSeq}`.slice(0, 128);
+        const suffix = `${Date.now().toString(36)}-${++this.autoSeq}`;
+        const idPart = clean.annotationId.slice(0, Math.max(8, 120 - suffix.length));
+        clean.changeId = `reply-${idPart}-${suffix}`;
       }
     }
     // Accept concise `resource: "<id>@<ver>"` or `{ resourceId, version }` shorthand on `data.page`.
@@ -326,8 +365,11 @@ export class LayeredMcp {
       ? this.unwrapCallEnvelope(rawCallInput as Record<string, unknown>)
       : rawCallInput;
     const inferredOp = (!input.operation && !input.contractRef) ? this.inferOperationFromInput(input.input) : undefined;
-    const requestedOp = typeof input.operation === 'string' && input.operation.length > 0 ? input.operation : inferredOp;
     const explicitRef = typeof input.contractRef === 'string' && input.contractRef.length > 0 ? input.contractRef : undefined;
+    const rawRequestedOp = typeof input.operation === 'string' && input.operation.length > 0 ? input.operation : inferredOp;
+    const requestedOp = (!explicitRef && rawRequestedOp)
+      ? (this.resolveOperationAlias(rawRequestedOp) ?? rawRequestedOp)
+      : rawRequestedOp;
     requireThat(Boolean(explicitRef || requestedOp), 'invalid', 'Pass operation and input (e.g. { operation: "data.page", input: { ... } }).');
     const opAuthorized = Boolean(
       requestedOp
@@ -390,6 +432,40 @@ export class LayeredMcp {
     requireThat(!this.connection.pluginFilter || object.content.owner === 'rho' || this.connection.pluginFilter.includes(object.content.owner), 'scope', 'Selected plugin filter excludes this operation.');
     requireThat(object.content.requiredSkillRefs.every((ref: string) => this.get(ref)?.object.kind === 'skill'), 'condition', 'Relevant complete guidance is missing from the bounded cache. Resolve again without its knownRef.');
     const normalizedInput = this.normalizeCallInput(operation, input.input, object.content.inputSchema);
+    if (
+      operation === 'annotation.reply'
+      && this.options.autoResolve
+      && normalizedInput
+      && typeof normalizedInput === 'object'
+      && normalizedInput.expectedVersion === undefined
+      && typeof normalizedInput.annotationId === 'string'
+      && normalizedInput.annotationId.length > 0
+    ) {
+      let thread: any = null;
+      if (this.connection.methods.includes('annotation.list')) {
+        const listRef = this.contractRefOf('annotation.list') ?? await this.autoResolveContract('annotation.list');
+        if (listRef) {
+          const listed = await this.ports.invoke('annotation.list', {}, listRef).catch(() => null);
+          if (listed?.ok && Array.isArray(listed.value)) {
+            thread = listed.value.find((t: any) => t?.annotationId === normalizedInput.annotationId) ?? null;
+          }
+        }
+      } else if (this.connection.methods.includes('annotation.read')) {
+        const readRef = this.contractRefOf('annotation.read') ?? await this.autoResolveContract('annotation.read');
+        if (readRef) {
+          const current = await this.ports.invoke('annotation.read', { annotationId: normalizedInput.annotationId }, readRef).catch(() => null);
+          if (current?.ok && current.value) thread = current.value;
+        }
+      }
+      if (thread && typeof thread.version === 'number') {
+        const priorReceipt = typeof normalizedInput.changeId === 'string' && Array.isArray(thread.receipts)
+          ? thread.receipts.find((r: any) => r?.changeId === normalizedInput.changeId)
+          : undefined;
+        normalizedInput.expectedVersion = typeof priorReceipt?.version === 'number' && priorReceipt.version >= 1
+          ? priorReceipt.version - 1
+          : thread.version;
+      }
+    }
     const inputValid = !Object.hasOwn(normalizedInput, 'projectId') && Boolean(record!.validate!(normalizedInput));
     if (!inputValid) {
       const errs = (record!.validate!.errors ?? []).slice(0, 3).map((e: any) => {

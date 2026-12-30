@@ -131,6 +131,29 @@ export interface ColdAnnotationThread extends OpenAnnotationSummary {
   rows?: Record<string, unknown>[];
 }
 
+function sanitizeAnchorRelativePath(input: string): { displayPath: string; publicPath: string } {
+  const cleaned = input.replace(/\\/g, '/').replace(/[\u0000-\u001f\u007f|]+/g, '').trim().replace(/^(?:\.\/)+/, '');
+  if (!cleaned) return { displayPath: '', publicPath: '' };
+  const internalRunMatch = cleaned.match(/(?:^|\/)\.rho\/plugins\/runs\/[a-f0-9]+\/(?:artifacts\/)?(.+)$/i);
+  if (internalRunMatch) {
+    const base = path.posix.basename(internalRunMatch[1]!.replace(/\/+$/, ''));
+    return { displayPath: base ? `run-artifact:${base}` : 'run-artifact', publicPath: '' };
+  }
+  const norm = path.posix.normalize(cleaned).replace(/^(?:\.\/)+/, '');
+  const segments = norm.split('/').filter(Boolean);
+  const touchesHiddenInternal = segments.some(seg => seg === '.rho' || seg === '..') || norm.startsWith('/');
+  if (touchesHiddenInternal) {
+    const base = path.posix.basename(norm);
+    const safeBase = base && base !== '..' && base !== '.' && base !== '.rho' ? base : '';
+    const touchesDotRho = segments.includes('.rho');
+    return {
+      displayPath: touchesDotRho ? (safeBase ? `artifact:${safeBase}` : 'artifact') : safeBase,
+      publicPath: '',
+    };
+  }
+  return { displayPath: norm, publicPath: norm };
+}
+
 function summarizeThreadAnchor(t: any): {
   path?: string;
   anchorKind?: string;
@@ -141,15 +164,8 @@ function summarizeThreadAnchor(t: any): {
   const a = t?.anchor ?? {};
   const rawPath = String(
     a.path ?? t?.source?.path ?? t?.source?.source?.path ?? t?.source?.metadata?.path ?? '',
-  ).replace(/^\.?\//, '');
-  const internalRunMatch = rawPath.match(/^\.rho\/plugins\/runs\/[a-f0-9]+\/(?:artifacts\/)?(.+)$/i);
-  const isInternalRhoPath = rawPath === '.rho' || rawPath.startsWith('.rho/');
-  const displayPath = internalRunMatch
-    ? `run-artifact:${internalRunMatch[1]}`
-    : isInternalRhoPath
-      ? `rho-artifact:${path.basename(rawPath)}`
-      : rawPath;
-  const publicPath = isInternalRhoPath ? '' : rawPath;
+  );
+  const { displayPath, publicPath } = sanitizeAnchorRelativePath(rawPath);
   const anchorKind = typeof a.kind === 'string' && a.kind ? a.kind : undefined;
   let locus = '';
   let fallback = 'file';
@@ -201,6 +217,11 @@ function formatCompactRowPreview(rows: unknown, maxChars = 180): string | undefi
 
 // Cold, zero-wakeup, zero-mutation summary of open annotations for Work Graph digests and reads.
 // Never creates directories or records read receipts.
+function isHumanAuthoredThread(thread: any): boolean {
+  const firstAuthor = String(thread?.messages?.[0]?.author ?? '');
+  return Boolean(firstAuthor && !firstAuthor.startsWith('agent:'));
+}
+
 export async function readOpenAnnotationSummaries(projectRoot: string, metadata = fileMetadata): Promise<OpenAnnotationSummary[]> {
   try {
     const resolved = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
@@ -394,6 +415,9 @@ export class Annotations {
     if (old) { requireThat(old.requestDigest === requestDigest, 'conflict', 'Update changeId names different content or author.'); return { ...current, receipt: old }; }
     requireThat(current.version === b.expectedVersion, 'stale', 'Annotation advanced; read the current thread before updating.', { actualVersion: current.version });
     requireThat(b.status !== undefined || b.stance !== undefined || b.intent !== undefined || b.pinned !== undefined || b.handoff !== undefined || b.claim !== undefined || b.editMessage !== undefined, 'invalid', 'Specify status, stance, intent, pinned, handoff, claim or editMessage to update.');
+    if (b.status === 'resolved' && author.startsWith('agent:') && !localOwner && isHumanAuthoredThread(current)) {
+      requireThat(false, 'unauthorized', 'Only a person can mark a person’s review note resolved. Submit your revision via annotation.reply (omit resolve) so the thread stays open for human verification.');
+    }
     const nextIntent = normalizeIntentInput(b.intent);
     const version = current.version + 1, at = now();
     let messages = current.messages;
@@ -539,9 +563,13 @@ export class Annotations {
     const submittedIntent = b.intent === undefined ? undefined : normalizeIntentInput(b.intent);
     requireThat(submittedIntent !== null, 'invalid', 'Intent on create or reply must be a non-empty string.');
     const all = preview ?? await this.state(), current = all.find(t => t.annotationId === b.annotationId);
+    const deferResolveToReviewer = Boolean(reply && b.resolve === true && author.startsWith('agent:') && isHumanAuthoredThread(current));
     const requestDigest = digest(canonical({ b, author, reply }));
     const old = current?.receipts.find((r: any) => r.changeId === b.changeId);
-    if (old) { requireThat(old.requestDigest === requestDigest, 'conflict', 'Annotation changeId names different content or author.'); return { ...current, receipt: old }; }
+    if (old) {
+      requireThat(old.requestDigest === requestDigest, 'conflict', 'Annotation changeId names different content or author.');
+      return deferResolveToReviewer ? { ...current, receipt: old, resolutionDeferredToReviewer: true } : { ...current, receipt: old };
+    }
     const currentEpoch = currentHandoffEpochOf(current);
     if (reply && b.handoffEpoch !== undefined) {
       requireThat(Number.isSafeInteger(b.handoffEpoch) && b.handoffEpoch > 0, 'invalid', 'handoffEpoch must be a positive integer.');
@@ -702,7 +730,7 @@ export class Annotations {
       kind: current?.kind ?? b.kind ?? (author.startsWith('agent:') ? 'explanation' : 'note'),
       ...(current?.stance !== undefined ? { stance: current.stance } : b.stance !== undefined ? { stance: b.stance } : {}),
       ...(submittedIntent !== undefined ? { intent: submittedIntent } : current?.intent !== undefined ? { intent: current.intent } : {}),
-      status: reply && b.resolve === true ? 'resolved' : (current?.status ?? 'open'),
+      status: reply && b.resolve === true && !deferResolveToReviewer ? 'resolved' : (current?.status ?? 'open'),
       pinned: current?.pinned ?? b.pinned ?? true,
       ...(current?.handoff !== undefined ? { handoff: current.handoff } : {}),
       ...(typeof current?.lastHandoffEpoch === 'number' ? { lastHandoffEpoch: current.lastHandoffEpoch } : {}),
@@ -716,7 +744,7 @@ export class Annotations {
     requireThat(Buffer.byteLength(JSON.stringify(next)) <= this.limits.maxAnnotationBytes, 'limit', 'Annotation metadata byte budget reached.', { limit: 'maxAnnotationBytes', maximum: this.limits.maxAnnotationBytes });
     if (preview) preview.splice(0, preview.length, ...next);
     else await this.metadata.atomicJson(await this.file(), next);
-    return result;
+    return deferResolveToReviewer ? { ...result, resolutionDeferredToReviewer: true } : result;
   }
   async prepareRestore(threads: any[]) {
     const current = await this.state(), report = [];

@@ -483,4 +483,94 @@ test('WP16-WP20: auto-resolve authorized rho_call, mismatched contractRef healin
     layer.call({ operation: 'action.read', input: { operationId: 'op-1' } }),
     e => e.kind === 'condition' && /not available or granted/.test(e.message) && /action\.lookup/.test(e.message) && !/rho_resolve/.test(e.message),
   );
+
+  // 10. Domain nouns in MCP tool descriptions + 1-shot annotation alias/payload normalization (field-2XRW2t Intake-F / Intake-H).
+  const allDescriptions = withKernel.map(t => t.description).join(' ');
+  assert.match(allDescriptions, /annotations\/comments\/reviews/);
+  assert.match(allDescriptions, /annotation\.list\/read\/reply/);
+
+  const annReadContract = {
+    method: 'annotation.read',
+    owner: 'annotations',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { annotationId: { type: 'string', minLength: 1 } },
+      required: ['annotationId'],
+    },
+    outputSchema: { type: 'object' },
+    definitions: {},
+    requiredSkillRefs: [],
+  };
+  const annReplyContract = {
+    method: 'annotation.reply',
+    owner: 'annotations',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        annotationId: { type: 'string', minLength: 1 },
+        expectedVersion: { type: 'integer', minimum: 1 },
+        changeId: { type: 'string', minLength: 1 },
+        text: { type: 'string', minLength: 1 },
+      },
+      required: ['annotationId', 'expectedVersion', 'changeId', 'text'],
+    },
+    outputSchema: { type: 'object' },
+    definitions: {},
+    requiredSkillRefs: [],
+  };
+  const annCatalog = {
+    'annotation.read': { ref: digest(canonical(annReadContract)), kind: 'contract', content: annReadContract },
+    'annotation.reply': { ref: digest(canonical(annReplyContract)), kind: 'contract', content: annReplyContract },
+  };
+  const annCalls = [];
+  const annLayer = new LayeredMcp(
+    { profile: 'layered-business', methods: ['annotation.read', 'annotation.reply'] },
+    {
+      invoke: async (method, input, ref) => {
+        if (method === 'capability.index') {
+          return {
+            ok: true,
+            value: {
+              catalogRef: '2'.repeat(64),
+              entries: Object.values(annCatalog).map(c => ({ id: c.content.method, owner: c.content.owner, contractRef: c.ref })),
+            },
+          };
+        }
+        if (method === 'capability.resolve') {
+          const items = (input.selected ?? []).map(id => annCatalog[id]).filter(Boolean);
+          return { ok: true, value: { items } };
+        }
+        annCalls.push({ method, input, ref });
+        if (method === 'annotation.read') return { ok: true, value: { annotationId: input.annotationId, version: 3 } };
+        return { ok: true, value: { annotationId: input.annotationId, version: 4, status: 'open' } };
+      },
+      retain: async () => {},
+    },
+    128,
+    4194304,
+    { autoResolve: true },
+  );
+
+  // Plural operation names in rho_call normalize cleanly on autoResolve while keeping rho_resolve strict.
+  const callPluralRead = await annLayer.call({
+    operation: 'annotations.read',
+    input: { annotationId: 'note:editor-Intake' },
+  });
+  assert.equal(callPluralRead.ok, true);
+  assert.equal(annLayer.operationOf(annCatalog['annotation.read'].ref), 'annotation.read');
+
+  // `graph.note.reply` + `note:editor-Intake` + `body` + omitted `expectedVersion` & `changeId` succeeds in 1 shot (Intake-H-1).
+  const oneShotReply = await annLayer.call({
+    operation: 'graph.note.reply',
+    input: { annotationId: 'note:editor-Intake', body: 'Verified shared weights.' },
+  });
+  assert.equal(oneShotReply.ok, true);
+  const actualReplyCall = annCalls.find(c => c.method === 'annotation.reply');
+  assert.ok(actualReplyCall);
+  assert.equal(actualReplyCall.input.annotationId, 'editor-Intake');
+  assert.equal(actualReplyCall.input.expectedVersion, 3);
+  assert.equal(actualReplyCall.input.text, 'Verified shared weights.');
+  assert.match(actualReplyCall.input.changeId, /^reply-editor-Intake-/);
 });

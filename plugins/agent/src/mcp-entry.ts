@@ -3,9 +3,9 @@ import { layeredSchemas } from './layered-contract.js';
 // The public MCP entry and its actual tool list share one declaration. Reading
 // this metadata imports no server, connection file or Agent process.
 export const mcpTools = [
-  { name: 'rho_index', description: 'List authorized Rho ops by owner/search (or query); returns catalogRef & contractRefs.', inputSchema: layeredSchemas.McpIndexInput },
+  { name: 'rho_index', description: 'Search project ops (annotations/comments/reviews, notes, tables, docs, runs).', inputSchema: layeredSchemas.McpIndexInput },
   { name: 'rho_resolve', description: 'Fetch contracts for selected ops; knownRefs skip cached.', inputSchema: layeredSchemas.McpResolveInput },
-  { name: 'rho_call', description: 'Call an authorized Rho op by operation & input (auto-resolves contract); never repeat a write.', inputSchema: layeredSchemas.McpCallInput },
+  { name: 'rho_call', description: 'Call project op (annotation.list/read/reply for comments & reviews, notes.append, data.diff); never repeat writes.', inputSchema: layeredSchemas.McpCallInput },
   { name: 'rho_read', description: 'Read a retained result ref by JSON pointer/offset or release it.', inputSchema: layeredSchemas.McpReadInput }
 ];
 
@@ -175,7 +175,7 @@ export function buildRhoGraphReadTool(wireMode: 'standard' | 'strict' = 'standar
   return {
     name: 'rho_graph_read',
     title: 'Read Work Graph',
-    description: 'Read-only project work graph: lines, sessions, lineage, stale claims. {} overview; claimId/path support; nodeId expand; query search.',
+    description: 'Read project work state: open annotations/comments/reviews (note:<id>), lineage, claims & table checks. {} overview.',
     annotations: graphReadAnnotations,
     inputSchema: normalizeGraphReadWireSchema(wireMode)
   };

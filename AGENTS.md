@@ -92,3 +92,19 @@ Inspect the final diff and commit coherent authorized changes in this repository
 Before publishing, inspect the remote, branch and authenticated account. Carry
 forward the user's authorization and selected publication workflow. Preserve Git
 history, use ordinary fast-forward publication and verify remote heads/trees.
+
+## Devflow routing & Rule-to-Enforcement Table
+
+Before editing, check [LESSONS.md](LESSONS.md) for recent regressions and
+[product decisions](docs/PRODUCT-DECISIONS.md) for human-locked capability
+invariants. Verify every fix with a behavioral Red/Break check and list `Not run`
+checks explicitly.
+
+| Rule | Enforced by |
+| --- | --- |
+| All workspace packages compile cleanly in dependency order | `npm run build` |
+| `agent:*` callers cannot mark human-authored review annotations `resolved` | `node --test test/annotations.test.mjs` |
+| MCP wire schemas stay `<= 3,200 / 3,900 / 4,500 B` while exposing review/note nouns and normalizing aliases | `node --test test/layered-ergonomics.test.mjs` |
+| Unsaved editor buffers, local versions, undo, and conflict checks hold | `node --test test/owners.test.mjs test/document-ui-model.test.mjs` |
+| `LESSONS.md` format, `Seen >= 3` promotion, and relative Markdown links pass | `devflow check .` |
+| Human capability decisions are never silently reversed | Review gate ([docs/PRODUCT-DECISIONS.md](docs/PRODUCT-DECISIONS.md)) |

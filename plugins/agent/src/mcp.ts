@@ -305,13 +305,23 @@ function sanitizeMcpCallResult(operation: string, result: any): any {
     });
     return { ...result, value: { ...result.value, resources } };
   }
+  if (operation === 'annotation.reply' && result.value.resolutionDeferredToReviewer) {
+    return {
+      ...result,
+      value: {
+        ...result.value,
+        ...(result.value.handoff ? { handoffSatisfied: true } : {}),
+        replyHint: 'Reply recorded and handoff satisfied. Human-authored review notes remain open until verified and resolved by the person.',
+      },
+    };
+  }
   if (operation === 'annotation.reply' && result.value.status === 'open' && result.value.handoff) {
     return {
       ...result,
       value: {
         ...result.value,
         handoffSatisfied: true,
-        replyHint: 'Reply recorded and handoff satisfied (thread stays open for the person to review). Pass resolve: true on annotation.reply only when closing the thread; no separate annotation.update call is required.',
+        replyHint: 'Reply recorded and handoff satisfied (thread stays open for the person to verify and resolve).',
       },
     };
   }
@@ -370,9 +380,9 @@ async function formatKernelRunReply(result: any, maxInlineChars = 6144) {
 // so Codex, Antigravity, Cursor, Generic ACP and external `rho connect` Agents receive symmetric
 // Turn-1 work-state orientation without relying on Claude-specific SessionStart hooks.
 async function fetchInitialInstructions(): Promise<string | undefined> {
+  const factsOnly = process.env.RHO_DIGEST_FACTS_ONLY === '1';
   if (
-    process.env.RHO_MCP_OMIT_INSTRUCTIONS === '1'
-    || process.env.RHO_DISABLE_WORK_DIGEST === '1'
+    (!factsOnly && (process.env.RHO_MCP_OMIT_INSTRUCTIONS === '1' || process.env.RHO_DISABLE_WORK_DIGEST === '1'))
     || !hasGraphGrant()
     || !Array.isArray(connection.methods)
     || !connection.methods.includes('graph.digest')
@@ -380,7 +390,7 @@ async function fetchInitialInstructions(): Promise<string | undefined> {
     return undefined;
   }
   try {
-    const body = JSON.stringify({ projectId: c.projectId, maxTokens: 350 });
+    const body = JSON.stringify({ projectId: c.projectId, maxTokens: 350, ...(factsOnly ? { includeToolHints: false } : {}) });
     const reply = await new Promise<any>((resolve, reject) => {
       const req = http.request(new URL('/api/v2/graph.digest', endpoint), {
         method: 'POST',
@@ -601,9 +611,12 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       });
       requireThat(false, 'invalid', `Invalid arguments for ${request.params.name}${errs.length ? ` (${errs.join('; ')})` : ''}.${schemaProps.length ? ` Allowed fields: ${schemaProps.join(', ')}.` : ''}`, { tool: request.params.name, allowedFields: schemaProps, issues: errs });
     }
-    const callOp = request.params.name === 'rho_call'
+    const rawCallOp = request.params.name === 'rho_call'
       ? (typeof validatedInput.operation === 'string' && validatedInput.operation ? validatedInput.operation : (layer.operationOf(String(validatedInput.contractRef ?? '')) ?? 'unknown'))
       : '';
+    const callOp = (!validatedInput.contractRef && rawCallOp)
+      ? (layer.resolveOperationAlias(rawCallOp) ?? rawCallOp)
+      : rawCallOp;
     if (request.params.name === 'rho_call' && callOp === 'visual.read') {
       const result = await layer.call(validatedInput);
       return formatVisualMcpReply(result);

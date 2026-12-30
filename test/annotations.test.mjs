@@ -261,26 +261,58 @@ test('sticky notes v2: draftless text, read receipts, handoff/resolve, extended 
     assert.equal(fencedReply.messages.length, 3);
     assert.equal(fencedReply.status, 'open');
 
-    // 6. Optional 1-step resolve: true on annotation.reply closes the thread atomically and preserves idempotency.
-    const resolvedReply = await annotations.reply({
+    // 6. Human-authored review notes cannot be unilaterally closed by agent:* callers:
+    // - annotation.update({ status: "resolved" }) by agent:* rejects naming annotation.reply;
+    // - annotation.reply({ resolve: true }) by agent:* records the reply while keeping status="open" (resolutionDeferredToReviewer=true);
+    // - agent-authored notes can still be resolved by agent:*, and the person can resolve their own review note.
+    await assert.rejects(
+      annotations.update({
+        annotationId: 'note-rows-1',
+        expectedVersion: fencedReply.version,
+        changeId: 'u-agent-illegal-resolve',
+        status: 'resolved',
+      }, 'agent:claude'),
+      e => e.kind === 'unauthorized' && /annotation\.reply/.test(e.message),
+    );
+    const deferredResolveReply = await annotations.reply({
       annotationId: 'note-rows-1',
       expectedVersion: fencedReply.version,
       handoffEpoch: 2,
       changeId: 'r-agent-resolve-1step',
-      text: 'Closing thread after verification.',
+      text: 'Submitted revision; awaiting human verification.',
       resolve: true,
     }, 'agent:claude');
-    assert.equal(resolvedReply.status, 'resolved');
-    assert.equal(resolvedReply.messages.length, 4);
-    const idempotentResolved = await annotations.reply({
+    assert.equal(deferredResolveReply.status, 'open');
+    assert.equal(deferredResolveReply.resolutionDeferredToReviewer, true);
+    assert.equal(deferredResolveReply.messages.length, 4);
+    const idempotentDeferred = await annotations.reply({
       annotationId: 'note-rows-1',
       expectedVersion: fencedReply.version,
       handoffEpoch: 2,
       changeId: 'r-agent-resolve-1step',
-      text: 'Closing thread after verification.',
+      text: 'Submitted revision; awaiting human verification.',
       resolve: true,
     }, 'agent:claude');
-    assert.equal(idempotentResolved.version, resolvedReply.version);
+    assert.equal(idempotentDeferred.version, deferredResolveReply.version);
+    assert.equal(idempotentDeferred.status, 'open');
+    assert.equal(idempotentDeferred.resolutionDeferredToReviewer, true);
+
+    const agentOwnResolved = await annotations.reply({
+      annotationId: 'note-col-1',
+      expectedVersion: colNote.version,
+      changeId: 'r-agent-own-resolve',
+      text: 'Self-authored note verified and closed.',
+      resolve: true,
+    }, 'agent:claude');
+    assert.equal(agentOwnResolved.status, 'resolved');
+
+    const humanResolvedAfterReply = await annotations.update({
+      annotationId: 'note-rows-1',
+      expectedVersion: deferredResolveReply.version,
+      changeId: 'u-human-resolve-final',
+      status: 'resolved',
+    }, 'browser:local', true);
+    assert.equal(humanResolvedAfterReply.status, 'resolved');
 
     // 7. Agentic freeform intent (set via update, clear via null, backfill via reply) + explicit handoff target channel metadata.
     const targetedHandoff = await annotations.update({
