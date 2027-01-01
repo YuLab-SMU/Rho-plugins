@@ -11,6 +11,10 @@ test('language is limited to UI labels and exact catalog entries', () => {
     setPluginMessages(zhCN);
     assert.equal(uiLocale(), 'zh-CN');
     assert.equal(uiText('Filter'), '筛选');
+    assert.equal(uiText('Show {0} retained lines', 12), '显示已保留的 12 行');
+    assert.equal(uiText('Kept {0} of {1} output bytes.', 262144, 300012), '共输出 300012 字节，已保留 262144 字节。');
+    assert.equal(uiText('Omitted {0} bytes between these sections.', 37868), '中间已省略 37868 字节。');
+    assert.equal(uiText('The project had no room for an extended copy.'), '项目的额外保存空间不足。');
     for (const raw of ['constructor', '__proto__', 'Open 文件', 'data.page']) assert.equal(presentationText(raw), raw);
     assert.equal(formatLabel('{1} · {0}', ['Open', '$&{0} 深圳']), '$&{0} 深圳 · Open');
     for (const [source, target] of Object.entries(zhCN)) {
