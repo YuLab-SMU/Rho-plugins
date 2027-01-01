@@ -72,7 +72,7 @@ export interface Asked { by: string; at: string }
 // A plot an extension described (a ggplot drawn in R, with its marks bound to their rows) names
 // what it drew; its record is kept beside the picture. figureProblem says why one was not kept.
 export interface FigureSummary { describer: string; kind?: string; title?: string; layers: number; marks: number; bound: number; geoms: string[]; notes?: string[] }
-export type Output = { kind: 'stdout' | 'stderr' | 'warning' | 'error'; text: string } | { kind: 'plot'; plot: number; width: number; height: number; figure?: FigureSummary; figureProblem?: string };
+export type Output = { kind: 'stdout' | 'stderr' | 'warning' | 'error'; text: string; offset?: number } | { kind: 'plot'; plot: number; width: number; height: number; figure?: FigureSummary; figureProblem?: string };
 // A page the cell saved to a project file (ggsave) that an extension described. It names the file as
 // the cell left it, its bytes and their SHA-256, so a figure follows those bytes, not the path:
 // once the file is written again it is a picture until something saves it as a figure again.
@@ -84,6 +84,8 @@ export interface CellRecord {
   // The notebook it was run in; none for the project's own notebook.
   notebook?: string;
   queuedAt: string; startedAt: string | null; endedAt: string | null; state: typeof cellStates[number]; number: number;
+  outputRetention?: 'extended' | 'capacity';
+  outputRange?: { headBytes: number; tailStart: number; tailBytes: number };
   outputs: Output[]; bytes: number; kept: number; cut: boolean; interrupt: Asked | null; problem: string | null;
   defined?: string[]; removed?: string[];
   // The session's values the code read, the project files its strings name, and those runtime I/O observed.

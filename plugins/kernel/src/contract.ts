@@ -137,7 +137,7 @@ export const sessionSchema = obj({
 }, ['sessionId', 'language', 'state', 'version', 'pid', 'startedAt', 'startedBy', 'endedAt', 'ending', 'stop', 'problem', 'variables', 'variablesOmitted', 'variablesAt', 'cells']);
 // A described plot names what it drew: its describer, layers, marks and how many are bound to rows.
 export const figureSummarySchema = obj({ describer: text, kind: { type: 'string' }, title: { type: 'string' }, layers: { type: 'integer', minimum: 0 }, marks: { type: 'integer', minimum: 0 }, bound: { type: 'integer', minimum: 0 }, geoms: { type: 'array', items: { type: 'string' } } }, ['describer', 'layers', 'marks', 'bound', 'geoms']);
-export const outputSchema = obj({ kind: { enum: ['stdout', 'stderr', 'warning', 'error', 'plot'] }, text: { type: 'string' }, plot: { type: 'integer', minimum: 1 }, width: { type: 'integer' }, height: { type: 'integer' }, figure: figureSummarySchema, figureProblem: { type: 'string' } }, ['kind']);
+export const outputSchema = obj({ offset: { type: 'integer', minimum: 0 }, kind: { enum: ['stdout', 'stderr', 'warning', 'error', 'plot'] }, text: { type: 'string' }, plot: { type: 'integer', minimum: 1 }, width: { type: 'integer' }, height: { type: 'integer' }, figure: figureSummarySchema, figureProblem: { type: 'string' } }, ['kind']);
 // A page the cell saved to a project file (ggsave) that an extension described: the file as the
 // cell left it, and the figure's summary or why it has none.
 export const savedFigureSchema = obj({ page: { type: 'integer', minimum: 1 }, pages: { type: 'integer', minimum: 1 }, number: { type: 'integer', minimum: 1 }, path: text, bytes: { type: 'integer', minimum: 0 }, sha256: { type: 'string', pattern: '^[a-f0-9]{64}$' }, figure: figureSummarySchema, figureProblem: { type: 'string' } }, ['number', 'path', 'bytes', 'sha256']);
@@ -151,7 +151,9 @@ export const cellSchema = obj({
   // The order it ran in its session, counting from 1.
   number: { type: 'integer', minimum: 1 },
   outputs: { type: 'array', items: outputSchema },
-  // Bytes the cell printed, bytes kept, and whether some past the kept size were left out.
+  // UTF-8 offsets in the ordered text streams. Plots have no text offset.
+  outputRetention: { enum: ['extended', 'capacity'] },
+  outputRange: obj({ headBytes: { type: 'integer', minimum: 0 }, tailStart: { type: 'integer', minimum: 0 }, tailBytes: { type: 'integer', minimum: 0 } }),
   bytes: { type: 'integer', minimum: 0 }, kept: { type: 'integer', minimum: 0 }, cut: { type: 'boolean' },
   interrupt: maybe(askedSchema), problem: maybe({ type: 'string' }),
   // The variables the session listed differently after the cell (new, or another type, size or

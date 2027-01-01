@@ -1,3 +1,4 @@
+import { appendOutput } from './output-window.js';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -194,15 +195,7 @@ export function cancelDispatch(this: CancelDispatchPorts, live: Live, cell: Cell
 }
 
 export function append(this: Pick<KernelHostPorts, 'limits'>, cell: CellRecord, kind: 'stdout' | 'stderr' | 'warning' | 'error', text: string) {
-  const bytes = Buffer.byteLength(text);
-  cell.bytes += bytes;
-  const room = this.limits.maxOutputBytes - cell.kept;
-  if (room <= 0) { cell.cut = true; return; }
-  const kept = bytes <= room ? text : Buffer.from(text).subarray(0, room).toString('utf8').replace(/�+$/, '');
-  if (kept.length < text.length) cell.cut = true;
-  cell.kept += Buffer.byteLength(kept);
-  const last = cell.outputs.at(-1);
-  if (last && last.kind === kind) last.text += kept; else cell.outputs.push({ kind, text: kept });
+  appendOutput(cell, kind, text, this.limits);
 }
 
 export async function answer(this: AnswerPorts, live: Live, msg: any, frame?: Frame) {

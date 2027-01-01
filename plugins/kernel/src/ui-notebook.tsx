@@ -1,5 +1,5 @@
 import { uiText } from '@rho-workspace/plugin-contracts/ui-language';
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { statements, unfinished } from './statements.js';
 import { type CellRelations, type LineageCell } from './lineage.js';
 import { CellScriptFlow } from './ui-flow.js';
@@ -18,7 +18,7 @@ import { at, endedHow, failure, languageName, languages, latestCheckpoints, late
   useAuthors, useKernel, usePlot, useRelations, type Author, type Cell, type Checkpoint, type Language, type NotebookNames, type Session } from './ui-kernel-read.js';
 export { Code, languageName, languages, notebookViewLimits, type Cell, type Session, type NotebookNames };
 // An output as the views read it: printed text, or a plot with its size.
-type Output = { kind: Cell['outputs'][number]['kind']; text?: string; plot?: number; width?: number; height?: number; figure?: unknown; figureProblem?: string };
+type Output = { offset?: number; kind: Cell['outputs'][number]['kind']; text?: string; plot?: number; width?: number; height?: number; figure?: unknown; figureProblem?: string };
 
 
 // The project's live R and Python sessions, which the person shares with their Agent. Cells
@@ -68,14 +68,21 @@ function PlotLink({ client, projectId, cell, output, number, onPlot }: { client:
   </button>{output.figureProblem && <PlotIssue client={client} projectId={projectId} cell={cell} problem={output.figureProblem} />}</>;
 }
 
+function OutputGap({ cell, offset }: { cell: Cell; offset?: number }) {
+  const range = cell.outputRange;
+  return range && offset === range.tailStart
+    ? <p className="nb-note">{uiText("Omitted {0} bytes between these sections.", range.tailStart - range.headBytes)}</p> : null;
+}
+
 // Long printed output shows its first lines; the rest is a click away. Errors show whole.
-function Printed({ output }: { output: Output }) {
+function Printed({ output, cut }: { output: Output; cut: boolean }) {
   const lines = (output.text ?? '').replace(/\n$/, '').split('\n');
   const [whole, setWhole] = useState(false);
   const long = output.kind !== 'error' && lines.length > notebookViewLimits.outputLines + 4;
+  const visible = output.offset !== undefined ? lines.slice(-notebookViewLimits.outputLines) : lines.slice(0, notebookViewLimits.outputLines);
   return <>
-    <pre className={'nb-out ' + output.kind}>{long && !whole ? lines.slice(0, notebookViewLimits.outputLines).join('\n') : lines.join('\n')}</pre>
-    {long && <button className="text-button nb-more nb-out-more" onClick={() => setWhole(!whole)}>{whole ? uiText("Show less") : uiText("Show all {0} lines", lines.length)}</button>}
+    <pre className={'nb-out ' + output.kind}>{long && !whole ? visible.join('\n') : lines.join('\n')}</pre>
+    {long && <button className="text-button nb-more nb-out-more" onClick={() => setWhole(!whole)}>{whole ? uiText("Show less") : cut ? uiText("Show {0} retained lines", lines.length) : uiText("Show all {0} lines", lines.length)}</button>}
   </>;
 }
 
@@ -118,12 +125,11 @@ function Outputs({ cell, client, projectId, onPlot, plotNumber }: { cell: Cell; 
     {cell.outputs.map((output, i) => output.kind === 'plot'
       ? onPlot ? <PlotLink key={i} client={client} projectId={projectId} cell={cell} output={output} number={plotNumber?.(cell.cellId, output.plot!) ?? ++plots} onPlot={onPlot} />
         : <Plot key={i} client={client} projectId={projectId} cell={cell} output={output} label={uiText("Plot {0} drawn by {1}", ++plots, purpose)} />
-      : <Printed key={i} output={output} />)}
+      : <Fragment key={i}><OutputGap cell={cell} offset={output.offset} /><Printed output={output} cut={cell.cut} /></Fragment>)}
     {(cell.saved ?? []).map(saved => <Saved key={saved.number} client={client} projectId={projectId} cell={cell} saved={saved} named={!!onPlot} />)}
-    {cell.cut && <p className="nb-note">{uiText("Only the first")} {sizeText(cell.kept)} {uiText("of the")} {sizeText(cell.bytes)} {uiText("it printed were kept.")}</p>}
+    {cell.cut && <p className="nb-note">{uiText("Kept {0} of {1} output bytes.", cell.kept, cell.bytes)} {cell.outputRetention === 'capacity' && uiText("The project had no room for an extended copy.")}</p>}
   </>;
 }
-const sizeText = (bytes: number) => bytes < 1024 ? bytes + ' bytes' : bytes < 1024 * 1024 ? Math.round(bytes / 1024) + ' KB' : (bytes / 1024 / 1024).toFixed(1) + ' MB';
 
 function Ending({ cell, now }: { cell: Cell; now: number }) {
   const took = cell.startedAt && cell.endedAt ? durationText(Date.parse(cell.endedAt) - Date.parse(cell.startedAt)) : '';
@@ -519,9 +525,9 @@ function ConsoleCell({ cell, author, who, client, projectId, now, plotNumber, on
     {install ? <details className="nbc-install"><summary>{install}</summary>{command}</details> : command}
     {cell.outputs.map((output, i) => output.kind === 'plot'
       ? <ConsolePlot key={i} client={client} projectId={projectId} cell={cell} output={output} number={plotNumber(cell.cellId, output.plot!)} onPlot={onPlot} />
-      : <pre key={i} className={'nbc-out ' + output.kind}>{(output.text ?? '').replace(/\n$/, '')}</pre>)}
+      : <Fragment key={i}><OutputGap cell={cell} offset={output.offset} /><pre className={'nbc-out ' + output.kind}>{(output.text ?? '').replace(/\n$/, '')}</pre></Fragment>)}
     {(cell.saved ?? []).map(saved => <p key={saved.number} className="nbc-quiet"># {uiText("Saved")} {saved.path}{saved.figure ? (" " + uiText("· {0} marks bound", saved.figure.bound.toLocaleString())) : saved.figureProblem ? (" " + uiText("· kept as a picture: {0}", saved.figureProblem)) : ''}</p>)}
-    {cell.cut && <p className="nbc-quiet">{uiText("Only the first")} {sizeText(cell.kept)} {uiText("of the")} {sizeText(cell.bytes)} {uiText("it printed were kept.")}</p>}
+    {cell.cut && <p className="nbc-quiet">{uiText("Kept {0} of {1} output bytes.", cell.kept, cell.bytes)} {cell.outputRetention === 'capacity' && uiText("The project had no room for an extended copy.")}</p>}
     {cell.state === 'running' && <p className="nbc-state running"><span className="pulse-dot" aria-hidden="true" />{uiText("Running")} {durationText(now - Date.parse(cell.startedAt ?? cell.queuedAt))}</p>}
     {cell.state === 'queued' && <p className="nbc-state">{uiText("Waiting for the cell before it")}</p>}
     {(interrupted || cell.state === 'not-run' || cell.state === 'unknown' || (cell.problem && cell.state !== 'error' && cell.state !== 'interrupted')) &&

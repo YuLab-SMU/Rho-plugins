@@ -662,7 +662,8 @@ test('limits: code size, waiting cells, kept output and a program that is missin
   await assert.rejects(host.run({ language: 'python', code: 'x'.repeat(kernelLimits.maxCodeBytes + 1), changeId: 'big', by: 'agent:a' }), e => e.kind === 'invalid');
   const loud = await host.run({ language: 'python', code: 'print("é" * 100)', changeId: 'loud', by: 'agent:a', waitMs: 30000 });
   assert.equal(loud.cell.cut, true);
-  assert.equal(loud.cell.kept, 64); assert.equal(loud.cell.bytes, 201);
+  // 32 bytes of whole characters, then 30 bytes and the real newline.
+  assert.equal(loud.cell.kept, 63); assert.ok(loud.cell.outputs.at(-1).text.endsWith('\n')); assert.equal(loud.cell.bytes, 201);
   await host.run({ language: 'python', code: 'import time\ntime.sleep(1)', changeId: 'a', by: 'agent:a' });
   await host.run({ language: 'python', code: '1', changeId: 'b', by: 'agent:a' });
   await assert.rejects(host.run({ language: 'python', code: '2', changeId: 'c', by: 'agent:a' }), e => e.kind === 'limit' && e.details.limit === 'maxQueued');

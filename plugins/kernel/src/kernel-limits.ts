@@ -4,7 +4,10 @@
 // folder. Each notebook has at most one session per language, and at most maxSessions sessions
 // run at once in a project: a cell or start that would begin another is refused, naming the live
 // ones, until one is stopped. At most maxQueued cells wait in each session. A
-// cell keeps its first maxOutputBytes of output (the rest is counted) and at most maxPlots
+// cell keeps up to maxOutputBytes across its earliest and latest output, or
+// maxSavedOutputBytes on explicit request if the project can reserve it.
+// More than maxOutputSegments interleaved streams also trigger a marked gap.
+// Each cell has at most maxPlots
 // plots of at most maxPlotBytes each, each with a figure record of at most maxFigureBytes; at
 // most maxCells cells are kept, the oldest going first with their plots. The session lists at
 // most maxVariables variables. A run waits at most maxWaitMs for its cell. What a session's own
@@ -49,7 +52,7 @@ function parseIdleDetachMs(): number {
   return Math.max(5000, Math.min(7 * 24 * 3600 * 1000, Math.trunc(parsed)));
 }
 const defaultIdleDetachMs: number = parseIdleDetachMs();
-export const kernelLimits = { outputBatchCells, maxHistoryEvents: 16, maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxCheckpointRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
+export const kernelLimits = { outputBatchCells, maxHistoryEvents: 16, maxCells: 500, maxReceipts: 4096, maxRetiredRequests: 65536, maxCheckpointRequests: 65536, maxSessions: 8, maxQueued: 16, maxCodeBytes: 65536, maxOutputBytes: 256 * 1024, maxSavedOutputBytes: 1024 * 1024, maxProjectSavedOutputBytes: 8 * 1024 * 1024, maxOutputSegments: 2048, maxPlots: 8, maxPlotBytes: 4 * 1024 * 1024, maxFigureBytes: 16 * 1024 * 1024, maxVariables: 200, maxWaitMs: 600000, startTimeoutMs: 30000, stopGraceMs: 3000, maxEndedSessions: 20,
   // Completing a line: a line of at most completeLineChars is asked of the session, which gives
   // at most completeItems names and counts the rest; one that has not answered within
   // completeTimeoutMs is interrupted and the answer is timeout.

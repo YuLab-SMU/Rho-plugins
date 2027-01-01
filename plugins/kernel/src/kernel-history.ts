@@ -16,7 +16,9 @@ export const runRequestDigest = (input: {
   expectedPlaceAt?: string;
   interpreter?: string;
   restore?: boolean;
+  keepOutput?: boolean;
 }) => digest(canonical({
+  ...(input.keepOutput ? { keepOutput: true } : {}),
   ...(input.restore !== undefined ? { restore: input.restore } : {}),
   language: input.language,
   code: input.code,

@@ -23,26 +23,34 @@ function outputRetention(cell: any, previewCut: boolean, referenceState: string)
     source: cell.cut === true ? 'partial' : cell.cut === false ? 'complete' : 'unknown',
     ...(Number.isSafeInteger(cell.bytes) ? { receivedBytes: cell.bytes } : {}),
     ...(Number.isSafeInteger(cell.kept) ? { keptBytes: cell.kept } : {}),
+    ...(cell.outputRange ? { ...cell.outputRange, unit: 'utf8-bytes' } : {}),
+    ...(cell.outputRetention ? { retention: cell.outputRetention } : {}),
     ...(cell.cut ? { note: 'Only the retained part of the cell output is available.' } : {}),
     previewCut, referenceState,
   };
 }
 
-function summarizeCell(cell: any, maxTextChars: number): Record<string, unknown> {
-  const outputs: any[] = Array.isArray(cell.outputs) ? cell.outputs : [];
-  const textParts: string[] = [];
-  let plotCount = 0;
+function retainedText(outputs: any[], cell: any) {
+  const parts: string[] = [];
+  let plots = 0;
   for (const out of outputs) {
-    if (!out || typeof out !== 'object') continue;
-    if (out.kind === 'plot') { plotCount++; continue; }
-    if (typeof out.text === 'string' && out.text) textParts.push(out.text);
+    if (out?.kind === 'plot') { plots++; continue; }
+    if (typeof out?.text !== 'string' || !out.text) continue;
+    if (out.offset !== undefined && out.offset === cell.outputRange?.tailStart)
+      parts.push('\n… [Middle of cell output omitted] …\n');
+    parts.push(out.text);
   }
-  const combined = textParts.join('');
+  return { combined: parts.join(''), plotCount: plots };
+}
+
+function summarizeCell(cell: any, maxTextChars: number, referenceState: string): Record<string, unknown> {
+  const outputs: any[] = Array.isArray(cell.outputs) ? cell.outputs : [];
+  const { combined, plotCount } = retainedText(outputs, cell);
   const textTail = clipTail(combined, maxTextChars);
   const defined = Array.isArray(cell.defined) ? cell.defined.slice(0, 16) : [];
   const files = Array.isArray(cell.files) ? cell.files.slice(0, 12).map((f: any) => ({ path: f.path, how: f.how })) : [];
   return {
-    outputRetention: outputRetention(cell, combined.length > maxTextChars, 'available'),
+    outputRetention: outputRetention(cell, combined.length > maxTextChars, referenceState),
     ...(typeof cell.cellId === 'string' ? { cellId: cell.cellId } : {}),
     ...(typeof cell.state === 'string' ? { state: cell.state } : {}),
     ...(typeof cell.language === 'string' ? { language: cell.language } : {}),
@@ -54,14 +62,14 @@ function summarizeCell(cell: any, maxTextChars: number): Record<string, unknown>
   };
 }
 
-function buildResultPreview(result: any, budgetBytes: number): Record<string, unknown> | undefined {
+function buildResultPreview(result: any, budgetBytes: number, referenceState = 'available'): Record<string, unknown> | undefined {
   if (budgetBytes < 128 || !result || typeof result !== 'object' || !result.ok) return undefined;
   const val = result.value;
   if (!val || typeof val !== 'object' || Array.isArray(val)) return undefined;
   if (val.cell && typeof val.cell === 'object') {
     let maxText = Math.min(1200, Math.max(120, budgetBytes - 320));
     while (maxText >= 0) {
-      const preview = { kind: 'kernel-cell', ...summarizeCell(val.cell, maxText) };
+      const preview = { kind: 'kernel-cell', ...summarizeCell(val.cell, maxText, referenceState) };
       if (bytes(preview) <= budgetBytes) return preview;
       if (maxText === 0) break;
       maxText = Math.floor(maxText / 2);
@@ -76,7 +84,7 @@ function buildResultPreview(result: any, budgetBytes: number): Record<string, un
         kind: 'kernel-cells',
         cellCount: val.cells.length,
         ...(typeof val.omitted === 'number' ? { omitted: val.omitted } : {}),
-        lastCell: last && typeof last === 'object' ? summarizeCell(last, maxText) : null,
+        lastCell: last && typeof last === 'object' ? summarizeCell(last, maxText, referenceState) : null,
       };
       if (bytes(preview) <= budgetBytes) return preview;
       if (maxText === 0) break;
@@ -107,17 +115,48 @@ export class ResultPages {
   private serial<T>(run: () => Promise<T>) {
     const next = this.queue.then(run); this.queue = next.catch(() => undefined); return next;
   }
+  private async inventory() {
+    const directory = await this.directory();
+    const names = (await fs.readdir(directory)).filter(n => /^[a-f0-9]{64}\.json$/.test(n)).sort();
+    const references: { ref: string; bytes: number }[] = [];
+    let retained = 0;
+    for (const name of names) {
+      const stat = await fs.lstat(path.join(directory, name));
+      requireThat(stat.isFile(), 'condition', 'Result storage changed. No operation was sent.');
+      references.push({ ref: name.slice(0, -5), bytes: stat.size });
+      retained += stat.size;
+    }
+    return { directory, references, retained };
+  }
   deliver(operation: string, invoke: () => Promise<any>, maxBytes = 16384) {
     return this.serial(async () => {
-      const directory = await this.directory(), names = (await fs.readdir(directory)).filter(n => /^[a-f0-9]{64}\.json$/.test(n));
-      let retained = 0;
-      for (const name of names) retained += (await fs.stat(path.join(directory, name))).size;
-      requireThat(names.length < this.limits.maxResults && retained + this.limits.maxResultBytes <= this.limits.maxRetainedBytes, 'limit', 'Release retained result references before another call. No operation was sent.', { limit: 'agent.results', maximum: this.limits.maxRetainedBytes, retained });
+      const { directory, references, retained } = await this.inventory();
+      const { maxRetainedBytes, maxResults, maxResultBytes } = this.limits;
+      const count = references.length, remainingBytes = Math.max(0, maxRetainedBytes - retained);
+      if (count >= maxResults || remainingBytes < maxResultBytes) {
+        // Lexical order is stable across process restarts. Never expose another
+        // connection's results, paths, operation names or payloads here.
+        const visible = references.slice(0, Math.min(64, Math.max(1, Math.floor((maxBytes - 720) / 104))));
+        requireThat(false, 'limit', 'No operation was sent. Release unneeded result references before another call.', {
+          limit: 'agent.results', sent: false, reason: count >= maxResults ? 'count' : 'bytes',
+          maximum: maxRetainedBytes, retained, remainingBytes, maxResultBytes, maxResults,
+          references: visible, remainingCount: count - visible.length,
+          release: 'Call rho_read with the selected ref and release: true. Release only replies you no longer need.',
+        });
+      }
       const result = await invoke();
       if (bytes(result) <= maxBytes) return result;
       const record = { operation, result }, size = bytes(record) + 1, ref = digest(JSON.stringify(record));
-      requireThat(size <= this.limits.maxResultBytes, 'limit', 'The operation replied, but its result exceeds the retained-response budget. Observe the original request; do not execute a replacement.', { limit: 'maxResultBytes', maximum: this.limits.maxResultBytes, observedReply: true });
-      await atomicJson(path.join(directory, ref + '.json'), record);
+      const failed = (reason: 'capacity' | 'unavailable') => {
+        requireThat(false, reason === 'capacity' ? 'limit' : 'storage',
+          'The operation replied, but its large result was not saved. Check the original request. Do not run it again.', {
+            limit: 'maxResultBytes', maximum: maxResultBytes, bytes: size, observedReply: true, sent: true,
+            reason, preview: buildResultPreview(result, Math.min(1536, maxBytes - 512), reason),
+          });
+      };
+      if (size > maxResultBytes) failed('capacity');
+      try { await atomicJson(path.join(directory, ref + '.json'), record); }
+      catch { failed('unavailable'); }
       const envelope: any = {
         apiVersion: result.apiVersion ?? '2.0',
         ok: result.ok,
@@ -136,17 +175,18 @@ export class ResultPages {
   }
   retainResult(operation: string, result: any): Promise<{ ref: string; bytes: number } | null> {
     return this.serial(async () => {
-      const directory = await this.directory(), names = (await fs.readdir(directory)).filter(n => /^[a-f0-9]{64}\.json$/.test(n));
-      let retained = 0;
-      for (const name of names) retained += (await fs.stat(path.join(directory, name))).size;
+      const { directory, references, retained } = await this.inventory();
       const record = { operation, result }, size = bytes(record) + 1;
-      if (names.length >= this.limits.maxResults || retained + size > this.limits.maxRetainedBytes || size > this.limits.maxResultBytes) return null;
+      if (references.length >= this.limits.maxResults || retained + size > this.limits.maxRetainedBytes || size > this.limits.maxResultBytes) return null;
       const ref = digest(JSON.stringify(record));
       await atomicJson(path.join(directory, ref + '.json'), record);
       return { ref, bytes: size };
     });
   }
-  async read(input: { ref: string; path?: string; offset?: number; limit?: number; maxBytes?: number; release?: boolean }) {
+  read(input: { ref: string; path?: string; offset?: number; limit?: number; maxBytes?: number; release?: boolean }) {
+    return this.serial(() => this.readRetained(input));
+  }
+  private async readRetained(input: Parameters<ResultPages['read']>[0]) {
     requireThat(/^[a-f0-9]{64}$/.test(input.ref), 'invalid', 'Invalid result reference.');
     const file = path.join(await this.directory(), input.ref + '.json');
     let record: { operation: string; result: any };
@@ -227,14 +267,7 @@ export async function formatKernelRunReply(result: any, results: Pick<ResultPage
   const cell = result.value.cell as Record<string, any>;
   const session = result.value.session as Record<string, any> | undefined;
   const outputs: any[] = Array.isArray(cell.outputs) ? cell.outputs : [];
-  const textParts: string[] = [];
-  let plotCount = 0;
-  for (const out of outputs) {
-    if (!out || typeof out !== 'object') continue;
-    if (out.kind === 'plot') { plotCount++; continue; }
-    if (typeof out.text === 'string' && out.text) textParts.push(out.text);
-  }
-  const combined = textParts.join('');
+  const { combined, plotCount } = retainedText(outputs, cell);
   let outputText = combined;
   let textTruncated = false;
   let retained: { ref: string; bytes: number } | null = null;

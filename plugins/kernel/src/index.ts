@@ -189,6 +189,8 @@ export class KernelHost {
   constructor(private root: string, private options: { metadata?: typeof fileMetadata; records?: ProjectRecords; limits?: Partial<KernelLimits>; rscript?: string; python?: string; ssh?: string; hoploom?: string; serverctl?: string; keepSessions?: boolean; ownerStateDir?: string; ephemeralOwnerState?: boolean; onProcessChange?: (event: KernelProcessEvent) => void | Promise<void>; onFigureOutput?: (offer: KernelFigureOffer) => Promise<unknown>; onChange?: () => void; extensions?: { r?: string[]; python?: string[] }; remoteExtensions?: { r?: string[]; python?: string[] } } = {}) {
     this.ssh = new Ssh(options.ssh ?? 'ssh');
     const limits = this.limits;
+    for (const key of ['maxOutputSegments', 'maxSavedOutputBytes', 'maxProjectSavedOutputBytes'] as const)
+      requireThat(Number.isSafeInteger(limits[key]) && limits[key] > 0, 'invalid', 'Expected a positive integer for ' + key + '.', { limit: key });
     this.hoploom = new Hoploom(options.hoploom ?? options.serverctl, { reuseS: 60, sessionS: limits.serverctlSessionS, readMs: limits.serverctlReadMs, skillBytes: limits.serverSkillBytes });
   }
   private notifyProcess(event: KernelProcessEvent) {

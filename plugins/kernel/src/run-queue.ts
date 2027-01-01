@@ -17,7 +17,7 @@ type QueuePorts = Pick<KernelHostPorts,
   | 'pump' | 'receipts' | 'retiredRuns' | 'save' | 'upsertReceipt'
 >;
 
-export async function run(this: RunPorts, input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; waitMs?: number; place?: string; expectedPlaceAt?: string; interpreter?: string; restore?: boolean }) {
+export async function run(this: RunPorts, input: { keepOutput?: boolean; language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; waitMs?: number; place?: string; expectedPlaceAt?: string; interpreter?: string; restore?: boolean }) {
   await this.load();
   const queued = await this.exclusive(() => this.queue(input));
   // Waiting for the cell holds nothing: other requests, an interrupt among them, go on.
@@ -34,7 +34,7 @@ export async function run(this: RunPorts, input: { language: Language; code: str
   return result;
 }
 
-export async function queue(this: QueuePorts, input: { language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; place?: string; expectedPlaceAt?: string; interpreter?: string; restore?: boolean }): Promise<{ cell: CellRecord; evicted?: boolean }> {
+export async function queue(this: QueuePorts, input: { keepOutput?: boolean; language: Language; code: string; purpose?: string; notebook?: string; replaces?: string; changeId: string; by: string; place?: string; expectedPlaceAt?: string; interpreter?: string; restore?: boolean }): Promise<{ cell: CellRecord; evicted?: boolean }> {
   const reqDigest = runRequestDigest(input);
   const known = this.cells.find(c => c.changeId === input.changeId && c.by === input.by);
   const knownReceipt = this.receipts.find(r => r.changeId === input.changeId && r.by === input.by);
@@ -43,7 +43,7 @@ export async function queue(this: QueuePorts, input: { language: Language; code:
       requireThat(knownReceipt.requestDigest === reqDigest, 'conflict', 'This change identity already names a different cell.');
     } else {
       requireThat(
-        input.expectedPlaceAt === undefined
+        !input.keepOutput && input.expectedPlaceAt === undefined
         && known.code === input.code
         && known.language === input.language
         && (known.notebook ?? null) === (input.notebook ?? null)
@@ -118,8 +118,19 @@ export async function queue(this: QueuePorts, input: { language: Language; code:
     for (const output of old!.outputs) if (output.kind === 'plot') for (const end of ['.png', '.figure.json']) await fs.rm(path.join(await this.plots(), `${old!.cellId}-${output.plot}${end}`), { force: true });
     for (const saved of old!.saved ?? []) await fs.rm(path.join(await this.plots(), `${old!.cellId}-s${saved.number}.figure.json`), { force: true });
   }
+  // Reserve at queue time, before the first output arrives. The existing
+  // project cell store owns these bytes and releases them with the cell.
+  let outputRetention: CellRecord['outputRetention'];
+  if (input.keepOutput) {
+    const { maxOutputBytes, maxSavedOutputBytes, maxProjectSavedOutputBytes } = this.limits;
+    const reserved = this.cells.reduce((n, c) => n + (c.outputRetention === 'extended'
+      ? ended(c.state) ? c.kept : maxSavedOutputBytes : 0), 0);
+    outputRetention = maxSavedOutputBytes >= maxOutputBytes && reserved + maxSavedOutputBytes <= maxProjectSavedOutputBytes
+      ? 'extended' : 'capacity';
+  }
   live.record.cells++;
   const cell: CellRecord = { cellId: id('k-'), changeId: input.changeId, by: input.by, sessionId: live.record.sessionId, language: input.language, code: input.code, purpose: input.purpose?.trim().slice(0, 200) || null,
+    ...(outputRetention ? { outputRetention } : {}),
     ...(live.place ? { placeId: live.place.placeId } : {}),
     ...(input.notebook ? { notebook: input.notebook } : {}), ...(replaced ? { replaces: replaced.cellId } : {}),
     queuedAt: now(), startedAt: null, endedAt: null, state: 'queued', number: live.record.cells, outputs: [], bytes: 0, kept: 0, cut: false, interrupt: null, problem: null, defined: [], removed: [], used: [], files: [] };

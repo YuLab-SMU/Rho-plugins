@@ -513,9 +513,21 @@ older requests. A retry returns the original cell identity with unavailable outp
 marked cut. A changed request conflicts. When the identity budget is full, new
 runs fail with `limit` until the configured budget is raised.
 
-Limits (`kernelLimits`, each configurable): one session per language, at most 16
-cells waiting in each, cells of at most 64 KiB of code, the first 256 KiB of each
-cell's output (the rest is counted and the cell marked cut), at most 8 plots of at
+`kernel.run` normally keeps 256 KiB per cell (`maxOutputBytes`). When output
+exceeds the byte budget or `maxOutputSegments` (2,048), the cell keeps both
+ends in stream order. `outputRange` gives the UTF-8 byte lengths and the
+absolute start of the tail. Each tail segment has an `offset`. The gap is
+irrecoverable. Old cut cells may contain just a prefix.
+
+To retain more, set `keepOutput: true` on the original run. The cell store
+reserves up to `maxSavedOutputBytes` (1 MiB) within the project's
+`maxProjectSavedOutputBytes` (8 MiB). Insufficient room sets `outputRetention`
+to `capacity` and uses the ordinary window. Check `cut` even with an extended
+reservation. Read the original cell with `kernel.read`. The reservation is
+released with the cell. Repeating an identity cannot add a reservation.
+
+Other configurable limits include one session per language, at most 16
+cells waiting in each, cells of at most 64 KiB of code, at most 8 plots of at
 most 4 MiB per cell, 500 kept cells (the oldest finished ones go first, with their
 plots), 200 listed variables, 32 strings looked at as paths per cell (those that look like a
 file's path first, so a script's labels do not crowd out the file it writes last), 24 files

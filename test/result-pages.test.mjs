@@ -106,3 +106,72 @@ test('a kernel preview only offers a real reference and reports source loss inde
     assert.ok(value.output.length<=6144 && value.output.isWellFormed());
   }
 });
+
+test('all 64 private refs remain releasable after restart and a refused call sends nothing', async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'full-refs-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const open=scope=>new ResultPages(root,scope,async()=>{});
+  const owner=open('owner'), other=open('other');
+  const foreign=await other.retainResult('test',{secret:'other connection'});
+  const refs=[];
+  for(let i=0;i<64;i++)refs.push((await owner.retainResult('one',{ok:true,value:'mine'+i})).ref);
+  const again=open('owner');
+  let sends=0;
+  const send=()=>again.deliver('write',async()=>{sends++;return {ok:true};});
+  await assert.rejects(send(),e=>{
+    assert.equal(e.details.reason,'count');
+    assert.equal(e.details.sent,false);
+    assert.equal(e.details.limit,'agent.results');
+    assert.equal(e.details.remainingCount,0);
+    assert.deepEqual(e.details.references.map(v=>v.ref),refs.sort());
+    assert.equal(e.details.references.reduce((a,v)=>a+v.bytes,0),e.details.retained);
+    assert.ok(!JSON.stringify(e.details).includes(foreign.ref));
+    assert.match(e.details.release,/rho_read/);
+    return true;
+  });
+  assert.equal(sends,0);
+  await assert.rejects(other.read({ref:refs[0],release:true}),{kind:'not_found'});
+  assert.equal((await again.read({ref:refs[0],path:'/ok'})).value,true);
+  await again.read({ref:refs[0],release:true}); await send(); assert.equal(sends,1);
+});
+
+test('insufficient reserved space differs from an oversized reply after execution',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'full-byte-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const p=new ResultPages(root,'user',async()=>{},{maxResults:64,maxResultBytes:3000,maxRetainedBytes:4100});
+  let sends=0;
+  const big=async()=>{sends++;return {ok:true,value:{cell:{cellId:'k-original',state:'done',cut:false,outputs:[{kind:'stdout',text:'z'.repeat(4096)}]}}};};
+  const r=await p.retainResult('run',{ok:true,value:'x'.repeat(1200)});
+  await assert.rejects(p.deliver('run',big),e=>e.details.reason==='bytes' && e.details.remainingBytes===4100-r.bytes && e.details.references.length===1);
+  assert.equal(sends,0);
+  await p.read({ref:r.ref,release:true});
+  await assert.rejects(p.deliver('run',big,1024),e=>{
+    assert.equal(e.details.observedReply,true);
+    assert.equal(e.details.preview.cellId,'k-original');
+    assert.equal(e.details.preview.outputRetention.referenceState,'capacity');
+    assert.ok(!e.details.ref);return true;
+  });
+  assert.equal(sends,1);
+});
+
+test('a failed atomic result write retains the original observed reply and gives no read hint',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'result-save-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const p=new ResultPages(root,'mine',async()=>{});
+  let sent=0;
+  const invoke=async()=>{
+    sent++;
+    const dir=await p.directory();
+    await fs.rename(dir,dir+'-old');
+    await fs.writeFile(dir,'injected failure');
+    return {ok:true,value:{cell:{cellId:'k-saved',state:'done',bytes:5000,kept:5000,cut:false,outputs:[{kind:'stdout',text:'a'.repeat(5000)}]}}};
+  };
+  await assert.rejects(p.deliver('kernel.run',invoke,2048),e=>{
+    assert.equal(e.kind,'storage');assert.equal(e.details.observedReply,true);
+    assert.equal(e.details.preview.outputRetention.referenceState,'unavailable');
+    assert.equal(e.details.preview.cellId,'k-saved');
+    assert.ok(!JSON.stringify(e.details).includes(root));
+    return true;
+  });
+  assert.equal(sent,1);
+});

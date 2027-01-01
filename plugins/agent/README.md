@@ -138,16 +138,19 @@ opens a new session only to read its settings, deletes it when the Agent support
 `session/delete`, and ends the process; it sends no prompt and is an explicit action,
 never a read.
 
-Required process limits protect stdout/stderr bytes per prompt (`maxOutputBytes`),
-one NDJSON line before decoding (`maxLineBytes`), session setup time
-(`connectTimeoutMs`) and cancellation wait (`stopGraceMs`). An optional native step
-count (`maxAgentTurns`, Claude only) is passed to Claude Code; without it Claude Code
-applies no step cap of its own. Codex uses the embedding application's wall/output
-limits, without a fabricated native step cap. Exceeding output/line/setup limits closes the connection and keeps
-received output; a dispatched prompt without a result stays unknown. The embedding
-application also bounds retained content and connections. Stderr is drained but not
-retained. `ClaudeCliConversation` keeps the earlier one-process-per-message behavior
-for existing CLI sessions; it does not translate their IDs into ACP sessions.
+The optional `maxOutputBytes` protects one prompt's stdout. An omitted or
+null value leaves the total unbounded. Replay and setup have separate counters.
+Stderr retains a diagnostic tail of up to `maxStderrBytes`. `maxLineBytes`
+bounds ordinary JSON decoding. Larger lines can supply selected fields through
+`maxProjectionLineBytes` and a verified envelope through `maxDrainBytes`.
+A missing prompt response leaves the delivery outcome unknown. The reader
+closes on an ambiguous identity, a stalled partial record or the drain limit.
+A quiet prompt without a partial record can continue.
+
+`maxTransportBytes`, the pending request and write limits protect queued data.
+`connectTimeoutMs` bounds setup and `stopGraceMs` bounds cancellation.
+Claude receives a step limit only when `maxAgentTurns` is set. The CLI driver
+retains its own per-message process and original session identity.
 
 The connection's optional `observe(SessionObservation)` callback receives a bounded
 projection after durable identity acceptance, including between prompts. `observation`
@@ -349,8 +352,11 @@ releases a result. It cannot execute the source operation. Reads recheck current
 authorization; explicit release remains possible after an operation is disabled.
 Defaults: 16 KiB reply/page (64 KiB maximum); `RHO_MAX_RESULT_BYTES` 16 MiB,
 `RHO_MAX_RETAINED_RESULT_BYTES` 64 MiB, `RHO_MAX_RESULTS` 64. Capacity is reserved
-before invoking an operation; exhaustion refuses dispatch and preserves existing
-results. Results survive MCP restart. One call to the service may take
+before invoking an operation. On refusal, `agent.results` lists this connection's
+references, sizes and remaining capacity. An explicit `rho_read` with the
+selected `ref` and `release: true` frees space. A large reply that could not be
+saved after execution carries `observedReply`. Keep the original request
+identity. Results survive MCP restart with the same private scope. One call to the service may take
 `RHO_TRANSPORT_MS` (30 s), plus the `waitMs` it asks the service to wait (at most ten
 minutes, as for a Notebook cell); the call uses `node:http`, whose wait for a reply has
 no limit of its own. A transport overrun keeps the outcome uncertain and directs
