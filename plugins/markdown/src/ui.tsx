@@ -74,9 +74,9 @@ const styles = `
 .rho-md-page a{color:var(--color-accent-strong,#164e3c);text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px;overflow-wrap:anywhere}
 .rho-md-page a[data-rho-outside]{color:inherit;text-decoration:none;cursor:default}
 .rho-md-page blockquote{padding:.15em 1em;border-left:3px solid var(--color-hairline-strong,#bcc8c1);color:var(--color-muted,#596560)}
-.rho-md-page code{font:.87em/1.5 var(--font-mono,ui-monospace,Menlo,Consolas,monospace);background:var(--color-well,#f3f5f5);padding:.1em .35em;border-radius:4px;overflow-wrap:anywhere}
+.rho-md-page code{font:.86em/1.45 var(--font-mono,ui-monospace,Menlo,Consolas,monospace);background:var(--color-well,#f3f5f5);border:1px solid color-mix(in srgb,var(--color-hairline,#e1e6e3) 68%,transparent);padding:.06em .28em;border-radius:4px;overflow-wrap:anywhere}
 .rho-md-page pre.rho-md-code{background:var(--color-well,#f3f5f5);border:1px solid var(--color-divider,#edf0ee);border-radius:8px;padding:12px 14px;overflow-x:auto;scrollbar-width:thin}
-.rho-md-page pre.rho-md-code code{background:none;padding:0;font-size:12.5px;white-space:pre;overflow-wrap:normal}
+.rho-md-page pre.rho-md-code code{background:none;border:0;padding:0;font-size:12.5px;white-space:pre;overflow-wrap:normal}
 .rho-md-page table{border-collapse:collapse;display:block;overflow-x:auto;max-width:100%;font-size:13px;font-variant-numeric:tabular-nums;scrollbar-width:thin}
 .rho-md-page th,.rho-md-page td{border:1px solid var(--color-hairline,#e1e6e3);padding:5px 11px}
 .rho-md-page th{background:var(--color-well,#f3f5f5);font-weight:600;color:var(--color-muted,#596560)}

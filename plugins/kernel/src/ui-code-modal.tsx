@@ -92,14 +92,15 @@ export function CodeWorkbenchModal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !editable) {
-        e.preventDefault();
-        closeModal();
-      }
+      if (e.key !== 'Escape') return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || aiComposing.current) return;
+      if (aiOpen && aiInputRef.current && e.target === aiInputRef.current) return;
+      e.preventDefault();
+      closeModal();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [editable, sending, draft]);
+  }, [aiOpen, sending, draft]);
 
   const handleCopy = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {

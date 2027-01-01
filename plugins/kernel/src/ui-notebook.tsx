@@ -958,12 +958,13 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
   const existing = elsewhereOnSlurm[0];
   const failedStart = currentSession?.ending === 'not-started' && currentSession.problem;
   const activeTargetId = places?.use[shownLanguage] ?? 'local';
+  const isConfigCondition = (msg: string) => /slurm detected|compute partition/i.test(msg);
   const remoteFailure = !scope && places && (!currentSession || currentSession.state === 'ended')
     ? (currentSession?.ending === 'not-started' && currentSession.place
       ? { placeId: currentSession.place.placeId, label: currentSession.place.label, message: currentSession.problem || uiText("Could not start session on {0}.", currentSession.place.label) }
       : currentSession?.ending === 'disconnected' && currentSession.place
         ? { placeId: currentSession.place.placeId, label: currentSession.place.label, message: uiText("The connection to {0} was lost.", currentSession.place.label) }
-        : runProblem && activeTargetId !== 'local'
+        : runProblem && activeTargetId !== 'local' && !isConfigCondition(runProblem)
           ? { placeId: activeTargetId, label: places.places.find(p => p.placeId === activeTargetId)?.label ?? activeTargetId, message: runProblem }
           : null)
     : null;
@@ -1026,7 +1027,7 @@ function NotebookBody({ client, snapshot, onConversation, onObject, sessionLinks
     () => buildQuickIntentChips(shownLanguage, latest[shownLanguage], checkpoints[shownLanguage], cells.at(-1)),
     [shownLanguage, latest, checkpoints, cells],
   );
-  const composer = (small: boolean) => composing && <Composer projectId={projectId} notebook={notebook} own={!!notebook} small={small} tight={tight} showLanguage={!toolbar} jobNotice={jobNotice} language={shownLanguage} setLanguage={chooseLanguage} draft={draft} setDraft={updateDraft} busy={busy} problem={runProblem} note={note} onRun={() => void run(draft, shownLanguage)}
+  const composer = (small: boolean) => composing && <Composer projectId={projectId} notebook={notebook} own={!!notebook} small={small} tight={tight} showLanguage={!toolbar} jobNotice={jobNotice} language={shownLanguage} setLanguage={chooseLanguage} draft={draft} setDraft={updateDraft} busy={busy} problem={remoteFailure ? '' : runProblem} note={note} onRun={() => void run(draft, shownLanguage)}
     running={latest[shownLanguage]?.state === 'busy'} onInterrupt={() => void interrupt(shownLanguage)} input={newCell} placeholder={composerPlaceholder(shownLanguage, !!shell.codeAssist, tight)} kernel={kernel} complete={completeIn(shownLanguage, notebook ?? undefined)} onExpand={openComposerModal} quickChips={quickChips} />;
   const codeModal = modal && (
     <CodeWorkbenchModal

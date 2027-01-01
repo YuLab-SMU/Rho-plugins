@@ -3,7 +3,7 @@
 const styles = `/* The Notebook: cells in the order they ran beside the live sessions, their variables and plots. */
 .nb-page { display: grid; grid-template-columns: minmax(0, 1fr) 17.5rem; gap: 28px; align-items: start; }
 .nb-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.nb-cells { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.nb-cells { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 
 /* One cell: its count in the gutter beside its code; above the code, who ran it and why where that
    is to be said; under it how it ended, then what it printed. Nothing is said twice: the language
@@ -63,7 +63,8 @@ const styles = `/* The Notebook: cells in the order they ran beside the live ses
 .nb-code-num { display: none; font: 600 11px/1 var(--font-mono); color: var(--color-meta); font-variant-numeric: tabular-nums; flex: none; }
 .nb-code-lang { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--color-accent) 11%, transparent); color: var(--color-accent-strong); font: 650 10.5px/1.4 var(--font-ui); letter-spacing: .01em; flex: none; }
 .nb-code-lang.python { background: color-mix(in srgb, var(--color-hue-sky-ink, #2563eb) 12%, transparent); color: var(--color-hue-sky-ink, #1d4ed8); }
-.nb-code-lines { color: var(--color-meta); font: 500 11px/1.2 var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nb-code-lines { flex: none; color: var(--color-meta); font: 500 11px/1.2 var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@container (max-width: 440px) { .nb-code-lines { display: none; } }
 .nb-code-bar-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .nb-code-icon-btn { display: inline-grid; place-items: center; width: 24px; height: 22px; min-height: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; box-shadow: none; color: var(--color-meta); cursor: pointer; transition: background-color .12s ease, color .12s ease; }
 .nb-code-icon-btn:hover:not(:disabled) { background: var(--color-hover); color: var(--color-ink); }
@@ -83,10 +84,10 @@ const styles = `/* The Notebook: cells in the order they ran beside the live ses
 .nb-code-card.tight .nb-code-body.faded pre { overflow-x: hidden; }
 .nb-code-card.tight .nb-code-body.faded::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 28px; background: linear-gradient(to right, transparent, var(--color-surface-subtle, var(--color-well)) 88%); pointer-events: none; }
 .nb-code-card.tight:hover .nb-code-body.interactive { background: color-mix(in srgb, var(--color-accent) 3.5%, transparent); }
-.nb-code-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px 5px 10px; border-top: 1px solid var(--color-divider); background: color-mix(in srgb, var(--color-well) 45%, var(--color-surface)); }
+.nb-code-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 8px 3px 10px; border-top: 1px solid var(--color-divider); background: color-mix(in srgb, var(--color-well) 36%, var(--color-surface)); }
 .nb-code-foot-spacer { flex: 1; }
-.nb-code-expand-pill { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 1px 8px; border: 1px solid var(--color-accent-line, var(--color-hairline-strong)); border-radius: 999px; background: var(--color-accent-soft); color: var(--color-accent-strong); font: 600 11px/1.3 var(--font-ui); cursor: pointer; white-space: nowrap; transition: background-color .12s ease, border-color .12s ease; }
-.nb-code-expand-pill:hover { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 16%, var(--color-surface)); }
+.nb-code-expand-pill { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 1px 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--color-accent-strong); font: 560 11px/1.3 var(--font-ui); cursor: pointer; white-space: nowrap; transition: background-color .14s ease, border-color .14s ease, color .14s ease; }
+.nb-code-expand-pill:hover { border-color: var(--color-accent-line, var(--color-hairline-strong)); background: var(--color-accent-soft); }
 .nb-more { min-height: 0; padding: 2px 0; color: var(--color-accent-strong); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .nb-out-more { align-self: flex-start; margin-left: 12px; }
 /* Narrow-pane guidance banner + restore button */
@@ -263,6 +264,7 @@ button.nb-help:hover { box-shadow: inset 0 0 0 1px var(--color-accent); }
 .nb-compose-foot { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 2px 5px 5px 5px; }
 .nb-compose-foot small { margin-left: auto; padding: 0 8px; overflow: hidden; color: var(--color-meta); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
 .nb-compose-foot > button { flex: none; min-height: 26px; padding: 2px 11px 2px 9px; gap: 5px; border-radius: 6px; font-size: 12.5px; font-weight: 600; }
+.nb-compose-foot > button.primary:disabled { opacity: 1; background: var(--color-well); border-color: var(--color-hairline); color: var(--color-meta); }
 .nb-tabs { display: inline-flex; flex: none; padding: 2px; border-radius: 7px; background: var(--color-well); }
 .nb-tabs button { min-height: 22px; padding: 1px 9px; border: 0; border-radius: 5px; background: none; color: var(--color-muted); font-size: 11.5px; font-weight: 500; box-shadow: none; }
 .nb-tabs button[aria-pressed="true"] { background: var(--color-surface); color: var(--color-ink); font-weight: 600; box-shadow: 0 1px 2px rgba(20, 30, 25, 0.1); }
@@ -359,6 +361,9 @@ button.nb-cell-link:hover { background: var(--color-hover); text-decoration: und
   .nb-gutter { display: none; }
   .nb-code-num { display: inline; }
   .nb-plot { margin-left: 0; }
+  .nb-new.clean .nb-editor { flex-basis: 100%; }
+  .nb-new.clean .nb-compose-foot { width: 100%; border-top: 1px solid var(--color-divider); padding: 4px 6px; }
+  .nb-new.clean .nb-compose-foot .nb-compose-modes { margin-right: auto; }
 }
 @container (max-width: 400px) {
   .nb-page.compact { padding: 8px 10px 0; }

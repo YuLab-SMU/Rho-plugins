@@ -263,7 +263,7 @@ const styles = `/* Rho table view: crisp data density, aligned toolbar controls,
   justify-content: center;
   gap: 4px;
   min-height: 26px;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border: 1px solid var(--color-control-border, #cbd3ce);
   border-radius: 6px;
   background: var(--color-surface, #ffffff);
@@ -274,6 +274,7 @@ const styles = `/* Rho table view: crisp data density, aligned toolbar controls,
   line-height: 1.3;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .rho-table-btn:hover:not(:disabled) {
@@ -667,6 +668,7 @@ const styles = `/* Rho table view: crisp data density, aligned toolbar controls,
   flex: 1;
   min-height: 0;
   min-width: 0;
+  overflow: hidden;
 }
 
 .rho-table-stage.has-more::after {
