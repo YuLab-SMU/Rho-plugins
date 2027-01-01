@@ -177,41 +177,42 @@ export async function readNativeSessionIncremental(input: IncrementalNativeReadI
     const runPass = async (startOffset: number, reset: boolean) => {
       const now = Date.now();
       const reader = readerFor(input.producer, stat.mtimeMs, now, input.scope.root, input.file);
-      const stream = fs.createReadStream('', { fd, start: startOffset, autoClose: false });
-
       let cursor = startOffset;
+      let chunkOffset = startOffset;
       let partialSkip = reset && startOffset > 0;
       let lastTurnBoundaryOffset = startOffset;
       let sawPrompt = false;
       let orphanActivity = false;
-      let leftover: Buffer = Buffer.alloc(0);
-
+      // Scan only new bytes. A single image record can span hundreds of chunks.
+      // Join it once at LF so split UTF-8 sequences and byte offsets stay intact.
+      const fragments: Buffer[] = [];
+      if (startOffset >= size) return { reader, cursor, lastTurnBoundaryOffset, orphanActivity };
+      const stream = fs.createReadStream('', { fd, start: startOffset, end: size - 1, autoClose: false });
       for await (const chunk of stream as AsyncIterable<Buffer>) {
-        const buf = leftover.length ? Buffer.concat([leftover, chunk]) : chunk;
-        let lineStart = 0;
-        for (let i = 0; i < buf.length; i++) {
-          if (buf[i] === 0x0a) {
-            const lineBytes = buf.subarray(lineStart, i);
-            const lineOffset = cursor;
-            cursor += (i - lineStart) + 1;
-            lineStart = i + 1;
-            if (partialSkip) { partialSkip = false; lastTurnBoundaryOffset = cursor; continue; }
-            const text = (lineBytes.length && lineBytes[lineBytes.length - 1] === 0x0d ? lineBytes.subarray(0, lineBytes.length - 1) : lineBytes).toString('utf8');
-            const record = parse(text);
-            if (!record) continue;
-            const boundary = reader.boundary(record);
-            if (boundary === 'prompt') {
-              sawPrompt = true;
-              lastTurnBoundaryOffset = lineOffset;
-            } else if (boundary === 'reset' || (!sawPrompt && boundary === 'activity')) {
-              orphanActivity = true;
-            }
-            reader.push(record);
+        let start = 0;
+        for (let lf = chunk.indexOf(10); lf !== -1; lf = chunk.indexOf(10, start)) {
+          const tail = chunk.subarray(start, lf);
+          const lineOffset = cursor;
+          cursor = chunkOffset + lf + 1;
+          start = lf + 1;
+          if (partialSkip) { partialSkip = false; lastTurnBoundaryOffset = cursor; continue; }
+          const line = fragments.length ? Buffer.concat([...fragments, tail]) : tail;
+          fragments.length = 0;
+          const record = parse(line.toString('utf8', 0, line.at(-1) === 13 ? line.length - 1 : line.length));
+          if (!record) continue;
+          const boundary = reader.boundary(record);
+          if (boundary === 'prompt') {
+            sawPrompt = true;
+            lastTurnBoundaryOffset = lineOffset;
+          } else if (boundary === 'reset' || (!sawPrompt && boundary === 'activity')) {
+            orphanActivity = true;
           }
+          reader.push(record);
         }
-        leftover = buf.subarray(lineStart);
+        if (!partialSkip && start < chunk.length) fragments.push(chunk.subarray(start));
+        chunkOffset += chunk.length;
       }
-      return { reader, cursor, lastTurnBoundaryOffset, leftover, orphanActivity };
+      return { reader, cursor, lastTurnBoundaryOffset, orphanActivity };
     };
 
     let startOffset = sameFile ? Math.max(floorOffset, input.byteOffset ?? 0) : floorOffset;
@@ -225,11 +226,11 @@ export async function readNativeSessionIncremental(input: IncrementalNativeReadI
       pass = await runPass(startOffset, true);
     }
     const truncated = (reset && floorOffset > 0) || pass.reader.truncated;
-    // Note: if leftover has an incomplete trailing line without '\n' (concurrent writer mid-flush),
-    // we deliberately leave `cursor` before `leftover` so the complete line is read on the next tick!
+    // cursor stops at the last LF. A partial next record must neither consume
+    // that record nor replay the preceding completed turn on the next read.
     const rawTurns = pass.reader.finish().map(t => sanitizeExternalTurn(t, input.scope));
     const lastTurn = rawTurns.at(-1);
-    const settled = !pass.leftover.length && (!lastTurn || lastTurn.state === 'completed' || lastTurn.state === 'stopped' || lastTurn.state === 'failed');
+    const settled = !lastTurn || lastTurn.state === 'completed' || lastTurn.state === 'stopped' || lastTurn.state === 'failed';
     const safeByteOffset = settled ? pass.cursor : pass.lastTurnBoundaryOffset;
     return { unchanged: false, reset, inode, safeByteOffset, eofByteOffset: pass.cursor, turns: rawTurns, truncated };
   } finally {

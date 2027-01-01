@@ -103,6 +103,46 @@ test('incremental byte-offset tail reading skips parsed prefixes, confines paths
   assert.equal(redactSecrets('postgres://admin:superSecretPass@localhost:5432/db'), 'postgres://admin:[REDACTED]@localhost:5432/db');
 });
 
+test('large JSONL records cross chunks once and resume at the unfinished prompt', async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rho-tails-')));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  const file = path.join(root, 'session.jsonl');
+  const read = prev => readNativeSessionIncremental({ file, producer: 'codex', scope: { root }, inode: prev?.inode, byteOffset: prev?.safeByteOffset });
+  const line = payload => JSON.stringify({ type: 'event_msg', timestamp: '2026-12-01T10:00:01Z', payload }) + '\r\n';
+  const prefix = line({ type: 'user_message', message: 'First' }) + line({ type: 'task_complete' });
+  const prompt = line({ type: 'user_message', message: '继续' });
+  const start = '{"padding":"';
+  const large = start + 'a'.repeat(2 ** 22 - Buffer.byteLength(prefix + prompt + start) - 1)
+    + '图","type":"event_msg","timestamp":"2026-12-01T10:00:02Z","payload":{"type":"agent_message","message":"已读取"}}\r\n';
+  const done = line({ type: 'task_complete' });
+  fs.writeFileSync(file, prefix + prompt + large + done.slice(0, -2));
+  let copied = 0;
+  const concat = Buffer.concat;
+  const counter = t.mock.method(Buffer, 'concat', (...args) => {
+    const result = concat(...args);
+    copied += result.length;
+    return result;
+  });
+  const first = await read();
+  counter.mock.restore();
+  assert.deepEqual(first.turns.map(t => t.prompt), ['First', '继续']);
+  assert.equal(first.turns.at(-1).reply, '已读取');
+  assert.equal(first.safeByteOffset, Buffer.byteLength(prefix));
+  fs.appendFileSync(file, '\r\n');
+  const second = await read(first);
+  assert.deepEqual(second.turns.map(t => t.prompt), ['继续']);
+  assert.equal(second.turns[0].state, 'completed');
+  assert.equal(second.safeByteOffset, fs.statSync(file).size);
+  assert.equal((await read(second)).unchanged, true);
+  assert.ok(copied <= first.eofByteOffset * 2, 'copied ' + copied + ' bytes for a ' + first.eofByteOffset + ' byte transcript');
+  const next = line({ type: 'user_message', message: 'Next' });
+  fs.appendFileSync(file, next.slice(0, -1));
+  const partial = await read();
+  assert.equal(partial.safeByteOffset, second.safeByteOffset, 'a partial prompt cannot rewind a completed turn');
+  fs.appendFileSync(file, '\n' + done);
+  assert.deepEqual((await read(partial)).turns.map(t => t.prompt), ['Next']);
+});
+
 test('Antigravity sessions are scoped by workspace_uris, skip subagents and archived chats, and preserve tool alignment', async t => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rho-agy-')));
   t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
