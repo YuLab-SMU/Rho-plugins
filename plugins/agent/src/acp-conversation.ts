@@ -1,5 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { Readable, Writable, Transform } from 'node:stream';
+import { acpStream, diagnosticTail, localResponseLoss, frameLimit } from './acp-stream.js';
+import { JsonLines, type JsonFrame } from './json-lines.js';
 import { randomUUID } from 'node:crypto';
 import * as acp from '@agentclientprotocol/sdk';
 import type { AgentConversation, AgentTurn, AgentCompletion, AgentProcessLimits, AgentMcpServer, AgentSessionIdentity, AgentToolKind } from './conversation.js';
@@ -9,14 +10,16 @@ import { stopAcpProcess } from './acp-process.js';
 import { missingClient, type AcpAgent } from './acp-command.js';
 import { ownGroup, spawnProgram } from './process-group.js';
 
+const bounded = (s: string, limit: number) => s.length <= limit ? s
+  : Buffer.from(s.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '')).toString() + '…';
 const toolKinds: AgentToolKind[] = ['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other'];
 // A step keeps the meaning of what the Agent is doing, not a transcript of it.
 // One bounded line is enough to identify a command, path, pattern or query.
 function stepText(value: unknown, max = 512) {
   if (typeof value !== 'string') return undefined;
-  const line = value.split(/\r?\n/).map(part => part.trim()).find(Boolean);
+  const line = value.trimStart().split(/\r?\n/, 1)[0]?.trimEnd();
   if (!line) return undefined;
-  return line.length > max ? line.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : line;
+  return bounded(line, max);
 }
 // A command is kept whole, up to this many characters, so a person can read and run exactly what
 // ran; a path, pattern or address keeps its first line.
@@ -25,7 +28,7 @@ function toolDetail(input: Record<string, unknown> | undefined) {
   const command = input?.command;
   if (typeof command === 'string' && command.trim()) {
     const whole = command.replace(/\r\n/g, '\n').trim();
-    return whole.length > commandDetailLimit ? whole.slice(0, commandDetailLimit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : whole;
+    return bounded(whole, commandDetailLimit);
   }
   for (const key of ['file_path', 'notebook_path', 'path', 'pattern', 'query', 'url', 'description']) {
     const value = stepText(input?.[key]);
@@ -88,13 +91,47 @@ export class AcpConversation implements AgentConversation {
   private phase: 'setup' | 'prompt' | 'idle' = 'idle';
   private fault: string | null = null;
   private outputBytes = 0;
+  private unavailable = false;
+  private async restore<T>(request: Promise<T>) {
+    try { return await request; }
+    catch (error) {
+      const e = error as { code?: number; message?: string; data?: { details?: string } };
+      const detail = [e.message, e.data?.details].filter(v => typeof v === 'string').join(' ');
+      this.unavailable = !localResponseLoss(error) && !this.fault && Number.isInteger(e.code) &&
+        /\b(?:resource not found|session (?:[\w-]+ )?(?:not found|does not exist)|no such session|unknown session|session cwd (?:does not match|mismatch)|working directory does not match)\b/i.test(detail);
+      throw error;
+    }
+  }
+  private cancel?: () => void;
+  private omitted({ outline, bytes, envelopeOnly }: JsonFrame, permission = false) {
+    const sid = outline.string('params.sessionId');
+    if (!sid || this.sessionId && sid !== this.sessionId) throw new Error('The Agent reported another session.');
+    const update = outline.string('params.update.sessionUpdate');
+    const tool = update === 'tool_call' || update === 'tool_call_update';
+    const id = outline.string(tool ? 'params.update.toolCallId' : 'params.update.messageId');
+    this.observer.missed(sid, this.observationOrigin);
+    if (!this.active || this.phase !== 'prompt') return;
+    const kind = permission ? 'permission' : tool ? 'tool' : update === 'agent_message_chunk' ? 'answer' : 'observation';
+    this.active.event({ type: 'omission', kind, id, bytes });
+    if (tool && id && !envelopeOnly) {
+      const status = outline.string('params.update.status');
+      const outcome = status === 'completed' ? 'returned' : status === 'failed' ? 'rejected'
+        : status === 'pending' || status === 'in_progress' ? 'requested' : 'unknown';
+      this.active.event({ type: 'step', step: { kind: 'tool', at: new Date().toISOString(), id, outcome } });
+    }
+  }
   private stopTimer: ReturnType<typeof setTimeout> | undefined;
   private closing: Promise<void> | null = null;
   private observer: SessionObserver;
   private observationOrigin: ObservationOrigin = 'initial';
   constructor(private options: AcpConversationOptions) {
+    new JsonLines(options.limits); // Reject invalid limits before spawning.
+    const { maxOutputBytes, maxStderrBytes, maxPendingBytes, maxPendingRequests, maxWriteBytes } = options.limits;
+    for (const n of [maxOutputBytes, maxStderrBytes, maxPendingBytes, maxPendingRequests, maxWriteBytes])
+      if (n != null && (!Number.isSafeInteger(n) || n < 1)) throw new RangeError('ACP budgets must be positive safe integers.');
     this.sessionId = options.sessionId;
-    this.observer = new SessionObserver(value => options.observe?.(value), options.observation, options.observationLimits);
+    this.observer = new SessionObserver(value => options.observe?.(value), options.observation, options.observationLimits,
+      options.limits.maxObservationBytes, () => { this.fault = 'The Agent observation could not be recorded.'; void this.close(); });
     if (this.sessionId) this.observer.identity(this.sessionId);
   }
   get connected() { return !!this.connection && !this.connection.signal.aborted && !!this.identity && !this.closing; }
@@ -117,9 +154,9 @@ export class AcpConversation implements AgentConversation {
       const input = u.rawInput as Record<string, unknown> | undefined;
       const name = ('name' in u && typeof u.name === 'string' ? u.name : undefined) ?? (typeof meta?.toolName === 'string' ? meta.toolName : undefined);
       const toolName = name ?? u.title;
-      if (toolName && this.toolTitles.size < 512) this.toolTitles.set(u.toolCallId,toolName.slice(0,1024));
+      if (toolName && this.toolTitles.size < 512) this.toolTitles.set(u.toolCallId,bounded(toolName, 1024));
       const operation = /^(mcp__rho__|mcp\.rho\.)rho_call$/.test(toolName ?? '') && typeof input?.operation === 'string'
-        ? input.operation
+        ? bounded(input.operation, 512)
         : /^(mcp__rho__|mcp\.rho\.)rho_kernel_run$/.test(toolName ?? '')
           ? 'kernel.run'
           : undefined;
@@ -131,7 +168,7 @@ export class AcpConversation implements AgentConversation {
       const printed = typeof terminal?.terminal_output?.data === 'string' ? commandOutput(terminal.terminal_output.data) : undefined;
       const exitCode = Number.isSafeInteger(terminal?.terminal_exit?.exit_code) ? terminal!.terminal_exit!.exit_code as number : undefined;
       this.active.event({ type: 'step', step: { kind: 'tool', at, id: u.toolCallId,
-        ...(name || u.title ? { tool: (name ?? u.title)!.slice(0, 512) } : {}), ...(operation ? { operation } : {}),
+        ...(name || u.title ? { tool: bounded((name ?? u.title)!, 512) } : {}), ...(operation ? { operation } : {}),
         ...(title ? { title } : {}), ...(toolKind ? { toolKind } : {}), ...(detail ? { detail } : {}), ...(purpose ? { purpose } : {}),
         ...(printed ? { output: printed } : {}), ...(exitCode !== undefined ? { exitCode } : {}),
         ...(u.status ? { outcome: u.status === 'completed' ? 'returned' : u.status === 'failed' ? 'rejected' : 'requested' } : {}) } });
@@ -152,26 +189,24 @@ export class AcpConversation implements AgentConversation {
     });
     child.stdin.on('error', () => {});
     turn.event({ type: 'started', pid: child.pid ?? null });
-    let lineBytes = 0;
-    const overflow = (reason: 'line-limit' | 'output-limit') => {
-      this.fault = `The Agent connection exceeded ${reason === 'line-limit' ? 'maxLineBytes' : 'maxOutputBytes'}; received output was kept.`;
-      this.active?.event({ type: 'limit', reason }); void this.close();
-    };
-    const bounded = new Transform({ transform: (chunk: Buffer, _encoding, callback) => {
-      this.outputBytes += chunk.length;
-      if (this.outputBytes > o.limits.maxOutputBytes) { overflow('output-limit'); callback(new Error('Agent output limit')); return; }
-      for (const byte of chunk) { lineBytes = byte === 10 ? 0 : lineBytes + 1; if (lineBytes > o.limits.maxLineBytes) { overflow('line-limit'); callback(new Error('Agent line limit')); return; } }
-      callback(null, chunk);
-    } });
-    bounded.on('error', () => {});
-    child.stdout.pipe(bounded);
-    // Drain diagnostics without storing credentials, URLs or native reasoning. Its last few
-    // kilobytes stay in memory only, to say why an Agent that exits before it answers did not
-    // start (an unknown argument, a missing sign-in); only its last line is shown, redacted.
-    let printed = '';
-    child.stderr.on('data', (chunk: Buffer) => {
-      this.outputBytes += chunk.length; if (this.outputBytes > o.limits.maxOutputBytes) overflow('output-limit');
-      printed = (printed + chunk.toString('utf8')).slice(-4096);
+    let printed: Buffer = Buffer.alloc(0);
+    child.stderr.on('data', (chunk: Buffer) => { printed = diagnosticTail(printed, chunk, o.limits.maxStderrBytes); });
+    const stream = acpStream(child.stdout, child.stdin, o.limits, {
+      count: n => {
+        if (this.phase !== 'prompt' || !this.active || o.limits.maxOutputBytes == null || this.outputBytes > o.limits.maxOutputBytes) return;
+        this.outputBytes += n;
+        if (this.outputBytes > o.limits.maxOutputBytes) {
+          this.fault = 'The prompt exceeded maxOutputBytes (' + o.limits.maxOutputBytes + ' bytes).';
+          this.active.event({ type: 'limit', reason: 'output-limit' });
+          this.cancel?.();
+        }
+      },
+      omitted: (frame, permission) => this.omitted(frame, permission),
+      failure: reason => {
+        this.fault ??= reason;
+        this.active?.event({ type: 'limit', reason: 'line-limit' });
+        void this.close();
+      }
     });
     this.connection = acp.client({ name: 'rho-agent' })
       .onNotification(acp.methods.client.session.update, ({ params }) => {
@@ -179,18 +214,24 @@ export class AcpConversation implements AgentConversation {
       })
       .onRequest(acp.methods.client.session.requestPermission, async ({ params, signal }) => {
         if (!this.active || this.phase !== 'prompt' || params.sessionId !== this.sessionId || this.active.signal.aborted || signal.aborted) return { outcome: { outcome: 'cancelled' as const } };
+        const ids = params.options.map(x => x.optionId);
+        if (!ids.length || ids.length > 8 || new Set(ids).size !== ids.length ||
+            ids.some(id => !id || id.length > 512 || [...id].length > 256) || Buffer.byteLength(params.toolCall.toolCallId) > 1024) {
+          this.active.event({ type: 'omission', kind: 'permission' });
+          return { outcome: { outcome: 'cancelled' as const } };
+        }
         const input = params.toolCall.rawInput as Record<string, unknown> | undefined;
         const details = [input?.command, input?.file_path, input?.path].find(x => typeof x === 'string') as string | undefined;
         const request = { id: randomUUID(), toolCallId: params.toolCall.toolCallId,
-          title: (params.toolCall.title ?? this.toolTitles.get(params.toolCall.toolCallId) ?? 'Agent tool').slice(0, 1024),
-          ...(details && details !== params.toolCall.title ? { details: details.slice(0, 2048) } : {}),
-          options: params.options.slice(0, 8).map(x => ({ id: x.optionId, name: x.name.slice(0, 160), kind: x.kind })) };
+          title: bounded(params.toolCall.title ?? this.toolTitles.get(params.toolCall.toolCallId) ?? 'Agent tool', 1024),
+          ...(details && details !== params.toolCall.title ? { details: bounded(details, 2048) } : {}),
+          options: params.options.map(x => ({ id: x.optionId, name: bounded(x.name, 160), kind: x.kind })) };
         try {
-          const option = await this.active.permission(request);
+          const option = await this.active.permission(request, signal);
           if (this.active?.signal.aborted || signal.aborted || !request.options.some(x => x.id === option)) return { outcome: { outcome: 'cancelled' as const } };
           return { outcome: { outcome: 'selected' as const, optionId: option! } };
-        } catch { return { outcome: { outcome: 'cancelled' as const } }; }
-      }).connect(acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(bounded) as unknown as Parameters<typeof acp.ndJsonStream>[1]));
+        } catch { this.active?.event({ type: 'omission', kind: 'permission' }); return { outcome: { outcome: 'cancelled' as const } }; }
+      }).connect(stream);
     const connection = this.connection;
     connection.signal.addEventListener('abort', () => this.observer.disconnected(), { once: true });
     const timer = setTimeout(() => { this.fault = 'The Agent did not establish a session within connectTimeoutMs.'; void this.close(); }, o.limits.connectTimeoutMs);
@@ -216,13 +257,13 @@ export class AcpConversation implements AgentConversation {
       this.observationOrigin = this.sessionId ? 'history' : 'initial';
       if (this.sessionId) {
         if (caps?.loadSession) {
-          const loaded = await connection.agent.request(acp.methods.agent.session.load, { ...params, sessionId: this.sessionId });
+          const loaded = await this.restore(connection.agent.request(acp.methods.agent.session.load, { ...params, sessionId: this.sessionId }));
           this.settings = (loaded as { configOptions?: acp.SessionConfigOption[] | null }).configOptions ?? [];
         } else if (caps?.sessionCapabilities?.resume) {
           // ACP session/resume (e.g. dsh): restore the persisted session on a fresh process. It composes
           // the request's MCP connections and validates only the workspace, so the non-standard
           // systemPrompt is omitted; history is restored from the Agent's own persistence, not replayed.
-          const resumed: any = await connection.agent.request(acp.methods.agent.session.resume, { cwd: o.cwd, mcpServers: o.mcpServers, sessionId: this.sessionId } as any);
+          const resumed: any = await this.restore(connection.agent.request(acp.methods.agent.session.resume, { cwd: o.cwd, mcpServers: o.mcpServers, sessionId: this.sessionId } as any));
           this.settings = resumed?.configOptions ?? [];
         } else {
           throw new Error('This Agent cannot load the original session. Nothing was resent.');
@@ -230,10 +271,11 @@ export class AcpConversation implements AgentConversation {
       } else if (o.forkFrom) {
         if (!caps?.sessionCapabilities?.fork) throw new Error('This Agent cannot continue a copy of a session. Nothing was sent.');
         const forked: any = await connection.agent.request('session/fork' as any, { ...params, sessionId: o.forkFrom } as any);
-        if (typeof forked?.sessionId !== 'string' || forked.sessionId === o.forkFrom) throw new Error('The Agent did not create a separate copy of the session. Nothing was sent.');
+        if (typeof forked?.sessionId !== 'string' || !forked.sessionId || Buffer.byteLength(forked.sessionId) > 1024 || forked.sessionId === o.forkFrom) throw new Error('The Agent did not create a separate copy of the session. Nothing was sent.');
         this.sessionId = forked.sessionId; this.settings = forked.configOptions ?? [];
       } else {
         const created = await connection.agent.request(acp.methods.agent.session.new, params);
+        if (!created.sessionId || Buffer.byteLength(created.sessionId) > 1024) throw new Error('Invalid ACP session identity. Nothing was sent.');
         this.sessionId = created.sessionId; this.settings = created.configOptions ?? [];
         for (const [id, preferred] of Object.entries(o.preferred ?? {})) {
           const option = this.settings.find(x => x.id === id);
@@ -256,11 +298,11 @@ export class AcpConversation implements AgentConversation {
       model = this.currentModel() ?? o.model;
       this.observer.configured(this.settings, this.observationOrigin === 'history' ? 'history' : 'initial');
       this.identity = { acpSessionId: this.sessionId, protocolVersion: 1,
-        ...(initialized.agentInfo ? { adapter: { name: initialized.agentInfo.name, version: initialized.agentInfo.version } } : {}), ...(model ? { model } : {}) };
+        ...(initialized.agentInfo ? { adapter: { name: bounded(initialized.agentInfo.name, 512), version: bounded(initialized.agentInfo.version, 512) } } : {}), ...(model ? { model } : {}) };
       this.observationOrigin = 'live';
     } catch (error) {
       await Promise.race([this.childEnded, new Promise(resolve => setTimeout(resolve, 300))]);
-      const last = printed.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1);
+      const last = printed.toString('utf8').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1);
       // The process may have ended while this waited, which the type of exit does not follow.
       const exit = this.exit as { code: number | null } | null;
       if (exit && last && !this.fault) throw new Error(`The Agent exited before it answered${exit.code !== null ? ' (exit ' + exit.code + ')' : ''}. It printed: ${last.slice(0, 300)}`);
@@ -270,7 +312,7 @@ export class AcpConversation implements AgentConversation {
 
   private currentModel() {
     const option = this.settings.find(x => x.category === 'model' && x.type === 'select');
-    return option && typeof option.currentValue === 'string' ? option.currentValue : undefined;
+    return option && typeof option.currentValue === 'string' ? bounded(option.currentValue, 512) : undefined;
   }
   // One setting on the open session, checked against what the Agent offers.
   private async set(configId: string, value: string | boolean) {
@@ -314,12 +356,15 @@ export class AcpConversation implements AgentConversation {
   async run(turn: AgentTurn): Promise<AgentCompletion> {
     if (this.active) throw new Error('The Agent is already answering a message.');
     if (this.closing) throw new Error('This Agent connection is closed.');
-    this.active = turn; this.toolTitles.clear(); this.phase = 'setup'; this.outputBytes = 0; this.fault = null;
+    this.active = turn; this.toolTitles.clear(); this.phase = 'setup'; this.fault = null; this.unavailable = false;
     let sent = false; const started = Date.now();
-    const stop = () => {
+    let stopping = false;
+    const stop = this.cancel = () => {
+      if (stopping) return;
+      stopping = true;
       if (this.phase === 'prompt' && this.connection && this.sessionId) {
         void this.connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: this.sessionId }).catch(() => {});
-        this.stopTimer = setTimeout(() => { this.fault = 'The Agent did not confirm cancellation. The outcome of unfinished work is unknown.'; void this.close(); }, this.options.limits.stopGraceMs);
+        this.stopTimer = setTimeout(() => { this.fault ??= 'The Agent did not confirm cancellation. The outcome of unfinished work is unknown.'; void this.close(); }, this.options.limits.stopGraceMs);
         this.stopTimer.unref();
       } else void this.close();
     };
@@ -334,7 +379,7 @@ export class AcpConversation implements AgentConversation {
       catch (error) { this.fault = visibleError(error, this.options.env); void this.close(); throw error; }
       if (turn.signal.aborted) return { state: 'stopped', result: null, exit: this.exit, problem: null };
       if (this.identity?.model) turn.event({ type: 'model', model: this.identity.model });
-      this.phase = 'prompt'; sent = true;
+      this.outputBytes = 0; this.phase = 'prompt'; sent = true;
       let promptBlocks: acp.ContentBlock[] = [{ type: 'text', text: turn.text }];
       if (this.pendingPromptInstructions) {
         // Escape leading `/slash` tokens with U+2060 word joiner so strict ACP agents never
@@ -352,17 +397,28 @@ export class AcpConversation implements AgentConversation {
       }
       const response = await this.connection!.agent.request(acp.methods.agent.session.prompt, { sessionId: this.sessionId!, prompt: promptBlocks });
       const reason = response.stopReason;
+      if (!reason || typeof reason !== 'string') {
+        void this.close();
+        return { state: 'unknown', exit: this.exit, result: null, problem: 'The Agent returned no valid stop reason. The prompt was not resent.' };
+      }
       const state = reason === 'end_turn' ? 'completed' : reason === 'cancelled' ? 'stopped' : 'failed';
-      return { state, exit: null, problem: null, result: { isError: state === 'failed', kind: 'acp', reason, steps: null,
+      return { state, exit: null, problem: state === 'stopped' ? this.fault : null, result: { isError: state === 'failed', kind: 'acp', reason, steps: null,
         durationMs: Date.now() - started, costUsd: null,
         message: state === 'failed' ? `The Agent ended this message: ${reason}.` : null } };
     } catch (error) {
+      if (localResponseLoss(error)) {
+        const detail = frameLimit(this.options.limits);
+        if (sent) void this.close();
+        return { state: sent ? 'unknown' : 'failed', exit: this.exit, result: null,
+          problem: detail + (sent ? ' Outcome unknown. The message was not resent.' : ' Nothing was sent.') };
+      }
       const lost = this.connection?.signal.aborted || this.closing || this.fault;
-      return { state: sent && lost ? 'unknown' : turn.signal.aborted && !sent ? 'stopped' : 'failed', exit: this.exit, result: null,
+      return { ...(!sent && this.unavailable ? { sessionUnavailable: true } : {}), state: sent && lost ? 'unknown' : turn.signal.aborted && !sent ? 'stopped' : 'failed', exit: this.exit, result: null,
         problem: this.fault ?? (sent && lost ? 'The Agent connection was lost. Received steps were kept; this message was not sent again.' : visibleError(error, this.options.env)) };
     } finally {
       turn.signal.removeEventListener('abort', stop); if (this.stopTimer) clearTimeout(this.stopTimer);
-      this.stopTimer = undefined; this.phase = 'idle'; this.active = null;
+      this.stopTimer = undefined; this.cancel = undefined; this.phase = 'idle'; this.active = null;
+      this.observer.flush();
     }
   }
   close(): Promise<void> {

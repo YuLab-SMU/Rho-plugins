@@ -1,3 +1,4 @@
+import type { Outline } from './json-lines.js';
 import fs, { constants } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -98,7 +99,7 @@ export class ExternalAcpObserver {
     fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, connectionId: this.connectionId }), { flag: 'wx', mode: 0o600 });
     let previous: ExternalAcpSession | undefined;
     try { const v = json(file); if (valid(v, this.root)) previous = v; } catch {}
-    const observer = new SessionObserver(observation => { entry.value.observation = observation; this.changed.add(sessionId); }, previous?.observation);
+    const observer = new SessionObserver(observation => { entry.value.observation = observation; this.changed.add(sessionId); }, previous?.observation, {}, externalAcpLimits.maxRecordBytes - 65536);
     const entry = { observer, loading, attached: false, lock, value: {
       format: 1 as const, id, agent: this.agent, projectRoot: this.root, sessionId, connectionId: this.connectionId, pid: process.pid,
       heartbeatAt: new Date().toISOString(), connected: true, state: previous?.state === 'running' ? 'unknown' as const : previous?.state ?? 'idle' as const,
@@ -134,7 +135,7 @@ export class ExternalAcpObserver {
         if (this.pendingUpdates.length >= externalAcpLimits.maxPending || this.pendingBytes > externalAcpLimits.maxRecordBytes) throw new Error('External ACP pre-session update limit.');
         this.pendingUpdates.push(params); return;
       }
-      if (!s) return;
+      if (!s || !s.attached && !s.loading) return;
       s.observer.update(params, s.loading ? 'history' : s.attached ? 'live' : 'initial');
       const u = params.update;
       if (!s.loading && u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') {
@@ -153,7 +154,7 @@ export class ExternalAcpObserver {
         const sid = r.sessionId ?? result?.sessionId, s = this.session(sid, r.method === 'session/load');
         for (const update of this.pendingUpdates) if (update.sessionId === sid) s.observer.update(update, 'initial');
         this.pendingUpdates = []; this.pendingBytes = 0;
-        s.observer.attached(sid); s.attached = true; s.loading = false; this.changed.add(sid); this.flush();
+        s.observer.attached(sid); s.attached = true; s.value.connected = true; s.loading = false; this.changed.add(sid); this.flush();
       } else if (r.method === 'session/prompt') {
         const s = this.sessions.get(r.sessionId); if (!s) return;
         s.value.state = error ? 'failed' : result?.stopReason === 'cancelled' ? 'stopped' : result?.stopReason === 'end_turn' ? 'completed' : 'failed';
@@ -161,11 +162,37 @@ export class ExternalAcpObserver {
       }
     }
   }); }
+  gap(direction: 'client' | 'agent', frame?: Outline) {
+    this.guard(() => {
+      const sid = frame?.string('params.sessionId'), method = frame?.string('method');
+      if (sid && direction === 'agent' && method === 'session/update' && !frame?.has('id')) {
+        const s = this.sessions.get(sid);
+        if (!s) return;
+        s.observer.missed(sid, s.loading ? 'history' : 'live');
+        if (!s.loading && frame?.string('params.update.sessionUpdate') === 'agent_message_chunk')
+          s.value.lastMessage = (s.value.lastMessage + '\n[… missing text …]\n').slice(0, externalAcpLimits.maxMessageChars);
+        return;
+      }
+      // Critical attribution is uncertain. Quarantine the affected observation
+      // until a verified load/new handshake. The external client keeps running.
+      for (const [id, s] of this.sessions) {
+        if (sid && id !== sid) continue;
+        s.observer.disconnected(); s.value.connected = false; s.value.pendingPermissions = 0;
+        if (s.value.state === 'running') s.value.state = 'unknown';
+      }
+      this.flush();
+      for (const [id, s] of this.sessions) if (!sid || id === sid) s.attached = false;
+      for (const [key, r] of this.requests) if (!sid || r.sessionId === sid) this.requests.delete(key);
+      for (const [key, id] of this.permissions) if (!sid || id === sid) this.permissions.delete(key);
+      this.pendingUpdates = []; this.pendingBytes = 0;
+    });
+  }
   unavailable() { this.guard(() => { throw new Error('External ACP observation stopped at a transport limit.'); }); }
   private flush() {
     directory(this.root);
     for (const [sid, s] of this.sessions) {
       if (!s.attached) continue;
+      s.observer.flush();
       // Heartbeat is evidence of the observing connection, not model progress.
       s.value.heartbeatAt = new Date().toISOString();
       const lock = json(s.lock, 1024); if (lock.connectionId !== this.connectionId) throw new Error('External ACP observation ownership changed.');

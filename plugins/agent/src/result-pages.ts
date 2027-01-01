@@ -18,6 +18,16 @@ const clipTail = (text: string, maxChars: number): string => {
   return '…' + text.slice(start);
 };
 
+function outputRetention(cell: any, previewCut: boolean, referenceState: string) {
+  return {
+    source: cell.cut === true ? 'partial' : cell.cut === false ? 'complete' : 'unknown',
+    ...(Number.isSafeInteger(cell.bytes) ? { receivedBytes: cell.bytes } : {}),
+    ...(Number.isSafeInteger(cell.kept) ? { keptBytes: cell.kept } : {}),
+    ...(cell.cut ? { note: 'Only the retained part of the cell output is available.' } : {}),
+    previewCut, referenceState,
+  };
+}
+
 function summarizeCell(cell: any, maxTextChars: number): Record<string, unknown> {
   const outputs: any[] = Array.isArray(cell.outputs) ? cell.outputs : [];
   const textParts: string[] = [];
@@ -32,6 +42,7 @@ function summarizeCell(cell: any, maxTextChars: number): Record<string, unknown>
   const defined = Array.isArray(cell.defined) ? cell.defined.slice(0, 16) : [];
   const files = Array.isArray(cell.files) ? cell.files.slice(0, 12).map((f: any) => ({ path: f.path, how: f.how })) : [];
   return {
+    outputRetention: outputRetention(cell, combined.length > maxTextChars, 'available'),
     ...(typeof cell.cellId === 'string' ? { cellId: cell.cellId } : {}),
     ...(typeof cell.state === 'string' ? { state: cell.state } : {}),
     ...(typeof cell.language === 'string' ? { language: cell.language } : {}),
@@ -207,4 +218,60 @@ export class ResultPages {
     requireThat(fits(result), 'limit', 'Result page exceeds maxBytes.');
     return result;
   }
+}
+
+export async function formatKernelRunReply(result: any, results: Pick<ResultPages, 'retainResult'>, maxInlineChars = 6144) {
+  if (!result || typeof result !== 'object' || !result.ok || !result.value?.cell) {
+    return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], isError: !result?.ok };
+  }
+  const cell = result.value.cell as Record<string, any>;
+  const session = result.value.session as Record<string, any> | undefined;
+  const outputs: any[] = Array.isArray(cell.outputs) ? cell.outputs : [];
+  const textParts: string[] = [];
+  let plotCount = 0;
+  for (const out of outputs) {
+    if (!out || typeof out !== 'object') continue;
+    if (out.kind === 'plot') { plotCount++; continue; }
+    if (typeof out.text === 'string' && out.text) textParts.push(out.text);
+  }
+  const combined = textParts.join('');
+  let outputText = combined;
+  let textTruncated = false;
+  let retained: { ref: string; bytes: number } | null = null;
+  let referenceState = 'unneeded';
+  if (combined.length > maxInlineChars) {
+    textTruncated = true;
+    try {
+      retained = await results.retainResult('kernel.run', result);
+      referenceState = retained ? 'available' : 'capacity';
+    } catch { referenceState = 'unavailable'; }
+    const hint = retained ? 'Use rho_read with resultRef for the retained reply.'
+      : 'No paged copy was saved (' + referenceState + ').';
+    const marker = '\n… [Preview shortened. ' + hint + '] …\n';
+    const space = Math.max(0, maxInlineChars - marker.length);
+    const head = Math.floor(space / 4), tail = combined.length - (space - head);
+    outputText = combined.slice(0, splitSurrogate(combined, head) ? head - 1 : head) + marker +
+      combined.slice(splitSurrogate(combined, tail) ? tail + 1 : tail);
+  }
+  const value: Record<string, unknown> = {
+    cellId: cell.cellId,
+    outputRetention: outputRetention(cell, textTruncated, referenceState),
+    state: cell.state,
+    language: cell.language,
+    ...(cell.notebook ? { notebook: cell.notebook } : {}),
+    ...(cell.placeId ? { place: cell.placeId } : {}),
+    ...(cell.problem ? { problem: cell.problem } : {}),
+    ...(Array.isArray(cell.defined) && cell.defined.length ? { defined: cell.defined.slice(0, 32) } : {}),
+    ...(Array.isArray(cell.files) && cell.files.length ? { files: cell.files.slice(0, 24).map((f: any) => ({ path: f.path, how: f.how })) } : {}),
+    ...(plotCount > 0 ? { plotCount } : {}),
+    ...(outputText ? { output: outputText } : {}),
+    ...(textTruncated ? { textTruncated: true } : {}),
+    ...(retained ? { resultRef: retained.ref, retainedBytes: retained.bytes } : {}),
+    ...(session ? { session: { id: session.sessionId ?? session.id, state: session.state, language: session.language } } : {}),
+  };
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify({ apiVersion: result.apiVersion ?? '2.0', ok: true, value }) }],
+    structuredContent: value,
+    isError: false,
+  };
 }

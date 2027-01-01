@@ -91,3 +91,18 @@ test('oversized kernel.run replies attach bounded inline preview and missing poi
   assert.equal(directCellState.value, 'done');
   assert.equal(directCellState.path, '/value/cell/state');
 });
+
+test('a kernel preview only offers a real reference and reports source loss independently', async () => {
+  const { formatKernelRunReply } = await import('../plugins/agent/dist/result-pages.js');
+  const cell = { cellId: "k-check", language: "r", state: "done", bytes: 300012, kept: 262144, cut: true, outputs: [{kind: 'stdout', text:'🧬'.repeat(65536)}] };
+  for (const retained of [null, {ref:'f'.repeat(64), bytes: 300001}]) {
+    const reply = await formatKernelRunReply({ok:true,value:{cell}}, {retainResult:async()=>retained});
+    const value=JSON.parse(reply.content[0].text).value;
+    assert.deepEqual(value, reply.structuredContent);
+    assert.equal(value.outputRetention.source,'partial');
+    assert.equal(value.outputRetention.keptBytes,262144);
+    assert.equal(value.output.includes('rho_read'),!!retained);
+    assert.equal(value.resultRef,retained?.ref);
+    assert.ok(value.output.length<=6144 && value.output.isWellFormed());
+  }
+});

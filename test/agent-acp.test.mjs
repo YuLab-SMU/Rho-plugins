@@ -329,3 +329,72 @@ test('an Agent that exits before it answers is reported with the last line it pr
   const exits = new GenericAcpConversation({ cwd: temporary, mcpServers: [], limits, command: { file: process.execPath, args: ['-e', "process.stderr.write('usage: agent [options]\\n\\nUnknown argument: acp\\n'); process.exit(1)"] } });
   await assert.rejects(exits.inspect(), /^Error: The Agent exited before it answered \(exit 1\)\. It printed: Unknown argument: acp$/);
 });
+
+test('a long prompt isolates stderr, drained updates, late permission ids and lost terminal replies', async () => {
+  const f = await setup();
+  try {
+    const driver = f.create(undefined, { limits: { ...f.options.limits, maxOutputBytes: null } });
+    const t = turn('big-frames');
+    assert.equal((await driver.run(t.request)).state, 'completed');
+    assert.equal(t.events.find(x => x.step?.id === 'large')?.step.outcome, 'returned');
+    assert.ok(t.events.some(x => x.type === 'omission' && x.kind === 'answer'));
+    assert.ok(t.events.some(x => x.step?.text === 'big-frames'));
+    assert.equal((await driver.run(turn('big-permission').request)).state, 'completed');
+    assert.equal((await f.calls()).find(x => x.kind === 'choice').result.outcome.outcome, 'cancelled');
+    const lost = await driver.run(turn('big-response').request);
+    assert.equal(lost.state, 'unknown');
+    assert.match(lost.problem, /maxLineBytes/);
+    assert.equal((await f.calls()).filter(x => x.kind === 'session/prompt').length, 3);
+  } finally { await f.close(); }
+});
+test('a configured stdout budget starts after history replay', async () => {
+  const f = await setup({ ACP_REPLAY: '1' });
+  try {
+    const driver = f.create('original-session', { limits: { ...f.options.limits, maxOutputBytes: 1500, maxLineBytes: 16000 } });
+    assert.equal((await driver.run(turn('next').request)).state, 'completed');
+  } finally { await f.close(); }
+});
+
+test('long streams, a 5 MiB image, a 32 MiB diff and large history do not take the next prompt budget', async () => {
+  for(const [history,text,quota] of [[0,'long-stream'],[0,'large-media'],[24,'10MiB',11*1024**2],[33,'next',2000]]) {
+    const f=await setup({ACP_HISTORY_MIB:String(history)});
+    try {
+      const limits = {...f.options.limits,maxLineBytes:4194304,maxOutputBytes:quota,connectTimeoutMs:30000};
+      const driver=f.create(history?'original-session':undefined,{limits}), t=turn(text);
+      const reply=await driver.run(t.request);
+      assert.equal(reply.result?.reason,'end_turn',reply.problem);
+      assert.ok(!t.events.some(e=>e.step?.text?.startsWith('rrrrr')));
+      if(text==='large-media') {
+        assert.equal(t.events.find(e=>e.step?.id==='image').step.outcome,'returned');
+        assert.equal(t.events.find(e=>e.step?.id==='diff').step.outcome,'rejected');
+      }
+    } finally { await f.close(); }
+  }
+});
+test('distinguishes local loss during load, remote errors, confirmed quota stop and a stalled partial frame', async () => {
+  const f=await setup(), g=await setup({ACP_BIG_LOAD:'1'});
+  try {
+    const load=await g.create('original-session').run(turn('hello').request);
+    assert.equal(load.state,'failed'); assert.match(load.problem,/Nothing was sent/);
+    assert.equal((await g.calls()).some(e=>e.kind==='session/prompt'),false);
+    const driver=f.create(undefined,{limits:{...f.options.limits,maxOutputBytes:1500,partialFrameIdleMs:120}});
+    const remote=await driver.run(turn('peer-error').request);
+    assert.equal(remote.state,'failed'); assert.match(remote.problem,/peer rejection/);
+    const stopped=await driver.run(turn('wait-quota').request);
+    assert.equal(stopped.state,'stopped'); assert.match(stopped.problem,/1500/);
+    const stalled=await driver.run(turn('partial').request);
+    assert.equal(stalled.state,'unknown'); assert.match(stalled.problem,/partialFrameIdleMs/);
+  } finally {await f.close(); await g.close();}
+});
+
+test('only a matching restore rejection can identify a missing session', async () => {
+  for(const [message, missing] of [['session not found',true],['File does not exist',false]]) {
+    const f=await setup({ACP_LOAD_ERROR:message});
+    try {
+      const result=await f.create('original-session').run(turn('hello').request);
+      assert.equal(result.state,'failed');
+      assert.equal(!!result.sessionUnavailable,missing);
+      assert.equal((await f.calls()).some(e=>e.kind==='session/prompt'),false);
+    } finally { await f.close(); }
+  }
+});

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { retainAgentIntent } from './agent-intents.js';
 import { mcpTools as baseTools, buildRhoGraphReadTool, buildRhoVisualReadTool, buildRhoKernelRunTool, mcpToolsForConnection, normalizeGraphReadInput, normalizeVisualReadInput, normalizeKernelRunInput } from './mcp-entry.js';
 import { LayeredMcp } from './layered.js';
-import { ResultPages, resultLimits } from './result-pages.js';
+import { ResultPages, resultLimits, formatKernelRunReply } from './result-pages.js';
 import { Ajv } from 'ajv';
 import { Fault, atomicJson, canonical, digest, readJson, requireThat, stateDirectory } from '@rho-workspace/plugin-contracts';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -329,53 +329,6 @@ function sanitizeMcpCallResult(operation: string, result: any): any {
 }
 const legacyGraphFallbackBody = '# Layered Work Graph (`graph.read` / `rho_graph_read`)\n\nCall `rho_graph_read({})` for overview, `{ nodeId }` to expand, `{ claimId }` or `{ path }` for support lineage, and `{ query }` to search.\n';
 
-async function formatKernelRunReply(result: any, maxInlineChars = 6144) {
-  if (!result || typeof result !== 'object' || !result.ok || !result.value?.cell) {
-    return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], isError: !result?.ok };
-  }
-  const cell = result.value.cell as Record<string, any>;
-  const session = result.value.session as Record<string, any> | undefined;
-  const outputs: any[] = Array.isArray(cell.outputs) ? cell.outputs : [];
-  const textParts: string[] = [];
-  let plotCount = 0;
-  for (const out of outputs) {
-    if (!out || typeof out !== 'object') continue;
-    if (out.kind === 'plot') { plotCount++; continue; }
-    if (typeof out.text === 'string' && out.text) textParts.push(out.text);
-  }
-  const combined = textParts.join('');
-  let outputText = combined;
-  let textTruncated = false;
-  let retained: { ref: string; bytes: number } | null = null;
-  if (combined.length > maxInlineChars) {
-    textTruncated = true;
-    const head = combined.slice(0, 1536);
-    const tail = combined.slice(-(maxInlineChars - 1600));
-    outputText = `${head}\n…(${combined.length - head.length - tail.length} chars omitted; use rho_read with resultRef for full output)…\n${tail}`;
-    retained = await results.retainResult('kernel.run', result).catch(() => null);
-  }
-  const value: Record<string, unknown> = {
-    cellId: cell.cellId,
-    state: cell.state,
-    language: cell.language,
-    ...(cell.notebook ? { notebook: cell.notebook } : {}),
-    ...(cell.placeId ? { place: cell.placeId } : {}),
-    ...(cell.problem ? { problem: cell.problem } : {}),
-    ...(Array.isArray(cell.defined) && cell.defined.length ? { defined: cell.defined.slice(0, 32) } : {}),
-    ...(Array.isArray(cell.files) && cell.files.length ? { files: cell.files.slice(0, 24).map((f: any) => ({ path: f.path, how: f.how })) } : {}),
-    ...(plotCount > 0 ? { plotCount } : {}),
-    ...(outputText ? { output: outputText } : {}),
-    ...(textTruncated ? { textTruncated: true } : {}),
-    ...(retained ? { resultRef: retained.ref, retainedBytes: retained.bytes } : {}),
-    ...(session ? { session: { id: session.sessionId ?? session.id, state: session.state, language: session.language } } : {}),
-  };
-  return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ apiVersion: result.apiVersion ?? '2.0', ok: true, value }) }],
-    structuredContent: value,
-    isError: false,
-  };
-}
-
 // WP21: Fetch cold zero-wakeup `<rho_work_state_digest>` for MCP InitializeResult.instructions
 // so Codex, Antigravity, Cursor, Generic ACP and external `rho connect` Agents receive symmetric
 // Turn-1 work-state orientation without relying on Claude-specific SessionStart hooks.
@@ -581,7 +534,7 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
         requireThat(false, 'invalid', `Invalid arguments for rho_kernel_run${errs.length ? ` (${errs.join('; ')})` : ''}. Allowed fields: ${allowedFields.join(', ')}.`, { tool: 'rho_kernel_run', allowedFields, issues: errs });
       }
       const result = await layer.call({ operation: 'kernel.run', input: normalized });
-      return formatKernelRunReply(result);
+      return formatKernelRunReply(result, results);
     }
     // Pre-normalize rho_call: preserve legacy contractRef-only callers, safely infer unambiguous
     // authorized operations when both operation and contractRef were omitted, and strip stray `event` alias.

@@ -1,4 +1,4 @@
-import type { SessionConfigOption, SessionConfigSelectOption, SessionNotification } from '@agentclientprotocol/sdk';
+import type { SessionConfigOption, SessionNotification } from '@agentclientprotocol/sdk';
 
 export const sessionObservationLimits = { maxPlanEntries: 32, maxTools: 32, maxLocations: 4, maxTextChars: 1024, maxConfigOptions: 12, maxConfigValues: 256, maxCommands: 256 };
 export type ObservationOrigin = 'initial' | 'history' | 'live';
@@ -16,15 +16,34 @@ export interface ObservedCommand { name: string; description: string; hint?: str
 const short = (value: string | null | undefined, max: number) => !value ? undefined : value.length <= max ? value : value.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
 /** The settings an Agent reported, bounded: at most maxConfigOptions settings and maxConfigValues values each; the rest are counted. */
 export function configOptions(list: readonly SessionConfigOption[] | null | undefined, limits: Pick<typeof sessionObservationLimits, 'maxConfigOptions' | 'maxConfigValues'> = sessionObservationLimits) {
-  let omitted = Math.max(0, (list?.length ?? 0) - limits.maxConfigOptions);
-  const options = (list ?? []).slice(0, limits.maxConfigOptions).map((o): ConfigOption => {
-    const head = { id: short(o.id, 160)!, name: short(o.name, 160) ?? o.id, ...(o.category ? { category: short(o.category, 64) } : {}), ...(o.description ? { description: short(o.description, 240) } : {}) };
-    if (o.type === 'boolean') return { ...head, type: 'boolean', current: o.currentValue === true };
-    const values = o.options.flatMap(entry => 'group' in entry ? entry.options.map(v => ({ ...v, group: entry.name })) : [entry as SessionConfigSelectOption & { group?: string }]);
-    omitted += Math.max(0, values.length - limits.maxConfigValues);
-    return { ...head, type: 'select', current: o.currentValue, values: values.slice(0, limits.maxConfigValues).map(v => ({ value: v.value, name: short(v.name, 160) ?? v.value,
-      ...(v.group ? { group: short(v.group, 160) } : {}), ...(v.description ? { description: short(v.description, 240) } : {}) })) };
-  });
+  let omitted = 0, remaining = 256 * 1024;
+  const options: ConfigOption[] = [];
+  for (const o of list ?? []) {
+    if (options.length >= limits.maxConfigOptions || !o.id || o.id.length > 512 ||
+        (typeof o.currentValue === 'string' && o.currentValue.length > 512)) { omitted++; continue; }
+    const entry: ConfigOption = { id: o.id, name: short(o.name, 160) ?? o.id,
+      ...(o.category ? { category: short(o.category, 64) } : {}),
+      ...(o.description ? { description: short(o.description, 240) } : {}),
+      type: o.type, current: o.currentValue };
+    const size = Buffer.byteLength(JSON.stringify(entry)) + 16;
+    if (size > remaining) { omitted++; continue; }
+    remaining -= size;
+    if (o.type === 'select') {
+      entry.values = [];
+      for (const group of o.options) {
+        const name = 'group' in group ? short(group.name, 160) : undefined;
+        for (const v of 'group' in group ? group.options : [group]) {
+          if (!v.value || v.value.length > 512 || entry.values.length >= limits.maxConfigValues || remaining < 24) { omitted++; continue; }
+          const choice = { value: v.value, name: short(v.name, 160) ?? v.value, ...(name ? { group: name } : {}),
+            ...(v.description ? { description: short(v.description, 240) } : {}) };
+          const cost = Buffer.byteLength(JSON.stringify(choice)) + 1;
+          if (cost > remaining) { omitted++; continue; }
+          remaining -= cost; entry.values.push(choice);
+        }
+      }
+    }
+    options.push(entry);
+  }
   return { options, omitted };
 }
 export interface SessionObservation {
@@ -43,8 +62,23 @@ export interface SessionObservation {
 export class SessionObserver {
   private value: SessionObservation;
   private ready = false;
+  private dirty = false;
+  private timer?: NodeJS.Timeout;
+  private count(origin: ObservationOrigin) {
+    this.value.updates++;
+    if (origin === 'history') this.value.historyUpdates++;
+    this.dirty = true;
+    if (this.ready && !this.timer) {
+      this.timer = setTimeout(() => { this.timer = undefined; try { this.flush(); } catch { this.failure?.(); } }, 1000);
+      this.timer.unref();
+    }
+  }
+  missed(sessionId: string, origin: ObservationOrigin) {
+    this.identity(sessionId); this.value.omitted++; this.count(origin);
+  }
+  flush() { if (this.dirty) this.changed(); }
   readonly limits: typeof sessionObservationLimits;
-  constructor(private publish: (value: SessionObservation) => void, previous?: SessionObservation, limits: Partial<typeof sessionObservationLimits> = {}) {
+  constructor(private publish: (value: SessionObservation) => void, previous?: SessionObservation, limits: Partial<typeof sessionObservationLimits> = {}, private maxBytes = 524288, private failure?: () => void) {
     this.limits = { ...sessionObservationLimits, ...limits };
     for (const [key, n] of Object.entries(this.limits)) if (!Number.isSafeInteger(n) || n < 1 || n > sessionObservationLimits[key as keyof typeof sessionObservationLimits]) throw new Error(`Invalid session observation limit: ${key}`);
     this.value = previous ? structuredClone(previous) : { source: 'acp', sessionId: '', sequence: 0, at: new Date().toISOString(), connected: false, updates: 0, historyUpdates: 0, omitted: 0, unrepresented: 0, plan: null, usage: null, info: null, tools: [] };
@@ -55,9 +89,19 @@ export class SessionObserver {
     this.value.omitted++; return text.slice(0, this.limits.maxTextChars).replace(/[\uD800-\uDBFF]$/, '') + '…';
   }
   private changed() {
+    this.dirty = false; clearTimeout(this.timer); this.timer = undefined;
     this.value.at = new Date().toISOString(); this.value.sequence++;
     if (this.ready) {
-      try { this.publish(structuredClone(this.value)); }
+      const v = this.value;
+      const full = () => Buffer.byteLength(JSON.stringify(v)) > this.maxBytes;
+      if (full()) {
+        if (v.commands) { v.omitted += v.commands.items.length; v.commands = null; }
+        if (full() && v.config) { v.omitted += v.config.options.length; v.config = null; }
+        if (full() && v.plan) { v.omitted += v.plan.entries.length; v.plan = null; }
+        while (v.tools.length && full()) { v.tools.shift(); v.omitted++; }
+        if (full()) { v.info = v.usage = null; v.omitted++; }
+      }
+      try { this.publish(structuredClone(v)); }
       catch (error) { this.ready = false; throw error; }
     }
   }
@@ -76,12 +120,17 @@ export class SessionObserver {
   // The settings the Agent reported when the session started or after a change.
   configured(list: readonly SessionConfigOption[] | null | undefined, origin: ObservationOrigin) {
     const { options, omitted } = configOptions(list, this.limits);
+    this.value.omitted += omitted;
     this.value.config = { at: new Date().toISOString(), origin, options, omitted };
     this.changed();
   }
   update(params: SessionNotification, origin: ObservationOrigin) {
     this.identity(params.sessionId);
     const u = params.update, stamp = { at: new Date().toISOString(), origin };
+    if (u.sessionUpdate === 'agent_message_chunk' || u.sessionUpdate === 'agent_thought_chunk') {
+      if (u.sessionUpdate === 'agent_thought_chunk') this.value.unrepresented++;
+      this.count(origin); return;
+    }
     this.value.updates++; if (origin === 'history') this.value.historyUpdates++;
     if (u.sessionUpdate === 'plan') {
       this.value.plan = { ...stamp, entries: u.entries.slice(0, this.limits.maxPlanEntries).map(e => ({ content: this.text(e.content), status: e.status, priority: e.priority })), omitted: Math.max(0, u.entries.length - this.limits.maxPlanEntries) };
@@ -91,6 +140,7 @@ export class SessionObserver {
     } else if (u.sessionUpdate === 'session_info_update') {
       this.value.info = { ...this.value.info, ...stamp, ...(u.title !== undefined ? { title: u.title === null ? null : this.text(u.title) } : {}), ...(u.updatedAt !== undefined ? { updatedAt: u.updatedAt === null ? null : this.text(u.updatedAt) } : {}) };
     } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+      if (Buffer.byteLength(u.toolCallId) > 1024) { this.value.omitted++; this.changed(); return; }
       const meta = u._meta?.claudeCode as Record<string, unknown> | undefined;
       const input = u.rawInput as Record<string, unknown> | undefined;
       const name = ('name' in u && typeof u.name === 'string' ? u.name : undefined) ?? (typeof meta?.toolName === 'string' ? meta.toolName : undefined);
@@ -113,14 +163,15 @@ export class SessionObserver {
       else { this.value.tools.push(tool); if (this.value.tools.length > this.limits.maxTools) { this.value.tools.shift(); this.value.omitted++; } }
     } else if (u.sessionUpdate === 'config_option_update') {
       const { options, omitted } = configOptions(u.configOptions, this.limits);
+      this.value.omitted += omitted;
       this.value.config = { ...stamp, options, omitted };
     } else if (u.sessionUpdate === 'available_commands_update') {
       const raw = Array.isArray(u.availableCommands) ? u.availableCommands : [];
       const omitted = Math.max(0, raw.length - this.limits.maxCommands);
       const items: ObservedCommand[] = [];
       for (const entry of raw.slice(0, this.limits.maxCommands)) {
-        const name = short(entry?.name, 120);
-        if (!name) continue;
+        const name = entry?.name && entry.name.length <= 120 ? entry.name : undefined;
+        if (!name) { this.value.omitted++; continue; }
         const description = short(entry?.description, 240) ?? name;
         const input = entry?.input as { hint?: unknown } | null | undefined;
         const hint = input && typeof input.hint === 'string' ? short(input.hint, 160) : undefined;
@@ -131,7 +182,7 @@ export class SessionObserver {
       }
       this.value.commands = { ...stamp, items, omitted };
       this.value.omitted += omitted;
-    } else if (u.sessionUpdate !== 'agent_message_chunk') {
+    } else {
       // The remaining v1 variants are deliberately not rendered by this projection.
       // Count coverage instead of silently implying that it is a complete transcript.
       this.value.unrepresented++;

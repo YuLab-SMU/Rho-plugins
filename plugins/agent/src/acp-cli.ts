@@ -6,8 +6,27 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { acpCommand, acpEnvironment, missingClient, type AcpAgent } from './acp-command.js';
 import { ExternalAcpObserver } from './external-acp.js';
+import { JsonLines } from './json-lines.js';
 import { stopAcpProcess } from './acp-process.js';
 import { ownGroup } from './process-group.js';
+// The original client owns both directions. Skipping observation never
+// synthesizes a reply or changes even one byte on its connection.
+export function observationTap(observer: ExternalAcpObserver, direction: 'client' | 'agent') {
+  const lines = new JsonLines({}, () => observer.gap(direction));
+  const inspect = (frames: ReturnType<JsonLines['push']>) => {
+    try {
+      for (const { value, outline } of frames) {
+        if (!value) observer.gap(direction, outline);
+        else if (direction === 'client') observer.client(value);
+        else observer.agentMessage(value);
+      }
+    } catch { observer.gap(direction); }
+  };
+  return new Transform({
+    transform(chunk: Buffer, _encoding, callback) { inspect(lines.push(chunk)); callback(null, chunk); },
+    flush(callback) { inspect(lines.finish()); callback(); }
+  });
+}
 export function runExternalAcp(project: string, agent: AcpAgent) {
   const env = acpEnvironment(agent, { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', ...process.env }), missing = missingClient(agent, env);
   if (missing) { process.stderr.write(missing + '\n'); process.exitCode = 1; return; }
@@ -20,26 +39,8 @@ export function runExternalAcp(project: string, agent: AcpAgent) {
   if (windows) child.stderr?.pipe(process.stderr);
   let closing = false;
   const stop = () => { if (closing) return; closing = true; observer.close(); child.stdin.end(); if (child.pid) void stopAcpProcess(child.pid, 5000); };
-  const tap = (observe: (message: any) => void) => {
-    let buffer = Buffer.alloc(0), skipping = false;
-    return new Transform({ transform(chunk: Buffer, _encoding, callback) {
-      let from = 0;
-      for (let i = 0; i < chunk.length; i++) if (chunk[i] === 10) {
-        const part = chunk.subarray(from, i); from = i + 1;
-        if (!skipping && buffer.length + part.length <= 4 * 1024 * 1024) {
-          try { observe(JSON.parse(Buffer.concat([buffer, part]).toString('utf8'))); } catch { observer.unavailable(); }
-        } else observer.unavailable();
-        buffer = Buffer.alloc(0); skipping = false;
-      }
-      const rest = chunk.subarray(from);
-      if (buffer.length + rest.length > 4 * 1024 * 1024) { buffer = Buffer.alloc(0); skipping = true; observer.unavailable(); }
-      else if (!skipping) buffer = Buffer.concat([buffer, rest]);
-      // Forward unchanged bytes even if the optional observation cannot continue.
-      callback(null, chunk);
-    } });
-  };
-  process.stdin.pipe(tap(m => observer.client(m))).pipe(child.stdin);
-  child.stdout.pipe(tap(m => observer.agentMessage(m))).pipe(process.stdout);
+  process.stdin.pipe(observationTap(observer, 'client')).pipe(child.stdin);
+  child.stdout.pipe(observationTap(observer, 'agent')).pipe(process.stdout);
   child.stdin.on('error', () => stop()); process.stdout.on('error', () => stop());
   process.stdin.once('end', stop); process.once('SIGTERM', stop); process.once('SIGINT', stop);
   child.once('error', () => { observer.close(); process.stderr.write('The selected ACP agent could not start.\n'); process.exitCode = 1; process.stdin.destroy(); });

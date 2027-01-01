@@ -31,7 +31,12 @@ createInterface({ input: process.stdin }).on('line', line => {
     option.currentValue = p.value;
     return reply({ configOptions: settings });
   }
-  if (r.method === 'session/load') { if (settings) { setTimeout(() => reply({ configOptions: settings }), 0); update(p.sessionId, { sessionUpdate: 'plan', entries: [] }); return; } update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'replayed history' } }); update(p.sessionId, { sessionUpdate: 'plan', entries: [{ content: 'Historical plan', priority: 'medium', status: 'completed' }] }); return reply({}); }
+  if (r.method === 'session/load') {
+    if (process.env.ACP_LOAD_ERROR) return send({id:r.id,error:{code:-32602,message:process.env.ACP_LOAD_ERROR}});
+    if (process.env.ACP_BIG_LOAD) return reply({ _meta: { x: 'x'.repeat(9000) } });
+    for (let i = 0; i < Number(process.env.ACP_HISTORY_MIB); ++i)
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'r'.repeat(1024**2) } });
+    if (process.env.ACP_REPLAY) update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'r'.repeat(10000) } }); if (settings) { setTimeout(() => reply({ configOptions: settings }), 0); update(p.sessionId, { sessionUpdate: 'plan', entries: [] }); return; } update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'replayed history' } }); update(p.sessionId, { sessionUpdate: 'plan', entries: [{ content: 'Historical plan', priority: 'medium', status: 'completed' }] }); return reply({}); }
   if (r.method === 'session/cancel') { if (active && !process.env.ACP_NO_CANCEL) { permission = null; send({ id: active, result: { stopReason: 'cancelled' } }); active = null; } return; }
   if (r.method === 'session/prompt') {
     active = r.id; const text = p.prompt[0].text;
@@ -53,6 +58,30 @@ createInterface({ input: process.stdin }).on('line', line => {
     update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'retained ' }, messageId: 'one' });
     if (text === 'disconnect') { log({ kind: 'effect' }); process.exit(7); }
     if (text === 'oversize') { process.stdout.write('x'.repeat(8192)); return; }
+    if (text === 'partial') return process.stdout.write('{"jsonrpc":');
+    if (text === 'peer-error') return send({ id: r.id, error: { code: -32001, message: 'peer rejection', data: {} } });
+    if (text === 'wait-quota') { update(p.sessionId, {sessionUpdate:'agent_thought_chunk', content:{type:'text',text:'x'.repeat(2048)}}); return; }
+    if (text === 'large-media') {
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'image', content:[{type:'content',content:{type:'image',data:'a'.repeat(5*1024**2),mimeType:'image/png'}}],status:'completed' });
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'diff', content:[{type:'diff',path:'test.txt',newText:'d'.repeat(32*1024**2)}],status:'failed' });
+    }
+    if (text === 'long-stream' || text === '10MiB') {
+      for (let i=0;i< (text === '10MiB'?10:33);i++) {
+        process.stderr.write('d'.repeat(1024**2));
+        update(p.sessionId,{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'t'.repeat(1024**2)}});
+      }
+    }
+    if (text === 'big-frames') {
+      process.stderr.write('d'.repeat(65536));
+      update(p.sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 't'.repeat(12000) } });
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'large', rawOutput: 'x'.repeat(9000), status: 'completed' });
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'a'.repeat(9000) }, messageId: 'one' });
+    }
+    if (text === 'big-response') return send({ result: { data: 'x'.repeat(8000), stopReason: 'end_turn' }, id: r.id });
+    if (text === 'big-permission') {
+      permission = () => reply({ stopReason: 'end_turn' });
+      return send({ method: 'session/request_permission', params: { sessionId: p.sessionId, toolCall: { toolCallId: 'tool', rawInput: 'x'.repeat(6000) }, options: [] }, id: 0 });
+    }
     if (text === 'command' && r_terminal) {
       // Claude's adapter with the terminal extension: output, then exit and status.
       const run = (id, command, data, exit, status) => {

@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
-import { createInterface } from 'node:readline';
+import { JsonLines, type JsonFrame } from './json-lines.js';
+import { diagnosticTail } from './acp-stream.js';
 import type { AgentConversation, AgentTurn, AgentCompletion, AgentProcessLimits, AgentMcpServer, ConversationResult } from './conversation.js';
 import { visibleError } from './conversation.js';
 import { ownGroup, signalGroup, spawnProgram } from './process-group.js';
@@ -15,7 +16,7 @@ export class ClaudeCliConversation implements AgentConversation {
   async run(turn: AgentTurn): Promise<AgentCompletion> {
     const o = this.options, now = () => new Date().toISOString();
     let result: ConversationResult | null = null, problem: string | null = null, stopped = false;
-    const sessionWrites: Promise<void>[] = [];
+    const lines = new JsonLines(o.limits);
     if (turn.signal.aborted) return { state: 'stopped', exit: null, result: null, problem: null };
     const mcp = JSON.stringify({ mcpServers: Object.fromEntries(o.mcpServers.map(s => [s.name, { command: s.command, args: s.args, env: Object.fromEntries(s.env.map(x => [x.name, x.value])) }])) });
     const defaultRhoTools = [
@@ -39,25 +40,28 @@ export class ClaudeCliConversation implements AgentConversation {
     const stop = () => { stopped = true; this.stop(); };
     turn.signal.addEventListener('abort', stop, { once: true });
     child.stdin.on('error', () => {}); child.stdin.end(turn.text);
-    let bytes = 0, lineBytes = 0;
-    child.stderr.resume();
-    child.stdout.on('data', (chunk: Buffer) => {
-      bytes += chunk.length;
-      let reason: 'line-limit' | 'output-limit' | null = bytes > o.limits.maxOutputBytes ? 'output-limit' : null;
-      for (const byte of chunk) { lineBytes = byte === 10 ? 0 : lineBytes + 1; if (lineBytes > o.limits.maxLineBytes) { reason = 'line-limit'; break; } }
-      if (reason) { turn.event({ type: 'limit', reason }); stop(); child.stdout.destroy(); }
-    });
+    let bytes = 0, lost = false, diagnostic: Buffer = Buffer.alloc(0);
+    child.stderr.on('data', (chunk: Buffer) => { diagnostic = diagnosticTail(diagnostic, chunk, o.limits.maxStderrBytes); });
     const number = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : null;
-    const word = (v: unknown) => typeof v === 'string' && v ? v : null;
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    lines.on('line', line => {
-      let record: any; try { record = JSON.parse(line); } catch { return; }
-      if (typeof record?.session_id === 'string' && record.session_id !== o.sessionId) {
+    const word = (v: unknown) => typeof v === 'string' && v && Buffer.byteLength(v) <= 1024 ? v : null;
+    const recordLine = async ({ value: record, outline, bytes }: JsonFrame) => {
+      if (result || lost) return;
+      const sid = outline.string('session_id');
+      if (outline.has('session_id') && sid !== o.sessionId) {
+        lost = true;
         problem = 'Claude Code reported another session. The original conversation was kept.';
         turn.event({ type: 'limit', reason: 'identity' }); stop(); return;
       }
+      if (!record) {
+        const type = outline.string('type');
+        if (sid && (type === 'assistant' || type === 'user')) {
+          turn.event({ type: 'omission', kind: type === 'assistant' ? 'answer' : 'tool', bytes });
+          return;
+        }
+        throw new Error('Claude Code exceeded maxLineBytes in a control record.');
+      }
       if (record?.type === 'system' && record.subtype === 'init') {
-        sessionWrites.push(turn.session({ nativeSessionId: o.sessionId }).catch(() => { problem = 'The native session confirmation could not be kept.'; stop(); }));
+        await turn.session({ nativeSessionId: o.sessionId }).catch(() => { lost = true; problem = 'The native session confirmation could not be kept.'; stop(); });
         if (word(record.model)) turn.event({ type: 'model', model: record.model });
       }
       if (record?.type === 'system' && record.subtype === 'api_retry') turn.event({ type: 'retry', retry: { attempt: number(record.attempt), of: number(record.max_retries), status: number(record.error_status), at: now() } });
@@ -70,17 +74,42 @@ export class ClaudeCliConversation implements AgentConversation {
         turn.event({ type: 'retry', retry: null });
         for (const b of content) {
           if (b?.type === 'text' && typeof b.text === 'string' && b.text.trim()) turn.event({ type: 'step', step: { kind: 'text', at: now(), text: b.text } });
-          if (b?.type === 'tool_use') turn.event({ type: 'step', step: { kind: 'tool', at: now(), id: String(b.id), tool: String(b.name), ...(b.name === 'mcp__rho__rho_call' && typeof b.input?.operation === 'string' ? { operation: b.input.operation } : b.name === 'mcp__rho__rho_kernel_run' ? { operation: 'kernel.run' } : {}), outcome: 'requested' } });
+          if (b?.type === 'tool_use' && (!word(b.id) || !word(b.name))) { turn.event({ type: 'omission', kind: 'tool' }); continue; }
+          if (b?.type === 'tool_use') turn.event({ type: 'step', step: { kind: 'tool', at: now(), id: String(b.id), tool: String(b.name), ...(b.name === 'mcp__rho__rho_call' && word(b.input?.operation) ? { operation: b.input.operation } : b.name === 'mcp__rho__rho_kernel_run' ? { operation: 'kernel.run' } : {}), outcome: 'requested' } });
         }
       }
-      if (record?.type === 'user') for (const b of content) if (b?.type === 'tool_result') turn.event({ type: 'step', step: { kind: 'tool', at: now(), id: b.tool_use_id, outcome: b.is_error ? 'rejected' : 'returned' } });
+      if (record?.type === 'user') for (const b of content) if (b?.type === 'tool_result' && !word(b.tool_use_id)) turn.event({ type: 'omission', kind: 'tool' }); else if (b?.type === 'tool_result') turn.event({ type: 'step', step: { kind: 'tool', at: now(), id: b.tool_use_id, outcome: b.is_error ? 'rejected' : 'returned' } });
       if (record?.type === 'result') result = { isError: record.is_error === true, kind: word(record.subtype), reason: word(record.terminal_reason), steps: number(record.num_turns), durationMs: number(record.duration_ms), costUsd: number(record.total_cost_usd), message: record.is_error ? visibleError(new Error(String(record.result ?? ''))) : null };
-    });
-    const end = await ended; await Promise.all(sessionWrites); lines.close();
+    };
+    let partialTimer: NodeJS.Timeout | undefined;
+    try {
+      for await (const chunk of child.stdout) {
+        clearTimeout(partialTimer);
+        for (const frame of lines.push(chunk, n => {
+          if (o.limits.maxOutputBytes == null || stopped || result) return;
+          bytes += n;
+          if (bytes > o.limits.maxOutputBytes) {
+            lost = true; problem = 'Claude Code exceeded maxOutputBytes (' + o.limits.maxOutputBytes + ' bytes).';
+            turn.event({ type: 'limit', reason: 'output-limit' }); stop();
+          }
+        })) await recordLine(frame);
+        if (lines.partial) {
+          partialTimer = setTimeout(() => child.stdout.destroy(new Error('Incomplete CLI record.')), lines.limits.partialFrameIdleMs);
+          partialTimer.unref();
+        }
+      }
+      for (const frame of lines.finish()) await recordLine(frame);
+    } catch {
+      if (!result && !lost) {
+        lost = true; problem = 'Claude Code sent an invalid or oversized record. The outcome is unknown.';
+        turn.event({ type: 'limit', reason: 'line-limit' }); stop();
+      }
+    } finally { clearTimeout(partialTimer); }
+    const end = await ended;
     turn.signal.removeEventListener('abort', stop); if (this.stopTimer) clearTimeout(this.stopTimer);
     // Assignments occur in stream callbacks rather than this control-flow branch.
     const final = result as ConversationResult | null;
-    return { state: final ? final.isError ? 'failed' : 'completed' : stopped ? 'stopped' : 'failed', result: final,
+    return { state: final ? final.isError ? 'failed' : 'completed' : lost || !stopped && !end.error ? 'unknown' : stopped ? 'stopped' : 'failed', result: final,
       exit: { code: end.code, signal: end.signal }, problem: problem ?? (!final && !stopped ? end.error ? visibleError(end.error) : `Claude Code ended (${end.signal ?? 'exit ' + end.code}) without finishing this message.` : null) };
   }
   private stop() {
