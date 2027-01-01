@@ -61,7 +61,7 @@ export class ClaudeCliConversation implements AgentConversation {
             const kind = outline.string(path + 'type');
             if (type === 'user' && kind === 'tool_result') {
               const id = outline.string(path + 'tool_use_id'), failed = outline.bool(path + 'is_error');
-              if (id) turn.event({ type: 'step', step: { kind: 'tool', id, at: now(),
+              if (id) turn.event({ type: 'step', updateOnly: true, step: { kind: 'tool', id, at: now(),
                 outcome: failed === undefined ? 'unknown' : failed ? 'rejected' : 'returned' } });
             } else if (type === 'assistant' && kind === 'tool_use') {
               const id = outline.string(path + 'id'), tool = outline.string(path + 'name');
@@ -90,7 +90,7 @@ export class ClaudeCliConversation implements AgentConversation {
           if (b?.type === 'tool_use') turn.event({ type: 'step', step: { kind: 'tool', at: now(), id: String(b.id), tool: String(b.name), ...(b.name === 'mcp__rho__rho_call' && word(b.input?.operation) ? { operation: b.input.operation } : b.name === 'mcp__rho__rho_kernel_run' ? { operation: 'kernel.run' } : {}), outcome: 'requested' } });
         }
       }
-      if (record?.type === 'user') for (const b of content) if (b?.type === 'tool_result' && !word(b.tool_use_id)) turn.event({ type: 'omission', kind: 'tool' }); else if (b?.type === 'tool_result') turn.event({ type: 'step', step: { kind: 'tool', at: now(), id: b.tool_use_id, outcome: b.is_error ? 'rejected' : 'returned' } });
+      if (record?.type === 'user') for (const b of content) if (b?.type === 'tool_result' && !word(b.tool_use_id)) turn.event({ type: 'omission', kind: 'tool' }); else if (b?.type === 'tool_result') turn.event({ type: 'step', updateOnly: true, step: { kind: 'tool', at: now(), id: b.tool_use_id, outcome: b.is_error ? 'rejected' : 'returned' } });
       if (record?.type === 'result') result = { isError: record.is_error === true, kind: word(record.subtype), reason: word(record.terminal_reason), steps: number(record.num_turns), durationMs: number(record.duration_ms), costUsd: number(record.total_cost_usd), message: record.is_error ? visibleError(new Error(String(record.result ?? ''))) : null };
     };
     let partialTimer: NodeJS.Timeout | undefined;

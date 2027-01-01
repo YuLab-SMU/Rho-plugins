@@ -134,7 +134,7 @@ export class AcpConversation implements AgentConversation {
     if (tool && id && !envelopeOnly) {
       const outcome = status === 'completed' ? 'returned' : status === 'failed' ? 'rejected'
         : status === 'pending' || status === 'in_progress' ? 'requested' : 'unknown';
-      this.active.event({ type: 'step', step: { kind: 'tool', at: new Date().toISOString(), id, outcome } });
+      this.active.event({ type: 'step', updateOnly: update === 'tool_call_update', step: { kind: 'tool', at: new Date().toISOString(), id, outcome } });
     }
   }
   private stopTimer: ReturnType<typeof setTimeout> | undefined;
@@ -184,9 +184,9 @@ export class AcpConversation implements AgentConversation {
       const terminal = u._meta as { terminal_output?: { data?: unknown }; terminal_exit?: { exit_code?: unknown } } | undefined;
       const printed = typeof terminal?.terminal_output?.data === 'string' ? commandOutput(terminal.terminal_output.data) : undefined;
       const exitCode = Number.isSafeInteger(terminal?.terminal_exit?.exit_code) ? terminal!.terminal_exit!.exit_code as number : undefined;
-      this.active.event({ type: 'step', step: { kind: 'tool', at, id: u.toolCallId,
+      this.active.event({ type: 'step', updateOnly: u.sessionUpdate === 'tool_call_update', step: { kind: 'tool', at, id: u.toolCallId,
         ...(name || u.title ? { tool: bounded((name ?? u.title)!, 512) } : {}), ...(operation ? { operation } : {}),
-        ...(title ? { title } : {}), ...(toolKind ? { toolKind } : {}), ...(detail ? { detail } : {}), ...(purpose ? { purpose } : {}),
+        ...(title ? { title } : {}), ...(toolKind ? { toolKind } : {}), ...(detail ? { detail, ...(detail.endsWith('…') ? { detailCut: true } : {}) } : {}), ...(purpose ? { purpose } : {}),
         ...(printed ? { output: printed } : {}), ...(exitCode !== undefined ? { exitCode } : {}),
         ...(u.status ? { outcome: u.status === 'completed' ? 'returned' : u.status === 'failed' ? 'rejected' : 'requested' } : {}) } });
     }

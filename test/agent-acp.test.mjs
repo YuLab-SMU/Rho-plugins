@@ -337,6 +337,7 @@ test('a long prompt isolates stderr, drained updates, late permission ids and lo
     const t = turn('big-frames');
     assert.equal((await driver.run(t.request)).state, 'completed');
     assert.equal(t.events.find(x => x.step?.id === 'large')?.step.outcome, 'returned');
+    assert.equal(t.events.find(x => x.step?.id === 'large')?.updateOnly, true);
     assert.ok(t.events.some(x => x.type === 'omission' && x.kind === 'answer'));
     assert.ok(t.events.some(x => x.step?.text === 'big-frames'));
     assert.equal((await driver.run(turn('big-permission').request)).state, 'completed');

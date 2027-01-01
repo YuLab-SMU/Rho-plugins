@@ -7,7 +7,7 @@ export interface ConversationStep {
   id?: string; tool?: string; operation?: string;
   // What the Agent said it was doing and the one native input that identifies it
   // (a command, file path, pattern or query). Bounded.
-  title?: string; toolKind?: AgentToolKind; detail?: string;
+  detailCut?: boolean; title?: string; toolKind?: AgentToolKind; detail?: string;
   // For a command, the Agent's own few words on what it is for (Claude Code's Bash
   // description), when it gave them. Bounded like a title.
   purpose?: string;
@@ -46,7 +46,7 @@ export interface AgentSessionIdentity {
   protocolVersion?: number; adapter?: { name: string; version?: string }; model?: string;
 }
 export type ConversationEvent =
-  | { type: 'step'; step: ConversationStep; append?: boolean }
+  | { type: 'step'; step: ConversationStep; append?: boolean; updateOnly?: boolean }
   | { type: 'started'; pid: number | null }
   | { type: 'model'; model: string }
   | { type: 'retry'; retry: { attempt: number | null; of: number | null; status: number | null; at: string } | null }
