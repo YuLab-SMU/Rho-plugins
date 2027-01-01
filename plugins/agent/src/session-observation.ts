@@ -124,14 +124,14 @@ export class SessionObserver {
     this.value.config = { at: new Date().toISOString(), origin, options, omitted };
     this.changed();
   }
-  update(params: SessionNotification, origin: ObservationOrigin) {
+  update(params: SessionNotification, origin: ObservationOrigin, alreadyCounted = false) {
     this.identity(params.sessionId);
     const u = params.update, stamp = { at: new Date().toISOString(), origin };
     if (u.sessionUpdate === 'agent_message_chunk' || u.sessionUpdate === 'agent_thought_chunk') {
       if (u.sessionUpdate === 'agent_thought_chunk') this.value.unrepresented++;
       this.count(origin); return;
     }
-    this.value.updates++; if (origin === 'history') this.value.historyUpdates++;
+    if (!alreadyCounted) { this.value.updates++; if (origin === 'history') this.value.historyUpdates++; }
     if (u.sessionUpdate === 'plan') {
       this.value.plan = { ...stamp, entries: u.entries.slice(0, this.limits.maxPlanEntries).map(e => ({ content: this.text(e.content), status: e.status, priority: e.priority })), omitted: Math.max(0, u.entries.length - this.limits.maxPlanEntries) };
       this.value.omitted += this.value.plan.omitted;

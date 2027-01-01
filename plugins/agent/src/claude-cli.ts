@@ -44,7 +44,7 @@ export class ClaudeCliConversation implements AgentConversation {
     child.stderr.on('data', (chunk: Buffer) => { diagnostic = diagnosticTail(diagnostic, chunk, o.limits.maxStderrBytes); });
     const number = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : null;
     const word = (v: unknown) => typeof v === 'string' && v && Buffer.byteLength(v) <= 1024 ? v : null;
-    const recordLine = async ({ value: record, outline, bytes }: JsonFrame) => {
+    const recordLine = async ({ value: record, outline, bytes, envelopeOnly }: JsonFrame) => {
       if (result || lost) return;
       const sid = outline.string('session_id');
       if (outline.has('session_id') && sid !== o.sessionId) {
@@ -56,6 +56,18 @@ export class ClaudeCliConversation implements AgentConversation {
         const type = outline.string('type');
         if (sid && (type === 'assistant' || type === 'user')) {
           turn.event({ type: 'omission', kind: type === 'assistant' ? 'answer' : 'tool', bytes });
+          if (!envelopeOnly) for (let i = 0; i < 4; i++) {
+            const path = 'message.content.' + i + '.';
+            const kind = outline.string(path + 'type');
+            if (type === 'user' && kind === 'tool_result') {
+              const id = outline.string(path + 'tool_use_id'), failed = outline.bool(path + 'is_error');
+              if (id) turn.event({ type: 'step', step: { kind: 'tool', id, at: now(),
+                outcome: failed === undefined ? 'unknown' : failed ? 'rejected' : 'returned' } });
+            } else if (type === 'assistant' && kind === 'tool_use') {
+              const id = outline.string(path + 'id'), tool = outline.string(path + 'name');
+              if (id && tool) turn.event({ type: 'step', step: { kind: 'tool', id, tool, at: now(), outcome: 'requested' } });
+            }
+          }
           return;
         }
         throw new Error('Claude Code exceeded maxLineBytes in a control record.');

@@ -50,7 +50,7 @@ export type ConversationEvent =
   | { type: 'started'; pid: number | null }
   | { type: 'model'; model: string }
   | { type: 'retry'; retry: { attempt: number | null; of: number | null; status: number | null; at: string } | null }
-  | { type: 'omission'; kind: 'answer' | 'tool' | 'observation' | 'permission'; id?: string; bytes?: number }
+  | { type: 'omission'; kind: 'answer' | 'tool' | 'observation' | 'permission'; id?: string; bytes?: number; partial?: boolean }
   | { type: 'limit'; reason: 'output-limit' | 'line-limit' | 'identity' };
 export interface AgentTurn {
   text: string; signal: AbortSignal;
@@ -78,7 +78,7 @@ export { lineDefaults } from './json-lines.js';
 export interface AgentProcessLimits extends LineLimits {
   // Claude Code's own step cap for one message; absent, Claude Code applies none.
   maxAgentTurns?: number; maxOutputBytes?: number | null; maxObservationBytes?: number; maxStderrBytes?: number;
-  maxPendingRequests?: number; maxPendingBytes?: number; maxWriteBytes?: number;
+  maxPendingRequests?: number; maxPendingBytes?: number; maxWriteBytes?: number; maxWriteMessages?: number; maxTransportBytes?: number;
   stopGraceMs: number; connectTimeoutMs: number;
 }
 export interface AgentMcpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }

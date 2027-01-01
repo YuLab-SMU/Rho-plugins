@@ -1,5 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { acpStream, diagnosticTail, localResponseLoss, frameLimit } from './acp-stream.js';
+import { acpStream, diagnosticTail, localResponseLoss, frameLimit, type Transport } from './acp-stream.js';
 import { JsonLines, type JsonFrame } from './json-lines.js';
 import { randomUUID } from 'node:crypto';
 import * as acp from '@agentclientprotocol/sdk';
@@ -78,6 +78,7 @@ const offers = (option: acp.SessionConfigOption, value: string | boolean) => opt
 export class AcpConversation implements AgentConversation {
   private child: ChildProcessWithoutNullStreams | null = null;
   private connection: acp.ClientConnection | null = null;
+  private transport?: Transport;
   private childEnded: Promise<void> = Promise.resolve();
   private exit: AgentCompletion['exit'] = null;
   private active: AgentTurn | null = null;
@@ -110,11 +111,27 @@ export class AcpConversation implements AgentConversation {
     const tool = update === 'tool_call' || update === 'tool_call_update';
     const id = outline.string(tool ? 'params.update.toolCallId' : 'params.update.messageId');
     this.observer.missed(sid, this.observationOrigin);
+    const status = outline.string('params.update.status');
+    if (tool && id && !envelopeOnly) {
+      const locations: Array<{ path: string }> = [];
+      for (let i = 0; i < 4; i++) {
+        const path = outline.string('params.update.locations.' + i + '.path');
+        const diff = 'params.update.content.' + i;
+        const other = outline.string(diff + '.type') === 'diff' && outline.string(diff + '.path');
+        if (path) locations.push({ path });
+        if (other) locations.push({ path: other });
+      }
+      const known = status === 'completed' || status === 'failed' || status === 'in_progress' || status === 'pending';
+      this.observer.update({ sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: id,
+        ...(known ? { status } : {}), ...(locations.length ? { locations } : {}) } }, this.observationOrigin, true);
+    }
     if (!this.active || this.phase !== 'prompt') return;
     const kind = permission ? 'permission' : tool ? 'tool' : update === 'agent_message_chunk' ? 'answer' : 'observation';
-    this.active.event({ type: 'omission', kind, id, bytes });
+    const preview = kind === 'answer' && !envelopeOnly ? outline.answer() : undefined;
+    this.active.event({ type: 'omission', kind, id, bytes, ...(preview ? { partial: true } : {}) });
+    if (preview) this.active.event({ type: 'step', append: true,
+      step: { kind: 'text', at: new Date().toISOString(), id, text: preview.text, cut: true } });
     if (tool && id && !envelopeOnly) {
-      const status = outline.string('params.update.status');
       const outcome = status === 'completed' ? 'returned' : status === 'failed' ? 'rejected'
         : status === 'pending' || status === 'in_progress' ? 'requested' : 'unknown';
       this.active.event({ type: 'step', step: { kind: 'tool', at: new Date().toISOString(), id, outcome } });
@@ -126,8 +143,8 @@ export class AcpConversation implements AgentConversation {
   private observationOrigin: ObservationOrigin = 'initial';
   constructor(private options: AcpConversationOptions) {
     new JsonLines(options.limits); // Reject invalid limits before spawning.
-    const { maxOutputBytes, maxStderrBytes, maxPendingBytes, maxPendingRequests, maxWriteBytes } = options.limits;
-    for (const n of [maxOutputBytes, maxStderrBytes, maxPendingBytes, maxPendingRequests, maxWriteBytes])
+    const { maxOutputBytes, maxStderrBytes, maxPendingBytes, maxPendingRequests, maxWriteBytes, maxWriteMessages, maxTransportBytes } = options.limits;
+    for (const n of [maxOutputBytes, maxStderrBytes, maxPendingBytes, maxPendingRequests, maxWriteBytes, maxWriteMessages, maxTransportBytes])
       if (n != null && (!Number.isSafeInteger(n) || n < 1)) throw new RangeError('ACP budgets must be positive safe integers.');
     this.sessionId = options.sessionId;
     this.observer = new SessionObserver(value => options.observe?.(value), options.observation, options.observationLimits,
@@ -148,7 +165,7 @@ export class AcpConversation implements AgentConversation {
     if (this.phase !== 'prompt' || !this.active) return;
     const u = params.update, at = new Date().toISOString();
     if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
-      this.active.event({ type: 'step', append: true, step: { kind: 'text', at, id: u.messageId ?? 'message', text: u.content.text } });
+      this.active.event({ type: 'step', append: true, step: { kind: 'text', at, id: u.messageId ?? undefined, text: u.content.text } });
     } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       const meta = u._meta?.claudeCode as Record<string, unknown> | undefined;
       const input = u.rawInput as Record<string, unknown> | undefined;
@@ -191,7 +208,7 @@ export class AcpConversation implements AgentConversation {
     turn.event({ type: 'started', pid: child.pid ?? null });
     let printed: Buffer = Buffer.alloc(0);
     child.stderr.on('data', (chunk: Buffer) => { printed = diagnosticTail(printed, chunk, o.limits.maxStderrBytes); });
-    const stream = acpStream(child.stdout, child.stdin, o.limits, {
+    const stream = this.transport = acpStream(child.stdout, child.stdin, o.limits, {
       count: n => {
         if (this.phase !== 'prompt' || !this.active || o.limits.maxOutputBytes == null || this.outputBytes > o.limits.maxOutputBytes) return;
         this.outputBytes += n;
@@ -298,7 +315,7 @@ export class AcpConversation implements AgentConversation {
       model = this.currentModel() ?? o.model;
       this.observer.configured(this.settings, this.observationOrigin === 'history' ? 'history' : 'initial');
       this.identity = { acpSessionId: this.sessionId, protocolVersion: 1,
-        ...(initialized.agentInfo ? { adapter: { name: bounded(initialized.agentInfo.name, 512), version: bounded(initialized.agentInfo.version, 512) } } : {}), ...(model ? { model } : {}) };
+        ...(initialized.agentInfo ? { adapter: { name: bounded(initialized.agentInfo.name, 512), version: bounded(initialized.agentInfo.version ?? '', 512) } } : {}), ...(model ? { model } : {}) };
       this.observationOrigin = 'live';
     } catch (error) {
       await Promise.race([this.childEnded, new Promise(resolve => setTimeout(resolve, 300))]);
@@ -321,8 +338,10 @@ export class AcpConversation implements AgentConversation {
     if (option.currentValue === value) return;
     if (!offers(option, value))
       throw new Error(`The Agent does not offer ${String(value)} for ${option.name}. Nothing was sent.`);
-    const changed = await this.connection!.agent.request(acp.methods.agent.session.setConfigOption, option.type === 'boolean'
-      ? { sessionId: this.sessionId!, configId, type: 'boolean', value: value as boolean } : { sessionId: this.sessionId!, configId, value: value as string });
+    const params: acp.SetSessionConfigOptionRequest = option.type === 'boolean'
+      ? { sessionId: this.sessionId!, configId, type: 'boolean' as const, value: value as boolean } : { sessionId: this.sessionId!, configId, value: value as string };
+    const apply = async () => await this.connection!.agent.request(acp.methods.agent.session.setConfigOption, params);
+    const changed = await this.transport!.submit<acp.SetSessionConfigOptionResponse>(params, apply);
     this.settings = changed.configOptions ?? this.settings;
   }
   /** The settings the Agent offers on this session now, bounded as observed. */
@@ -364,7 +383,7 @@ export class AcpConversation implements AgentConversation {
       stopping = true;
       if (this.phase === 'prompt' && this.connection && this.sessionId) {
         void this.connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: this.sessionId }).catch(() => {});
-        this.stopTimer = setTimeout(() => { this.fault ??= 'The Agent did not confirm cancellation. The outcome of unfinished work is unknown.'; void this.close(); }, this.options.limits.stopGraceMs);
+        this.stopTimer = setTimeout(() => { this.fault ??= 'The Agent did not confirm cancellation. The outcome of unfinished work is unknown.'; this.connection?.close(); void this.close(); }, this.options.limits.stopGraceMs);
         this.stopTimer.unref();
       } else void this.close();
     };
@@ -379,7 +398,7 @@ export class AcpConversation implements AgentConversation {
       catch (error) { this.fault = visibleError(error, this.options.env); void this.close(); throw error; }
       if (turn.signal.aborted) return { state: 'stopped', result: null, exit: this.exit, problem: null };
       if (this.identity?.model) turn.event({ type: 'model', model: this.identity.model });
-      this.outputBytes = 0; this.phase = 'prompt'; sent = true;
+      this.outputBytes = 0;
       let promptBlocks: acp.ContentBlock[] = [{ type: 'text', text: turn.text }];
       if (this.pendingPromptInstructions) {
         // Escape leading `/slash` tokens with U+2060 word joiner so strict ACP agents never
@@ -395,7 +414,9 @@ export class AcpConversation implements AgentConversation {
         }
         this.pendingPromptInstructions = undefined;
       }
-      const response = await this.connection!.agent.request(acp.methods.agent.session.prompt, { sessionId: this.sessionId!, prompt: promptBlocks });
+      const params: acp.PromptRequest = { sessionId: this.sessionId!, prompt: promptBlocks };
+      const deliver = async () => await this.connection!.agent.request(acp.methods.agent.session.prompt, params);
+      const response = await this.transport!.submit<acp.PromptResponse>(params, deliver, () => { this.phase = 'prompt'; sent = true; });
       const reason = response.stopReason;
       if (!reason || typeof reason !== 'string') {
         void this.close();

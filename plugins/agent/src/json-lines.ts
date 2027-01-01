@@ -15,10 +15,47 @@ const fields = new Set([
   'jsonrpc', 'method', 'id', 'result', 'error', 'params', 'params.sessionId', 'params.update',
   'params.update.sessionUpdate', 'params.update.toolCallId', 'params.update.messageId',
   'params.update.status', 'params.update.content', 'params.update.content.type',
-  'type', 'subtype', 'session_id', 'message', 'message.content'
+  'type', 'subtype', 'session_id', 'message', 'message.content', 'params.update.locations',
+  'params.update.content.text'
 ]);
+const answerPath = 'params.update.content.text';
+for (let i = 0; i < 4; i++) {
+  for (const [array, keys] of [
+    ['message.content', ['type', 'tool_use_id', 'is_error', 'id', 'name']],
+    ['params.update.locations', ['path']], ['params.update.content', ['type', 'path']]
+  ] as const) {
+    const path = array + '.' + i;
+    fields.add(path);
+    for (const key of keys) fields.add(path + '.' + key);
+  }
+}
+// Escape tokens can straddle chunks. Only decode complete tokens. Keep text
+// solely for a confirmed message chunk, never for thoughts or tool payloads.
+class Preview {
+  private head = '';
+  private tail = '';
+  private escape = '';
+  private clipped = false;
+  append(part: string) {
+    if (this.escape || part === '\\') {
+      this.escape += part;
+      if (this.escape.length < (this.escape[1] === 'u' ? 6 : 2)) return;
+      part = JSON.parse('"' + this.escape + '"'); this.escape = '';
+    }
+    const room = 2048 - this.head.length;
+    if (room) { this.head += part.slice(0, room); part = part.slice(room); }
+    if (part.length + this.tail.length > 2048) this.clipped = true;
+    if (part) this.tail = (this.tail + part).slice(-2048);
+  }
+  value() {
+    const text = this.clipped
+      ? this.head.replace(/[\uD800-\uDBFF]$/, '') + '\n\n[… omitted …]\n\n' + this.tail.replace(/^[\uDC00-\uDFFF]/, '')
+      : this.head + this.tail;
+    return { text: Buffer.from(text).toString(), cut: this.clipped };
+  }
+}
 type Phase = 'key' | 'firstKey' | 'colon' | 'value' | 'firstValue' | 'end';
-type Scope = { array: boolean; path: string; field: string; phase: Phase };
+type Scope = { position: number; array: boolean; path: string; field: string; phase: Phase };
 const stringStop = /["\\\x00-\x1f]/g;
 const atomStop = /[,\x20\t\r\]}]/g;
 const invalid = () => new Error('Invalid or ambiguous JSON record.');
@@ -38,6 +75,16 @@ export class Outline {
   private long = false;
   private path = '';
   private count = 0;
+  private preview?: Preview;
+  private project = true;
+  envelopeOnly() { this.project = false; this.preview = undefined; }
+  answer() {
+    return this.string('params.update.content.type') === 'text' ? this.preview?.value() : undefined;
+  }
+  bool(key: string) {
+    const v = this.values.get(key);
+    return typeof v === 'boolean' ? v : undefined;
+  }
   private values = new Map<string, Scalar | symbol>();
   get nodes() { return this.count; }
   has(key: string) { return this.values.has(key); }
@@ -54,7 +101,7 @@ export class Outline {
     if (!this.path || !fields.has(this.path)) return;
     if (this.values.has(this.path)) throw invalid();
     if (typeof value === 'string' && Buffer.byteLength(value) > 1024) {
-      if (!presence.has(this.path)) throw invalid();
+      if (!presence.has(this.path) && !/\.\d+\./.test(this.path)) throw invalid();
       value = complex;
     }
     this.values.set(this.path, value);
@@ -74,14 +121,17 @@ export class Outline {
       const field = !key || key.includes('.') || s.path === '-' ? '' : (s.path ? s.path + '.' : '') + key;
       s.field = fields.has(field) ? field : '';
       s.phase = 'colon';
+    } else if (this.path === answerPath) {
+      this.remember(complex);
     } else if (this.path) {
       // A long CLI result or error body only needs a presence bit.
-      if (this.long && !presence.has(this.path)) throw invalid();
+      if (this.long && !presence.has(this.path) && !/\.\d+\./.test(this.path)) throw invalid();
       this.remember(this.long ? complex : JSON.parse('"' + this.raw + '"'));
     }
     this.raw = ''; this.long = this.quoted = false;
   }
   private append(part: string) {
+    if (!this.key && this.path === answerPath) { this.preview?.append(part); return; }
     if (this.long || (!this.key && !this.path)) return;
     if (this.raw.length + part.length > (this.key ? 256 : 6144)) { this.long = true; this.raw = ''; }
     else this.raw += part;
@@ -134,14 +184,23 @@ export class Outline {
         if (c !== ':') throw invalid();
         s.phase = 'value'; continue;
       } else {
-        this.path = s.field; s.phase = 'end';
+        this.path = s.field;
+        if (s.array && s.position < 4) {
+          const member = s.path + '.' + s.position++;
+          this.path = fields.has(member) ? member : '';
+        }
+        s.phase = 'end';
       }
       this.count++;
       if (c === '{' || c === '[') {
         if (this.stack.length >= 128) throw invalid();
         this.remember(complex);
-        this.stack.push({ array: c === '[', path: !s ? '' : this.path || '-', field: '', phase: c === '[' ? 'firstValue' : 'firstKey' });
-      } else if (c === '"') { this.quoted = true; this.key = false; }
+        this.stack.push({ position: 0, array: c === '[', path: !s ? '' : this.path || '-', field: '', phase: c === '[' ? 'firstValue' : 'firstKey' });
+      } else if (c === '"') {
+        if (this.path === answerPath && this.project && this.string('params.update.sessionUpdate') === 'agent_message_chunk')
+          this.preview = new Preview();
+        this.quoted = true; this.key = false;
+      }
       else if (/[-0-9tfn]/.test(c)) this.atom = c;
       else throw invalid();
     }
@@ -176,6 +235,7 @@ export class JsonLines {
   private append(part: Buffer) {
     const next = this.size + part.length;
     if (next > this.limits.maxDrainBytes) throw new Error('Agent record exceeded maxDrainBytes (' + this.limits.maxDrainBytes + ' bytes).');
+    if (next > this.limits.maxProjectionLineBytes) this.scan.envelopeOnly();
     // Even the first large chunk may contain an entire giant string.
     for (let start = 0; start < part.length; start += 65536) this.scan.push(part.subarray(start, start + 65536));
     if (next <= this.limits.maxLineBytes && this.scan.nodes <= 100000) {

@@ -106,7 +106,21 @@ process.stdin.on('data',c=>{input+=c}).on('end',()=>{
       const result=await driver.run({text,event:e=>events.push(e),signal:new AbortController().signal,async session(){}});
       assert.equal(result.state,text==='lost'?'unknown':'completed');
       assert.ok(events.some(e=>e.kind==='tool'));
+      assert.ok(events.some(e=>e.step?.id==='a'&&e.step.outcome==='rejected'));
       assert.ok(events.some(e=>e.step?.text==='kept'));
     }
   } finally {await fs.rm(cwd,{recursive:true,force:true});}
+});
+
+test('only confirmed oversized text gets a bounded preview and envelope mode drops it',()=>{
+  const message = (sessionUpdate,content) => Buffer.from(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{
+    sessionId:'a', update:{sessionUpdate,content:{type:'text',text:content}}}})+'\n');
+  const body = '开头🪄\t' + '文\\\n'.repeat(5000) + '结尾\\"';
+  for(const stride of [1,316,65536]){
+    const get=(type,extra)=>decode(message(type,body),stride,{maxLineBytes:4096,...extra})[0].outline.answer();
+    const answer=get('agent_message_chunk');
+    assert.ok(answer.cut && answer.text.isWellFormed() && answer.text.startsWith('开头🪄\t') && answer.text.endsWith('结尾\\"'));
+    assert.equal(get('agent_thought_chunk'),undefined);
+    assert.equal(get('agent_message_chunk',{maxProjectionLineBytes:5000}),undefined);
+  }
 });
